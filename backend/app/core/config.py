@@ -71,8 +71,9 @@ class Settings(BaseSettings):
     opensearch_index_alerts: str = Field(default="socopilot-alerts", alias="OPENSEARCH_INDEX_ALERTS")
     opensearch_index_iocs: str = Field(default="socopilot-iocs", alias="OPENSEARCH_INDEX_IOCS")
 
-    qdrant_host: str = Field(default="localhost", alias="QDRANT_HOST")
-    qdrant_port: int = Field(default=6333, alias="QDRANT_PORT")
+    # NOTE: QDRANT_HOST / QDRANT_PORT were removed. No code path, service
+    # definition, or dependency referenced them — they were leftover config for
+    # the "Phase 3+" roadmap item and only made the env surface misleading.
 
     abuseipdb_api_key: str = Field(default="", alias="ABUSEIPDB_API_KEY")
     virustotal_api_key: str = Field(default="", alias="VIRUSTOTAL_API_KEY")
@@ -142,13 +143,29 @@ class Settings(BaseSettings):
     @computed_field
     @property
     def database_url_sync(self) -> str:
+        """Synchronous SQLAlchemy URL, pinned explicitly to psycopg2.
+
+        SQLAlchemy >= 2.1 resolves a bare ``postgresql://`` URL to psycopg (v3)
+        instead of psycopg2. This project ships ``psycopg2-binary`` (see
+        requirements.txt) and not psycopg3, so leaving the driver implicit makes
+        sync-engine construction fail at import time with
+        ``ModuleNotFoundError: No module named 'psycopg'`` — which takes down
+        app startup (``main._test_sync_database_connection``) and the Celery
+        workers, which use the sync session. Pin the driver so the URL always
+        matches the driver we actually declare.
+        """
         url = self.database_url_override or (
             f"postgresql://{self.postgres_user}:{self.postgres_password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
         parsed = make_url(url)
-        if parsed.drivername in {"postgresql+asyncpg", "postgres+asyncpg"}:
-            parsed = parsed.set(drivername="postgresql")
+        if parsed.drivername in {
+            "postgresql+asyncpg",
+            "postgres+asyncpg",
+            "postgresql",
+            "postgres",
+        }:
+            parsed = parsed.set(drivername="postgresql+psycopg2")
         return parsed.render_as_string(hide_password=False)
 
     @computed_field

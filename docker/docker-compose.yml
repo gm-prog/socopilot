@@ -177,34 +177,9 @@ services:
     extra_hosts:
     - host.docker.internal:host-gateway
 
-  celery-beat:
-    build:
-      context: ..
-      dockerfile: docker/images/worker.Dockerfile
-    container_name: celery-beat
-    hostname: celery-beat
-    command: celery -A app.workers.celery_app:celery_app beat --loglevel=info --schedule=/tmp/celerybeat-schedule
-    env_file:
-    - .env
-    environment:
-      PYTHONPATH: /app
-      DATABASE_URL: postgresql+asyncpg://socopilot:socopilot_dev@postgres:5432/socopilot
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/0
-      OLLAMA_HOST: http://ollama:11434
-    volumes:
-    - ../backend:/app
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      ollama:
-        condition: service_started
-    restart: unless-stopped
-    extra_hosts:
-    - host.docker.internal:host-gateway
+  # NOTE: the celery-beat service was removed — no periodic task is registered
+  # anywhere in the app (no beat_schedule / on_after_finalize / add_periodic_task),
+  # so it ran idle. Re-add this service when the first scheduled job lands.
 
   nginx:
     image: nginx:alpine

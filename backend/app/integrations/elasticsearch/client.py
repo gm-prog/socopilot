@@ -20,7 +20,14 @@ class SearchBackend(ABC):
 
 
 class PostgreSQLSearchBackend(SearchBackend):
-    """Phase 0/1: alerts stored and queried via PostgreSQL only."""
+    """Alerts stored and queried via PostgreSQL.
+
+    This is the backend returned by ``get_search_backend()`` whenever
+    OpenSearch/Elasticsearch are disabled, so it is the one most deployments
+    actually hit. It used to return ``[]`` unconditionally, which made search
+    look healthy while it could never match anything; it now runs a real
+    tenant-scoped keyword query over ``normalized_alerts``.
+    """
 
     async def status(self) -> dict:
         return {
@@ -30,10 +37,79 @@ class PostgreSQLSearchBackend(SearchBackend):
         }
 
     async def index_alert(self, alert_id: str, document: dict) -> str | None:
+        # Alerts are written to PostgreSQL by the ingest pipeline, so there is
+        # nothing to index here.
         return None
 
     async def search_alerts(self, query: dict, limit: int = 50) -> list[dict]:
-        return []
+        """Tenant-scoped ILIKE search over normalized_alerts.
+
+        Args:
+            query: dict with ``q`` (search text) and ``tenant_id``. ``tenant_id``
+                is mandatory — refusing an unscoped query is deliberate, since
+                an empty tenant filter would leak alerts across tenants.
+        """
+        # Imported lazily: this module is imported by app startup and by Celery
+        # workers, and pulling in the async engine at module scope would create
+        # it in processes that never use it.
+        from uuid import UUID
+
+        from sqlalchemy import or_, select
+
+        from app.core.logging import get_logger
+        from app.db.models.normalized_alert import NormalizedAlert
+        from app.db.session import AsyncSessionLocal
+
+        logger = get_logger(__name__)
+
+        body = query or {}
+        text = str(body.get("q", "") or "").strip()
+        tenant_id = body.get("tenant_id")
+
+        if not tenant_id or not str(tenant_id).strip():
+            raise ValueError("tenant_id is mandatory for PostgreSQL search")
+
+        if not text:
+            return []
+
+        try:
+            tenant_uuid = UUID(str(tenant_id))
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise ValueError("tenant_id must be a valid UUID") from exc
+
+        pattern = f"%{text}%"
+
+        stmt = (
+            select(NormalizedAlert)
+            .where(
+                NormalizedAlert.tenant_id == tenant_uuid,
+                or_(
+                    NormalizedAlert.title.ilike(pattern),
+                    NormalizedAlert.description.ilike(pattern),
+                ),
+            )
+            .order_by(NormalizedAlert.detected_at.desc())
+            .limit(limit)
+        )
+
+        try:
+            async with AsyncSessionLocal() as session:
+                rows = (await session.execute(stmt)).scalars().all()
+        except Exception as exc:
+            logger.warning("postgres_search_failed", error=str(exc))
+            return []
+
+        return [
+            {
+                "alert_id": str(row.id),
+                "title": row.title,
+                "description": row.description,
+                "severity": row.severity,
+                "status": row.status,
+                "detected_at": row.detected_at.isoformat() if row.detected_at else None,
+            }
+            for row in rows
+        ]
 
 
 class ElasticsearchClient(SearchBackend):

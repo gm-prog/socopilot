@@ -86,7 +86,7 @@ def cmd_rotate_key(args: argparse.Namespace) -> int:
 
     print(f"SECRET_KEY rotated in {env_file} (256-bit random, value not displayed).")
     print("Next: restart api AND all celery workers so the new key is loaded —")
-    print("  docker compose -f docker/docker-compose.yml up -d --force-recreate api worker-ingest worker-processing worker-enrichment celery-beat")
+    print("  docker compose -f docker/docker-compose.yml up -d --force-recreate api worker-ingest worker-processing worker-enrichment")
     print("All outstanding tokens and refresh cookies are now invalid (users must log in again).")
     return 0
 

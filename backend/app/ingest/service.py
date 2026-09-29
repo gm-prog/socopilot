@@ -3,6 +3,7 @@
 from typing import Any
 from uuid import UUID, uuid4
 
+from kombu.exceptions import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import bind_context, get_logger
@@ -46,10 +47,22 @@ class IngestService:
     bind_context(raw_event_id=str(raw_event.id))
     logger.info("raw_event_stored", status="received")
 
-    task = dispatch_ingest_pipeline(str(raw_event.id), correlation_id)
+    try:
+      task = dispatch_ingest_pipeline(str(raw_event.id), correlation_id)
+    except OperationalError as exc:
+      # The RawEvent is already durable, so record the failure instead of
+      # leaving the row sitting at "received" with no task to trace it to.
+      logger.exception("ingest_dispatch_failed", raw_event_id=str(raw_event.id))
+      raw_event.status = "failed"
+      await self.db.commit()
+      raise RuntimeError("Celery broker not reachable") from exc
+
     raw_event.celery_task_id = task.id
     raw_event.status = "queued"
-    await self.db.flush()
+    # This commit is load-bearing: it previously stopped at flush(), so the
+    # task id and "queued" status were never persisted — rows stayed at
+    # "received" and the Celery task could not be traced back from the DB.
+    await self.db.commit()
 
     logger.info("ingest_pipeline_queued", celery_task_id=task.id)
     return IngestItemResponse(

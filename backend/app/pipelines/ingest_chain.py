@@ -1,4 +1,15 @@
-"""Celery ingest chain: normalize -> dedup -> persist."""
+"""Celery ingest chain: normalize -> dedup -> persist.
+
+LIVE CODE PATH — do not delete. An audit report (2026-09-29) described this
+module as unused legacy and recommended removing it. That is incorrect:
+``dispatch_ingest_pipeline`` here is called by
+
+  * ``app.ingest.service.IngestService.accept_alert`` — the handler behind
+    ``POST /api/v1/ingest/alerts``, and
+  * ``app.replay.service`` — the replay endpoint.
+
+Deleting this module breaks alert ingestion outright.
+"""
 
 from celery import chain
 from celery.result import AsyncResult

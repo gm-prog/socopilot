@@ -7,6 +7,17 @@ Architecture:
   3. worker-enrichment: AI insights (Mistral) → Redis Pub/Sub
 
 All stages validate tenant_id and route failures to IngestFailure DLQ.
+
+STATUS — partly superseded, retained deliberately:
+  * ``parse_and_chunk_document_task`` IS live: it backs
+    ``POST /api/v1/ingest/document``.
+  * ``capture_raw_event``, ``process_alert`` and ``enrich_alert`` are NOT
+    dispatched anywhere in the app. The active alert/event paths are
+    ``app.workers.tasks.ingest.*`` (v2) and ``app.pipelines.ingest_chain``.
+    They are kept because they are Celery-registered (any queued task id from
+    an older deployment must still resolve) and are referenced by
+    ``tests/test_ingest_pipeline.py``. Removing them is a separate, deliberate
+    migration — not a cleanup to fold into an unrelated audit fix.
 """
 
 import json
@@ -36,7 +47,11 @@ logger = get_logger(__name__)
 from app.core.config import get_settings
 
 settings = get_settings()
-DATABASE_URL = getattr(settings, "DATABASE_URL", None) or getattr(settings, "database_url_override", None) or "postgresql://socopilot:socopilot_dev@postgres:5432/socopilot"
+# Use the driver-explicit sync URL from settings instead of a bare
+# ``postgresql://`` string: SQLAlchemy >= 2.1 resolves that to psycopg (v3),
+# which this project does not ship, and engine construction then fails with
+# "ModuleNotFoundError: No module named 'psycopg'".
+DATABASE_URL = settings.database_url_sync
 
 engine = create_engine(
     DATABASE_URL,

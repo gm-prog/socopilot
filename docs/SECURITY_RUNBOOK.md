@@ -29,7 +29,7 @@ python -c "import secrets; print(secrets.token_hex(32))"
    `create_access_token`):
 
    ```bash
-   docker compose -f docker/docker-compose.yml up -d --force-recreate api worker-ingest worker-processing worker-enrichment celery-beat
+   docker compose -f docker/docker-compose.yml up -d --force-recreate api worker-ingest worker-processing worker-enrichment
    ```
 
 **Effect:** every outstanding access token and refresh cookie is immediately

@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile, status
 from kombu.exceptions import OperationalError
 
 from app.connectors.generic_json import GenericJsonConnector
@@ -18,6 +18,7 @@ from app.schemas.ingest import (
     IngestEventRequest,
     IngestItemResponse,
 )
+from app.workers.tasks.ingest_pipeline import parse_and_chunk_document_task
 
 router = APIRouter(prefix="/ingest", tags=["ingest"])
 logger = get_logger(__name__)
@@ -174,9 +175,6 @@ async def ingest_alerts(
         accepted=len(items),
         items=items,
     )
-
-from fastapi import UploadFile, File
-from app.workers.tasks.ingest_pipeline import parse_and_chunk_document_task
 
 @router.post("/document", status_code=status.HTTP_202_ACCEPTED)
 async def ingest_document(

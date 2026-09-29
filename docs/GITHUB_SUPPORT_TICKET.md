@@ -194,6 +194,27 @@ exp        1779978242  ->  2026-05-28T14:24:02Z   (EXPIRED ~4 months ago)
 > Note: the exposed credential is a JWT that expired 2026-05-28, so there is no
 > active-credential risk — but I would still like the history fully purged.
 
+### Going private does not take effect instantly (measured 2026-09-29)
+
+The repo was switched to private at ~09:52 UTC. Measured behaviour since:
+
+| Path | Anonymous result |
+|---|---|
+| `https://github.com/gm-prog/socopilot` (web) | **404** within ~5 min — flipped correctly |
+| `GET /repos/gm-prog/socopilot` (REST) | **200** — still served, still ~7 min later |
+| `GET /repos/…/git/blobs/b848f4c…` (REST) | **200** — the token itself still downloadable |
+| `git ls-remote` / `git fetch refs/pull/1/head` | **succeeds anonymously** — full ref list, token retrievable |
+
+Control for the last row: `git ls-remote https://github.com/github/private-www.git`
+(known private) is correctly refused with "Repository not found", so the
+socopilot result is genuine public access, not a leaked credential on the test
+machine. Conclusion: **flipping the repo private stops new exposure on the web
+UI within minutes, but the git and REST read paths kept serving the old public
+data for at least 20 minutes afterwards.** Re-run
+`./scripts/verify-github-purge.sh` and watch section 4 — it distinguishes
+"public" from "reachable with your credentials", which is exactly the
+distinction that matters now that the repo is private.
+
 ### Interim mitigation (owner, browser)
 
 GitHub cannot be made to drop PR refs from the API, but public access to them can

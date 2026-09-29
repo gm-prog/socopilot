@@ -105,7 +105,7 @@ else
 fi
 
 echo
-echo "${BOLD}== 3. Live REST reachability (what an anonymous stranger can pull) ==${RST}"
+echo "${BOLD}== 3. Live REST reachability (unauthenticated curl) ==${RST}"
 SLUG=$(printf '%s' "$REPO" \
   | sed -E 's#(https://|git@)github\.com[:/]##; s#\.git$##')
 for b in "${BLOBS[@]}"; do
@@ -120,18 +120,59 @@ for b in "${BLOBS[@]}"; do
 done
 
 echo
+echo "${BOLD}== 4. Anonymous git access (is the repo actually private yet?) ==${RST}"
+# Strip every credential source the sandbox might leak: env tokens, global and
+# system gitconfig, and any credential helper. Otherwise the git checks above
+# silently run as the bot and report "still exposed" forever, even after the
+# repo has genuinely gone private.
+anon_ls_remote() {
+  env -u GH_TOKEN -u GITHUB_TOKEN \
+      GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    git -c credential.helper= ls-remote "$1" >/dev/null 2>&1
+}
+# Sanity control: a repo that is definitely private must be refused. If the
+# control succeeds, this environment IS leaking credentials and the result
+# below is meaningless.
+if anon_ls_remote https://github.com/github/private-www.git; then
+  echo "  ${RED}INCONCLUSIVE: control repo was reachable — this machine is leaking${RST}"
+  echo "  ${RED}credentials, so anonymous access cannot be measured here.${RST}"
+  anon_public=1
+elif anon_ls_remote "$REPO"; then
+  echo "  ${RED}PUBLIC: repo answers anonymous git requests — every ref, including${RST}"
+  echo "  ${RED}refs/pull/*, is readable by anyone on the internet.${RST}"
+  echo "  If you just made it private, this is propagation lag (the web UI flips"
+  echo "  within minutes; the git and API read paths can lag much longer)."
+  anon_public=1
+else
+  echo "  ${GREEN}PRIVATE: anonymous git access refused (control repo also refused),${RST}"
+  echo "  ${GREEN}so refs/pull/* are no longer reachable by strangers.${RST}"
+  anon_public=0
+fi
+
+echo
 echo "${BOLD}=== VERDICT ===${RST}"
 if [ "$branch_dirty" -ne 0 ]; then
   echo "${RED}REGRESSION: a leaked blob is reachable from a branch ref.${RST}"
   echo "The history rewrite has been undone or a stale branch was pushed."
   echo "Re-run: git filter-repo --strip-blobs-with-ids <file> --force, then force-push."
   exit 2
-elif [ "$pull_expose" -ne 0 ]; then
-  echo "${YEL}PARTIAL: branches are clean, but GitHub still serves the blobs via${RST}"
-  echo "${YEL}refs/pull/* and/or the REST API. Waiting on Support ticket #4784750.${RST}"
-  echo "Interim mitigation: make the repo private"
-  echo "(Settings -> General -> Danger Zone -> Change repository visibility)."
+elif [ "$anon_public" -ne 0 ]; then
+  echo "${YEL}STILL PUBLIC: branches are clean, but the repo answers anonymous${RST}"
+  echo "${YEL}requests, so refs/pull/* and the leaked blobs are reachable by anyone.${RST}"
+  if [ "$pull_expose" -ne 0 ]; then
+    echo "Blobs confirmed served via refs/pull/* and/or the REST API."
+  fi
+  echo "Waiting on Support ticket #4784750 to delete refs/pull/1..8."
+  echo "If you just flipped the repo private, re-run in an hour — the git/API"
+  echo "read paths lag the web UI by a wide margin."
   exit 1
+elif [ "$pull_expose" -ne 0 ]; then
+  echo "${GREEN}CONTAINED: the repo is private, so refs/pull/* are no longer reachable${RST}"
+  echo "${GREEN}by strangers — they persist only for collaborators and GitHub itself.${RST}"
+  echo "Support ticket #4784750 should still delete refs/pull/1..8 before you"
+  echo "ever make the repo public again, otherwise the exposure returns instantly."
+  echo "Branches remain clean from the 2026-09-23 purge."
+  exit 0
 else
   echo "${GREEN}FULLY PURGED: no leaked blob reachable from any ref, branch or PR.${RST}"
   echo "Next: rotate the JWT signing key on the real deployment per docs/SECURITY_RUNBOOK.md."

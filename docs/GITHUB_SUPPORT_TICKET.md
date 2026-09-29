@@ -98,6 +98,10 @@ Thank you.
 **Status: NOT yet purged.** Re-verified from a fresh, non-shallow clone six days
 after the ticket was filed. Same results as before the ticket.
 
+> **Re-check anytime in one command:** `./scripts/verify-github-purge.sh`
+> (exit 0 = fully purged, 1 = PR refs still exposing, 2 = branch regression).
+> The commands below are what it runs.
+
 ### Verification run on 2026-09-29
 
 ```bash

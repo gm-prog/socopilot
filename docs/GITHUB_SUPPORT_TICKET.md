@@ -90,3 +90,111 @@ Thank you.
 - Closed PRs whose cached heads predate the second rewrite: #1, #2, #3, #4, #5, #6, #7, #8
 - Cached head SHAs observed after second purge (still serving old history): `refs/pull/1` → `620c671`, `refs/pull/2` → `2f23782`, `refs/pull/3` → `785085a`, `refs/pull/4` → `68ff070`, `refs/pull/5` → `353faef`, `refs/pull/6` → `2897045`, `refs/pull/7` → `d45d538`, `refs/pull/8` → `ce68c90`
 - Verification used: blob-SHA search (`git rev-list --objects origin/main | grep <sha>`), not path-based
+
+---
+
+## Follow-up — re-verified 2026-09-29 (ticket #4784750, still open)
+
+**Status: NOT yet purged.** Re-verified from a fresh, non-shallow clone six days
+after the ticket was filed. Same results as before the ticket.
+
+### Verification run on 2026-09-29
+
+```bash
+git ls-remote origin 'refs/pull/*'
+# 620c67196df0e8a16783fd858ad1a0d9d6c7fad4  refs/pull/1/head
+# 2f23782d925e14d773deba0d153cf672183f2734  refs/pull/2/head
+# 785085a52c892896b87af5c87f21ebf2a19fb542  refs/pull/3/head
+# 68ff070467fd32f230077bde8a7b5ff1e90e0ecd  refs/pull/4/head
+# 353faef5e540b99ebed9d31825589ea307051f31  refs/pull/5/head
+# 2897045dadcd37131e1036f9c0fd0d1e41843280  refs/pull/6/head
+# d45d5381c0866dfde61d1b6767b643369de384ce  refs/pull/7/head
+# ce68c900c888d6b99a4cbe64b95424b0dde15a57  refs/pull/8/head
+# -> byte-for-byte identical to the pre-ticket listing; nothing has changed.
+
+# 1. Secret still fetchable over the git protocol
+git init probe && git remote add origin https://github.com/gm-prog/socopilot.git
+git fetch origin refs/pull/1/head
+git cat-file blob b848f4c67b2635dcfd23b0107072eba560b7aeb4
+# -> returns the full 276-byte token
+
+# 2. Secret still served over the plain HTTPS REST API (no git, no auth needed)
+curl -s https://api.github.com/repos/gm-prog/socopilot/git/blobs/b848f4c67b2635dcfd23b0107072eba560b7aeb4
+curl -s 'https://api.github.com/repos/gm-prog/socopilot/contents/.soc_token?ref=620c67196df0e8a16783fd858ad1a0d9d6c7fad4'
+# -> both 200 OK
+```
+
+### What this confirms
+
+- **Branches are clean.** In a full (non-shallow) mirror, none of the four leaked
+  blobs is reachable from `main` (43 commits), `alerts-page-store-migration`,
+  `arena/01a0ccea-socopilot`, or `arena/01a0cd1d-socopilot`. The second purge
+  worked; only `refs/pull/*` still serves the old history.
+- **All eight PR refs expose all four blobs.** No single PR is the culprit:
+  `b848f4c`, `37e1584`, `810cb38`, `bee9402` are each reachable from
+  `refs/pull/1` … `refs/pull/8`.
+- **Exposure is public.** The repository is public, so anyone on the internet can
+  retrieve the token with either method above.
+- **No forks (fork count: 0)**, so no unreachable copies exist outside this repo.
+
+### Blast radius of the still-exposed credential
+
+The only secret in those blobs is one JWT. Decoded header/claims:
+
+```
+alg  HS256
+typ  JWT
+sub        5c4a1098-509b-4197-abc8-5b9df03d3f17
+tenant_id  c7144923-151b-48c7-a800-6d4d4f2f2d13
+role       admin
+type       access
+exp        1779978242  ->  2026-05-28T14:24:02Z   (EXPIRED ~4 months ago)
+```
+
+- No `ghp_`, `gho_`, `ghu_`, `ghs_`, `github_pat_`, `AKIA…`, or
+  `-----BEGIN … PRIVATE KEY-----` strings exist in any object reachable from the
+  PR refs — a full content scan of all 650 blobs found only this JWT.
+- The token is expired, so it cannot be replayed against a backend that validates
+  `exp`. Residual risk: disclosure of `sub` / `tenant_id` / `role`, and an
+  offline attack on the HS256 signing key using the signature. Rotating the JWT
+  signing key on the real deployment is still recommended
+  (`docs/SECURITY_RUNBOOK.md`), but this is **not** an active-credential incident.
+
+### Paste-ready reply to ticket #4784750
+
+> **Subject:** Re: History rewrite completed (second purge) — please purge cached
+> `refs/pull/*` and closed-PR views for `gm-prog/socopilot` (#4784750)
+>
+> Hello — following up on this ticket. I re-verified today (2026-09-29) and the
+> cached refs are unchanged, so nothing has been purged yet:
+>
+> - `git ls-remote origin 'refs/pull/*'` still returns the same eight heads
+>   (`620c671`, `2f23782`, `785085a`, `68ff070`, `353faef`, `2897045`, `d45d538`,
+>   `ce68c90`) — identical to the listing in my original request.
+> - `git fetch origin refs/pull/1/head` followed by
+>   `git cat-file blob b848f4c67b2635dcfd23b0107072eba560b7aeb4` still returns
+>   the full 276-byte token.
+> - `GET /repos/gm-prog/socopilot/git/blobs/b848f4c67b2635dcfd23b0107072eba560b7aeb4`
+>   and `GET /repos/gm-prog/socopilot/contents/.soc_token?ref=620c6719…` both
+>   still return 200 over plain HTTPS.
+> - All four leaked blobs (`b848f4c`, `37e1584`, `810cb38`, `bee9402`) are
+>   reachable from **every** one of refs/pull/1..8.
+> - Branch refs are confirmed clean — the purge itself succeeded; only the PR
+>   refs remain. The repository is public and has zero forks.
+>
+> Could you confirm the ticket is still queued, and escalate if it needs a
+> different team? Please purge `refs/pull/1/head` … `refs/pull/8/head` and the
+> cached views/diffs/patches for PRs #1–#8. Happy to provide any further
+> verification you need.
+>
+> Note: the exposed credential is a JWT that expired 2026-05-28, so there is no
+> active-credential risk — but I would still like the history fully purged.
+
+### Interim mitigation (owner, browser)
+
+GitHub cannot be made to drop PR refs from the API, but public access to them can
+be cut immediately: **Settings → General → Danger Zone → Change repository
+visibility → Make private**. This stops anonymous fetches of `refs/pull/*` while
+Support works the ticket, and is fully reversible afterwards. The sandbox token
+here is a bot integration with `metadata=read` only, so it cannot change
+visibility — the owner must do this in the browser.

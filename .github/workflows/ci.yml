@@ -14,7 +14,7 @@ on:
 
 jobs:
   frontend:
-    name: Frontend lint & test
+    name: Frontend lint, typecheck, test & build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +25,9 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: cd frontend && npm ci
       - run: cd frontend && npm run lint
+      - run: cd frontend && npx tsc --noEmit -p tsconfig.json
       - run: cd frontend && npm run test
+      - run: cd frontend && npm run build
 
   backend:
     name: Backend tests

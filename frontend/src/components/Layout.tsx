@@ -2,6 +2,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useState, useRef, useEffect } from "react";
 import type { ReactNode } from "react";
 import { useUIStore } from '../store/useUIStore';
+import { askCopilot } from '../api/copilot';
 import ReactDOM from 'react-dom';
 
 interface LayoutProps {
@@ -26,6 +27,7 @@ const nav = [
 export default function Layout({ children }: LayoutProps) {
   const location = useLocation();
   const copilotOpen = useUIStore((state) => state.copilotOpen);
+  const copilotAlertId = useUIStore((state) => state.copilotAlertId);
   const setCopilotOpen = useUIStore((state) => state.setCopilotOpen);
 
   // Chat conversation state
@@ -38,6 +40,7 @@ export default function Layout({ children }: LayoutProps) {
     }
   ]);
   const [inputValue, setInputValue] = useState("");
+  const [pending, setPending] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Auto-scroll chat to bottom when new messages stream in
@@ -47,30 +50,49 @@ export default function Layout({ children }: LayoutProps) {
     }
   }, [messages, copilotOpen]);
 
-  const handleSendMessage = (e: React.FormEvent) => {
+  const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputValue.trim()) return;
+    const question = inputValue.trim();
+    if (!question || pending) return;
 
     const userMsg: Message = {
       id: crypto.randomUUID(),
       sender: 'user',
-      text: inputValue.trim(),
+      text: question,
       timestamp: new Date()
     };
 
     setMessages((prev) => [...prev, userMsg]);
     setInputValue("");
+    setPending(true);
 
-    // Simulate AI response after a short timeout
-    setTimeout(() => {
+    try {
+      // Real backend call. A degraded model is reported as unavailable rather
+      // than answered with a canned string.
+      const result = await askCopilot(question, copilotAlertId);
       const assistantMsg: Message = {
         id: crypto.randomUUID(),
         sender: 'copilot',
-        text: "Analyzing packet capture telemetry and related store transactions. Standing by...",
+        text:
+          result.status === 'ok'
+            ? result.answer
+            : result.status === 'timeout'
+              ? `Copilot timed out — ${result.detail} (model: ${result.model})`
+              : `Copilot unavailable — ${result.detail} (model: ${result.model})`,
         timestamp: new Date()
       };
       setMessages((prev) => [...prev, assistantMsg]);
-    }, 1000);
+    } catch (err) {
+      const assistantMsg: Message = {
+        id: crypto.randomUUID(),
+        sender: 'copilot',
+        text: `Copilot request failed — ${err instanceof Error ? err.message : 'unknown error'}`,
+        timestamp: new Date()
+      };
+      setMessages((prev) => [...prev, assistantMsg]);
+    } finally {
+      setPending(false);
+    }
   };
 
   const Modal = () => copilotOpen ? (
@@ -93,6 +115,9 @@ export default function Layout({ children }: LayoutProps) {
 
         {/* Message Log Window */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-black/20">
+          {pending ? (
+            <div className="text-xs text-slate-500 italic">Copilot is thinking…</div>
+          ) : null}
           {messages.map((msg) => (
             <div 
               key={msg.id} 
@@ -126,9 +151,10 @@ export default function Layout({ children }: LayoutProps) {
           />
           <button 
             type="submit" 
-            className="px-4 py-2 bg-heritage-gold hover:bg-yellow-600 text-black font-bold rounded text-sm transition tracking-wide uppercase"
+            disabled={pending}
+            className="px-4 py-2 bg-heritage-gold hover:bg-yellow-600 text-black font-bold rounded text-sm transition tracking-wide uppercase disabled:opacity-50"
           >
-            Send
+            {pending ? 'Thinking' : 'Send'}
           </button>
         </form>
 

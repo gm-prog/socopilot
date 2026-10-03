@@ -176,7 +176,7 @@ class AlertsStreamController {
           token: config.token ?? "",
         }),
       getToken: () => config.token,
-      createWebSocket: (url) => new WebSocket(url),
+      createWebSocket: (url, protocols) => new WebSocket(url, protocols),
       onOpen: () => {
         this.updateState({
           isConnected: true,

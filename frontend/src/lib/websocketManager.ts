@@ -1,7 +1,7 @@
 export interface WebSocketManagerOptions {
     getUrl: () => string;
     getToken: () => string | null;
-    createWebSocket: (url: string) => WebSocket;
+    createWebSocket: (url: string, protocols?: string[]) => WebSocket;
     onOpen?: () => void;
     onMessage?: (event: MessageEvent) => void;
     onClose?: (event: CloseEvent) => void;
@@ -90,7 +90,7 @@ export class WebSocketManager {
         const url = this.options.getUrl();
         this.debug(`connecting to ${url}`);
         this.connecting = true;
-        const socket = this.options.createWebSocket(url);
+        const socket = this.options.createWebSocket(url, ["access_token", token]);
         this.socket = socket;
 
         socket.addEventListener("open", () => {

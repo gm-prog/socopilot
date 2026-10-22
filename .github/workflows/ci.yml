@@ -14,7 +14,7 @@ on:
 
 jobs:
   frontend:
-    name: Frontend lint & test
+    name: Frontend lint, typecheck, test & build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,9 +23,15 @@ jobs:
           node-version: "20"
           cache: "npm"
           cache-dependency-path: frontend/package-lock.json
+      # Installs from the lockfile; npm ci fails if package.json and
+      # package-lock.json disagree, so CI never floats a dependency.
       - run: cd frontend && npm ci
+      # Each gate is its own step: a failure stops the job, and the
+      # steps after it are reported as skipped rather than passing.
       - run: cd frontend && npm run lint
+      - run: cd frontend && npm run typecheck
       - run: cd frontend && npm run test
+      - run: cd frontend && npm run build
 
   backend:
     name: Backend tests

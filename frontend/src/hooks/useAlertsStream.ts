@@ -6,6 +6,7 @@ import { websocketUrl } from "../config/api";
 import { WebSocketManager } from "../lib/websocketManager";
 import { AlertIngestBuffer } from "../lib/alertIngestBuffer";
 import { parseWebSocketAlertFrame } from "../lib/validation/parseWebSocketAlert";
+import type { AlertSummary } from "../types/alert";
 
 import { useAlertStore } from "../store/alertStore";
 
@@ -30,10 +31,10 @@ interface StreamConsumerConfig {
   flushIntervalMs: number;
   token: string | null;
   isAuthenticated: boolean;
-  refreshSession: () => Promise<boolean>;
+  refreshSession: () => Promise<string | null>;
   logout: () => Promise<void> | void;
-  setAlerts: (alerts: unknown[]) => void;
-  addAlertsBatch: (batch: unknown[], queueCap: number) => void;
+  setAlerts: (alerts: AlertSummary[]) => void;
+  addAlertsBatch: (batch: AlertSummary[], queueCap: number) => void;
 }
 
 type StreamListener = () => void;

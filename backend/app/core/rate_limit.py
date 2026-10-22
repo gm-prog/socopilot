@@ -10,6 +10,17 @@ actually accepted from. Without this an unauthenticated client could mint an
 unlimited number of fresh identities by rotating a request header, which would
 make every limit below cosmetic.
 
+When the peer IS trusted, identity is the RIGHTMOST UNTRUSTED entry of the
+X-Forwarded-For chain, not the leftmost one: proxies append (the deployed
+nginx uses ``$proxy_add_x_forwarded_for``), so leftmost entries are the ones a
+client forged and rightmost is what our own proxy observed. See
+``client_from_forwarded_chain``. The operator must configure
+``TRUSTED_PROXY_IPS`` to cover exactly the proxies that are the sole ingress
+to the API; with the default (empty) every client behind the proxy shares the
+proxy's single bucket -- restrictive, never permissive. Direct-to-API access
+(compose publishes :8000) is unaffected: the client connects itself, is
+untrusted, and is keyed on its own address.
+
 Storage
 -------
 In-process memory. This does NOT coordinate across workers or replicas: with
@@ -32,19 +43,29 @@ from app.core.config import get_settings
 
 
 @lru_cache(maxsize=8)
-def _compiled_trusted(raw: str) -> tuple[object, ...]:
+def _compiled_trusted(raw: str) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
     """Parse TRUSTED_PROXY_IPS once per distinct value.
 
-    Entries that parse as IP networks are matched by containment (so a CIDR
-    covers a whole proxy subnet); anything else is kept verbatim and compared
-    as an exact string, which keeps IPv6 literals and hostnames working.
+    Accepts single addresses and CIDR networks (an entry without a prefix
+    length becomes a host network, so exact addresses and subnets compose).
+    Entries that parse as neither are DROPPED rather than kept: a malformed
+    configuration must fail towards "no trust", never towards matching a peer
+    it was never meant to match. Peers are always IP addresses (the ASGI
+    server fills request.client from the socket), so string entries could
+    never legitimately match anything anyway.
     """
-    compiled: list[object] = []
+    compiled: list = []
     for entry in (part.strip() for part in raw.split(",") if part.strip()):
         try:
             compiled.append(ipaddress.ip_network(entry, strict=False))
+            continue
         except ValueError:
-            compiled.append(entry)
+            pass
+        try:
+            addr = ipaddress.ip_address(entry)
+        except ValueError:
+            continue  # malformed entry: inert
+        compiled.append(ipaddress.ip_network(f"{addr}/{addr.max_prefixlen}"))
     return tuple(compiled)
 
 
@@ -60,16 +81,52 @@ def is_trusted_proxy(host: str | None) -> bool:
     try:
         peer = ipaddress.ip_address(host)
     except ValueError:
-        # Not a bare IP (hostname or unix socket path) — compare literally.
-        return host in trusted
+        # Peers are socket addresses; a non-IP peer string is never trusted.
+        return False
 
-    for entry in trusted:
-        if isinstance(entry, (ipaddress.IPv4Network, ipaddress.IPv6Network)):
-            if peer.version == entry.version and peer in entry:
-                return True
-        elif host == entry:
-            return True
-    return False
+    return any(
+        peer.version == entry.version and peer in entry for entry in trusted
+    )
+
+
+def _addr_is_trusted(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    trusted = _compiled_trusted(getattr(get_settings(), "trusted_proxy_ips", "") or "")
+    return any(
+        addr.version == entry.version and addr in entry for entry in trusted
+    )
+
+
+def client_from_forwarded_chain(chain: str) -> str | None:
+    """Rightmost address in an X-Forwarded-For chain that we do not trust.
+
+    Proxies APPEND the address they saw, so the rightmost entry is the hop
+    closest to us and the leftmost entries are the oldest -- and the only ones
+    a client can forge outright. The deployed nginx uses
+    ``$proxy_add_x_forwarded_for``, so a client sending a forged
+    ``X-Forwarded-For: 1.2.3.4`` arrives here as ``1.2.3.4, <real client>``:
+    taking the leftmost entry (an earlier version of this code) let that
+    client mint a fresh rate-limit identity per request. Walking right to
+    left, skipping only addresses TRUSTED_PROXY_IPS vouches for, lands on the
+    first address our own proxy observed the connection coming from.
+
+    Entries that do not parse as IP addresses fail closed: they cannot be
+    vouched for by anything we trust, so the chain is discarded (the caller
+    falls back to the direct peer) rather than letting a request adopt an
+    attacker-chosen string as its identity. Same when every entry is trusted
+    or the chain is empty -- then we know nothing beyond the peer.
+    """
+    for raw_entry in reversed(chain.split(",")):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        try:
+            addr = ipaddress.ip_address(entry)
+        except ValueError:
+            return None
+        if _addr_is_trusted(addr):
+            continue
+        return entry
+    return None
 
 
 def get_client_key(request: Request) -> str:
@@ -81,14 +138,25 @@ def get_client_key(request: Request) -> str:
     if not is_trusted_proxy(direct_peer):
         return direct_peer
 
-    # The peer is our own proxy, so its left-most entry is the real client.
+    # The peer is one of our own proxies. It appended the address it saw, so
+    # the rightmost untrusted entry is the best-supported client identity.
     forwarded_for = request.headers.get("x-forwarded-for")
     if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
+        client = client_from_forwarded_chain(forwarded_for)
+        if client is not None:
+            return client
 
+    # Fallback when the proxy sent no usable X-Forwarded-For. The deployed
+    # nginx overwrites X-Real-IP with $remote_addr, so it is trustworthy from
+    # a trusted peer; it must still parse as an address or we ignore it.
     real_ip = request.headers.get("x-real-ip")
     if real_ip:
-        return real_ip
+        candidate = real_ip.strip()
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            return direct_peer
+        return candidate
 
     return direct_peer
 

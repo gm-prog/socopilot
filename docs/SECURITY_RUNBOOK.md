@@ -32,8 +32,26 @@ python -c "import secrets; print(secrets.token_hex(32))"
    docker compose -f docker/docker-compose.yml up -d --force-recreate api worker-ingest worker-processing worker-enrichment
    ```
 
-**Effect:** every outstanding access token and refresh cookie is immediately
-invalid (signature check fails). All users must log in again. No data loss.
+**Effect:** every outstanding access token and refresh cookie signed with the
+old key becomes invalid **wherever the new key is in use**. This is conditional
+on every verifier actually running the rotated key — an API or worker container
+that still has the old key loaded (not restarted, or reading a stale secret)
+will keep accepting old tokens. That is why the restart in step 2 covers the
+API *and* every Celery worker. Rotation invalidates tokens; it does **not**
+delete any Git history, purge `refs/pull/*`, or un-disclose anything already
+downloaded — those are separate items (see §4).
+
+After restarting, confirm both directions:
+
+```bash
+# 1. A token minted before rotation must now be rejected (expect 401):
+curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer <pre-rotation-token>" \
+  https://<your-api>/api/v1/auth/me
+# 2. A fresh login must still work (expect 200 and a new token; never print it):
+curl -s -o /dev/null -w '%{http_code}' -X POST https://<your-api>/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"tenant_name":"<tenant>","email":"<user>","password":"<pass>"}'
+```
 
 **Verify (shows where the key came from, never the value):**
 
@@ -124,7 +142,7 @@ All branch refs were rewritten, including `alerts-page-store-migration`.
 | Cached PR refs `refs/pull/1..8` (GitHub-side) | ❌ **VERIFIED STILL EXPOSING on 2026-10-22** — all 8 refs present, each still serving all 4 blobs, reachable with **no credentials**. Not purgeable via API (`git push --mirror` is rejected with `deny updating a hidden ref`); needs GitHub Support — see the dated re-verification below and `docs/GITHUB_SUPPORT_TICKET.md` |
 | Any existing local clones | ⚠️ re-clone after the second rewrite: `git fetch --prune` will show forced updates on all three branches; `rm -rf` and clone fresh is safest |
 
-### Re-verified 2026-10-22 — VERIFIED INCOMPLETE, and worse than recorded above
+### Re-verified 2026-10-22T09:55Z — VERIFIED INCOMPLETE; anonymous access VERIFIED EXPOSED
 
 Method: `./scripts/verify-github-purge.sh` (re-runnable in one command; exit 1
 = branch refs clean, PR refs still exposing).
@@ -153,6 +171,40 @@ probes were run against a known-private repository:
 
 The method does discriminate private from public, so socopilot is behaving
 like a public repository on both read paths despite the private flag.
+
+**Isolated re-run, 2026-10-22T09:55Z.** The probes were repeated in a stripped
+environment (`env -i`, no environment tokens, no Git config, no credential
+helpers), so the result cannot be an accidental authenticated fetch:
+
+| Probe (unauthenticated) | Result |
+|---|---|
+| Control: `GET /repos/octocat/Hello-World` (known public) | 200 — method detects public repos |
+| Control: `GET /repos/github/private-www` (known private) | 404 |
+| Control: `GET /repos/gm-prog/definitely-not-real-xyz` (nonexistent) | 404 |
+| Control: anonymous `git ls-remote` of both controls | `Repository not found` |
+| Subject: `GET /repos/gm-prog/socopilot` (twice) | **200** |
+| Subject: `GET .../git/blobs/b848f4c…` (twice) | **200**, 690 bytes transferred (length recorded, contents never read) |
+| Subject: anonymous `git ls-remote` | **succeeds**; `refs/pull/1/head` still `620c671` |
+| Authenticated metadata (separate credential) | `private: true` |
+
+**Label: VERIFIED EXPOSED.** Anonymous Git and REST access to the repository —
+including the four leaked blobs via `refs/pull/1..8` — succeeds while every
+control is correctly denied, and the repository is simultaneously flagged
+`private`. Escalate with GitHub Support now (ticket #4784750 — see
+`docs/GITHUB_SUPPORT_TICKET.md`); do not wait on the ref purge to also raise
+the visibility/anonymous-read discrepancy.
+
+**Four different problems, four different remedies** — do not conflate them:
+
+1. **Credential/token invalidation** — owner rotates `SECRET_KEY` (§1). Makes
+   the leaked JWT worthless. Does not touch history or exposure.
+2. **Historical Git ref/blob deletion** — only GitHub Support can remove
+   `refs/pull/1..8` (ticket #4784750). Rotation does not do this.
+3. **Repository access-control / anonymous-read behaviour** — the repo is
+   flagged private but still serves anonymous reads; needs GitHub Support or a
+   visibility change taking effect. Rotation does not do this either.
+4. **Disclosure already incurred** — bytes and identifiers already downloaded
+   by others cannot be retracted by any of the above; assume they are retained.
 
 **Corrected severity.** The paragraph this replaced called the residual
 exposure "hygiene, not active incident". That was defensible while the blob
@@ -207,11 +259,11 @@ git rev-list --objects --all | grep b848f4c67b2635dcfd23b0107072eba560b7aeb4    
 
 ## 6. Branch protection and required status checks
 
-### Current state — verified 2026-10-22
+### Current state — verified 2026-10-22T09:50Z
 
 | Question | Answer | How it was established |
 |---|---|---|
-| Is `main` protected? | **No.** | `gh api repos/gm-prog/socopilot/branches/main --jq '.protected'` → `false` (this endpoint is readable with the available token) |
+| Is `main` protected? | **No** — re-checked 2026-10-22T09:50Z. | `gh api repos/gm-prog/socopilot/branches/main --jq '.protected'` → `false` (this endpoint is readable with the available token) |
 | Are the CI checks *present*? | Yes — `.github/workflows/ci.yml` defines two jobs. | workflow file |
 | Are those checks *required*? | **No.** Nothing is required because no protection rule exists. | follows from the row above |
 | Can this be fixed from a pull request? | **No.** | see blocker below |
@@ -316,3 +368,90 @@ merged into `main`:
 
 Deleting `master` is the step that finally orphans the old token blob on the
 remote (beyond GitHub's internal caches, which Support must clear).
+
+
+---
+
+## 8. Reverse proxy, `TRUSTED_PROXY_IPS`, and rate-limit identity
+
+The auth endpoints are rate limited per client identity (register 5/min,
+login 10/min, refresh 60/min — see `backend/app/core/rate_limit.py`). How the
+identity is derived depends on who connects to the API:
+
+- **Direct connection** (compose publishes `api:8000`): identity is the socket
+  peer. Forwarded headers are ignored entirely, so a client cannot rotate its
+  identity by rotating `X-Forwarded-For`/`X-Real-IP`.
+- **Through a proxy listed in `TRUSTED_PROXY_IPS`**: identity is the
+  **rightmost untrusted** entry of the `X-Forwarded-For` chain (proxies append;
+  leftmost entries are the ones a client forged). Entries that do not parse as
+  IP addresses fail closed and the whole chain is discarded. `X-Real-IP` is
+  accepted only from a trusted peer and only if it parses as an address.
+- **Anything else**: forwarded headers are ignored; the peer is the identity.
+
+### Operator rules
+
+1. List in `TRUSTED_PROXY_IPS` **only** proxies you control that are the sole
+   ingress to the API container (IPs or CIDRs, comma-separated). For the
+   compose deployment `TRUSTED_PROXY_IPS=172.16.0.0/12` covers the default
+   Docker address space — narrow it to your actual network if you define one.
+   Never list a range that includes client-reachable addresses, and never
+   trust a value just because a client put it in a header.
+2. With the default (empty) every client behind the proxy **shares the
+   proxy's single bucket** — restrictive, never permissive, but it can
+   throttle legitimate users collectively. Configure the variable to get
+   per-client buckets.
+3. The edge must not forward client-supplied forwarding metadata blindly.
+   `docker/nginx/frontend.conf` sets (not appends) `X-Forwarded-For
+   $remote_addr` and `X-Real-IP $remote_addr`. If nginx is ever placed behind
+   another proxy of ours, switch it back to `$proxy_add_x_forwarded_for` and
+   list the whole internal chain in `TRUSTED_PROXY_IPS`; the
+   rightmost-untrusted resolution handles appended chains correctly.
+4. The limiter stores counters **in process**. Limits do NOT coordinate across
+   API replicas and are reset on restart. Single-container deployment only;
+   configure `RATELIMIT_STORAGE_URI` (Redis) before scaling out.
+
+### Why trusting the app-side resolution is sound
+
+A client can only write the LEFT part of the chain. The rightmost entry is
+appended by the trusted proxy from the actual socket, so a client cannot place
+a chosen value (internal, loopback, or someone else's address) there. The
+resolver walks right to left, skips only addresses in `TRUSTED_PROXY_IPS`, and
+stops at the first untrusted address — the client's real address as observed
+by our own proxy. Forged entries further left are never reached.
+
+### Manual verification checklist (run against a deployed stack)
+
+The automated regression (`backend/tests/test_auth_rate_limits.py`) exercises
+the ASGI app with the nginx container's real address as the socket peer and
+the exact headers nginx emits — with no mocks in the identity path. It does
+not boot a real nginx. To verify the real proxy path once:
+
+```bash
+# 1. Through nginx: rotating a forged XFF must NOT raise your limit.
+#    (Production limits are 10/min for login: expect 401 x10 then 429.
+#    Under the test settings you would see 401 401 401 429.)
+for f in 1.2.3.4 5.6.7.8 9.9.9.9 10.10.10.10; do
+  curl -s -o /dev/null -w "%{http_code} " -X POST http://localhost:3000/api/v1/auth/login \
+    -H 'Content-Type: application/json' \
+    -H "X-Forwarded-For: $f" \
+    -d '{"tenant_name":"x","email":"nobody@example.com","password":"Password123!"}'
+done
+
+# 2. Confirm the hardened edge emits exactly the client address upstream
+#    (no forged prefix survives): on the API container, log
+#    request.headers["x-forwarded-for"] for one proxied request and check it
+#    equals your client address, with no extra comma-separated entries.
+
+# 3. Direct to the API, bypassing nginx, must ALSO be limited — keyed on the
+#    real client address:
+for i in 1 2 3 4 5 6 7 8 9 10 11; do
+  curl -s -o /dev/null -w "%{http_code} " -X POST http://localhost:8000/api/v1/auth/login \
+    -H 'Content-Type: application/json' \
+    -d '{"tenant_name":"x","email":"nobody@example.com","password":"Password123!"}'
+done
+# expect: 401 x10 then 429 — limits bind without the proxy too.
+```
+
+If step 1 ever yields more successful attempts than the configured limit, the
+trust boundary is broken again — re-check `TRUSTED_PROXY_IPS` and the nginx
+header configuration first.

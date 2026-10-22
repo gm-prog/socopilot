@@ -240,10 +240,23 @@ cannot change visibility or read the Support ticket — the owner must do both.
 
 ---
 
-## Re-verified 2026-10-22 — NOT purged, and still anonymously readable
+## Re-verified 2026-10-22 — purge VERIFIED INCOMPLETE; anonymous access VERIFIED EXPOSED
 
 **Purge status: VERIFIED INCOMPLETE.** Branch refs are clean; `refs/pull/*` is not,
 and the leaked blobs remain retrievable with no credentials at all.
+
+**Anonymous exposure: VERIFIED EXPOSED at 2026-10-22T09:55Z**, in a stripped
+environment (`env -i`, no tokens, no Git config, no credential helpers) so the
+result cannot be an accidental authenticated fetch. Controls: known-public
+repo answered 200, known-private repo answered 404, nonexistent repo answered
+404, and anonymous `git ls-remote` of both controls returned
+"Repository not found". Against this repository the same probes returned 200
+for repo metadata (twice), 200 with a 690-byte transfer for the leaked blob
+(length recorded, contents never read), and a successful anonymous
+`git ls-remote` listing `refs/pull/1/head` as `620c671` — while authenticated
+metadata separately reports `"private": true`. Full sanitized log:
+`security-ci-logs/23-anonymous-exposure-recheck.txt` (working-notes copy; the
+durable copy lives in this document).
 
 **Ticket #4784750 status: UNABLE TO VERIFY.** GitHub Support has no REST or
 GraphQL API. The token available here is an integration token with `metadata=read`
@@ -256,6 +269,12 @@ confirming that Support has acted.
 ```bash
 ./scripts/verify-github-purge.sh          # exit 1 = branch refs clean, PR refs still exposing
 ```
+
+The anonymous probes were additionally run with credential sources removed
+(`env -i PATH=... HOME=<empty dir>`, `GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_SYSTEM=/dev/null`, `credential.helper=` disabled), and the blob
+was requested with status code and byte length recorded only — its contents
+were never printed, stored, or opened.
 
 ### Results
 
@@ -312,7 +331,10 @@ refs are ever cleared.
 > `refs/pull/*` and closed-PR views for `gm-prog/socopilot` (#4784750)
 >
 > Following up again. I re-verified today (2026-10-22, 23 days after my last
-> check) and nothing has changed — and I have found a second problem.
+> check) — twice, the second time from a stripped environment with no
+> credentials, Git config, or credential helpers, against control
+> repositories (a known-private repo and a nonexistent repo both correctly
+> refused) — and nothing has changed. I also found a second problem.
 >
 > 1. **The refs are still there.** `git ls-remote origin 'refs/pull/*'` returns the
 >    same eight heads (`620c671`, `2f23782`, `785085a`, `68ff070`, `353faef`,

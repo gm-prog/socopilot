@@ -121,13 +121,67 @@ All branch refs were rewritten, including `alerts-page-store-migration`.
 | `alerts-page-store-migration` | ✅ **purged (second run)** — rewritten `e2e488b`, verified clean |
 | `arena/01a0ccea-socopilot` | ✅ **purged (second run)** — rewritten `b9da463`, verified clean |
 | `master` branch | ✅ deleted in first purge |
-| Cached PR refs `refs/pull/1..8` (GitHub-side) | ⚠️ **not purgeable via API** — still serve old history with the blob; requires a GitHub Support request (see `docs/GITHUB_SUPPORT_TICKET.md`). Attempts to `git push --mirror` are rejected with `deny updating a hidden ref` |
+| Cached PR refs `refs/pull/1..8` (GitHub-side) | ❌ **VERIFIED STILL EXPOSING on 2026-10-22** — all 8 refs present, each still serving all 4 blobs, reachable with **no credentials**. Not purgeable via API (`git push --mirror` is rejected with `deny updating a hidden ref`); needs GitHub Support — see the dated re-verification below and `docs/GITHUB_SUPPORT_TICKET.md` |
 | Any existing local clones | ⚠️ re-clone after the second rewrite: `git fetch --prune` will show forced updates on all three branches; `rm -rf` and clone fresh is safest |
 
-The token itself expired ~2026-06-28 (exp claim) and is invalidated outright
-once §1 is performed. Severity of remaining `refs/pull/*` exposure is hygiene,
-not active incident, because the token is expired and `SECRET_KEY` rotation
-(§1) invalidates all JWTs.
+### Re-verified 2026-10-22 — VERIFIED INCOMPLETE, and worse than recorded above
+
+Method: `./scripts/verify-github-purge.sh` (re-runnable in one command; exit 1
+= branch refs clean, PR refs still exposing).
+
+| Check | Result 2026-10-22 |
+|---|---|
+| Branch refs (5: `main`, `alerts-page-store-migration`, `arena/01a0ccea-socopilot`, `arena/01a0cd1d-socopilot`, `ci/frontend-typecheck-build-gate`) | ✅ CLEAN — none of the four blobs reachable |
+| `refs/pull/1..8/head` | ❌ all 8 still present, each still serving all 4 blobs |
+| Unauthenticated REST `GET /repos/gm-prog/socopilot/git/blobs/b848f4c…` | ❌ **HTTP 200**, `size: 276`, content returned — no credentials required |
+| Unauthenticated REST `GET /repos/gm-prog/socopilot` | ❌ **HTTP 200** |
+| Anonymous `git ls-remote` / fetch of `refs/pull/1/head` | ❌ succeeds |
+
+**The repository is flagged private and is still readable anonymously.**
+Authenticated metadata reports `"private": true, "visibility": private`, yet
+every unauthenticated probe above succeeds. This is not propagation lag: the
+visibility flip was made 2026-09-29, 23 days before this check.
+
+*Control, so this is not a measurement artefact.* The identical anonymous
+probes were run against a known-private repository:
+
+| Target | Anonymous git | Unauthenticated REST |
+|---|---|---|
+| `github/private-www` (known private) | `Repository not found` | `404` |
+| `gm-prog/definitely-not-a-real-repo-xyz123` (does not exist) | `Repository not found` | `404` |
+| `gm-prog/socopilot` | **succeeds** | **200** |
+
+The method does discriminate private from public, so socopilot is behaving
+like a public repository on both read paths despite the private flag.
+
+**Corrected severity.** The paragraph this replaced called the residual
+exposure "hygiene, not active incident". That was defensible while the blob
+was merely *cached*; it is not correct now that anyone can retrieve it with no
+credentials at all. Mitigating facts that still hold: the credential is a JWT
+whose `exp` claim is **2026-05-28T14:24:02Z** (decoded from `exp 1779978242` —
+this corrects the "~2026-06-28" date the previous text claimed), so it cannot
+be replayed against a backend that validates `exp`, and §1 rotation
+invalidates every JWT it signed. Residual risk is therefore disclosure of the
+`sub` / `tenant_id` / `role` claims plus an offline attack on the HS256 key.
+But **"expired" is now the only thing standing between this and a usable
+credential**, and the exposure is active and unauthenticated. Treat as an open
+incident until §1 is done and Support clears the refs.
+
+**Ticket #4784750 status: UNABLE TO VERIFY.** GitHub Support exposes no REST
+or GraphQL API and the available token is an integration token with
+`metadata=read` only, so the ticket state cannot be read from here. Only a
+repository owner can check it at <https://support.github.com/request>. Nothing
+in this document should be read as confirming that Support has acted.
+
+**Owner actions still outstanding (none of these can be done by a pull request):**
+
+1. Rotate `SECRET_KEY` per §1 — the step that makes the leaked token worthless
+   whether or not the refs are ever cleared.
+2. Re-rotate the seeded admin passwords per §2 if that has not been done yet.
+3. Chase GitHub Support ticket **#4784750** to delete `refs/pull/1..8`.
+4. Raise *in the same ticket* that a repository flagged private is still served
+   over the anonymous git and REST read paths. That is a second, independent
+   problem from the ref purge and is arguably the higher-priority one.
 
 **Verification checklist (use blob SHA, not path):**
 ```bash
@@ -151,7 +205,103 @@ git rev-list --objects --all | grep b848f4c67b2635dcfd23b0107072eba560b7aeb4    
 
 ---
 
-## 6. Retiring the `master` branch (after the fix PR merges)
+## 6. Branch protection and required status checks
+
+### Current state — verified 2026-10-22
+
+| Question | Answer | How it was established |
+|---|---|---|
+| Is `main` protected? | **No.** | `gh api repos/gm-prog/socopilot/branches/main --jq '.protected'` → `false` (this endpoint is readable with the available token) |
+| Are the CI checks *present*? | Yes — `.github/workflows/ci.yml` defines two jobs. | workflow file |
+| Are those checks *required*? | **No.** Nothing is required because no protection rule exists. | follows from the row above |
+| Can this be fixed from a pull request? | **No.** | see blocker below |
+
+> **Checks being present and checks being required are different things.** A
+> workflow file alone never blocks a merge. Until a protection rule selects
+> these checks, a red CI is advisory only.
+
+### Why it could not be configured here
+
+| Attempt | Result |
+|---|---|
+| `gh api repos/gm-prog/socopilot/branches/main/protection` | `403 Resource not accessible by integration` |
+| `gh api repos/gm-prog/socopilot/rulesets` | `403 Upgrade to GitHub Pro or make this repository public to enable this feature` |
+| GraphQL `repository.branchProtectionRules` | `403 Resource not accessible by integration` |
+
+Two separate blockers, and the owner should expect both:
+
+1. The available credential is an **integration (GitHub App) token**; it cannot
+   read or write branch-protection settings regardless of plan.
+2. The repository is **private**, and rulesets report that they need **GitHub
+   Pro** or above. Check the plan before assuming a rule can be created at all —
+   classic branch protection may be unavailable on the current plan too.
+
+**Nothing in this section should be read as branch protection having been
+enabled.** It has not. Only a repository owner (or an org admin with a
+personal access token) can do it.
+
+### Exact check names to require
+
+These come from the `name:` fields in `.github/workflows/ci.yml`. Copy them
+verbatim — GitHub matches required checks by exact string.
+
+| Job id | Check name as it appears in GitHub |
+|---|---|
+| `frontend` | `Frontend lint, typecheck, test & build` |
+| `backend` (matrix over `python-version: [3.12]`) | `Backend tests (3.12)` |
+
+Because `backend` uses a matrix, GitHub appends the matrix value. If the matrix
+is ever widened, the required-check list must be updated to match, or the new
+legs will be unrequired.
+
+### Operator checklist (owner, GitHub UI)
+
+Settings → Branches → **Add classic branch protection rule** → Branch name
+pattern: `main`.
+
+Required, and cheap to adopt for a small team:
+
+- [x] **Require a pull request before merging** — blocks direct pushes to `main`.
+- [x] **Require approvals** — 1 is enough while the team is small; raise it if
+      more reviewers join. Consider *dismiss stale pull request approvals when
+      new commits are pushed* so an approval cannot ride along on later changes.
+- [x] **Require status checks to pass** — add **both**
+      `Frontend lint, typecheck, test & build` **and** `Backend tests (3.12)`.
+- [x] **Require branches to be up to date before merging** — otherwise a PR can
+      pass CI against a stale base and then break `main`.
+- [x] **Block force pushes** — `main` has already been rewritten twice by
+      `filter-repo`; force-push rights widened the blast radius of a mistake.
+- [x] **Prevent branch deletion**.
+
+Worth deciding, but a judgement call for the team:
+
+- [ ] **Require conversation resolution before merging** — useful if review
+      comments are the norm; low value if the team merges on a quick skim.
+- [ ] **Require review from Code Owners** — needs a `CODEOWNERS` file, and only
+      earns its keep once there are people who own distinct areas.
+- [ ] **Include administrators** — strongly recommended given this repo has an
+      admin-driven history rewrite and an open secret-exposure incident, but it
+      does mean an admin cannot self-merge in an emergency.
+
+### Verifying it afterwards
+
+```bash
+# Should report protected: true (readable with a normal user token)
+gh api repos/gm-prog/socopilot/branches/main --jq '.protected'
+
+# Should list the two required checks (needs a token with repo admin scope)
+gh api repos/gm-prog/socopilot/branches/main/protection \
+   --jq '.required_status_checks.contexts'
+```
+
+Then confirm behaviourally: open a throwaway PR with a deliberately failing
+test and check that GitHub refuses to merge it. A protection rule that is
+configured but selects the wrong check name looks identical to a working one in
+the settings page.
+
+---
+
+## 7. Retiring the `master` branch (after the fix PR merges)
 
 `main` and `master` were unrelated histories carrying parallel copies of the
 project; `master` also preserves the pre-purge history. Once the fix PR is

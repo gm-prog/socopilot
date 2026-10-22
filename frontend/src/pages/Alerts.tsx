@@ -514,7 +514,9 @@ const setSortDir = useAlertUIStore(
   };
 
   const clearSelection = () => setSelectedRows(new Set());
-  const selectRow = (id: string) => setSelectedId((current) => (current === id ? null : id));
+  // setSelectedAlertId takes a value, not an updater function, so read the
+  // current selection from the hook instead of passing it a callback.
+  const selectRow = (id: string) => setSelectedId(selectedId === id ? null : id);
   const batchAction = (_action: string) => setSelectedRows(new Set());
 
   const renderIocs = (iocs: Ioc[]) =>

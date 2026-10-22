@@ -57,11 +57,13 @@ export default function Status() {
             </tr>
           </thead>
           <tbody>
-            {Object.entries(ready?.checks || {}).map(([name, status]) => (
-              <tr key={name} className="border-b border-heritage-goldBorder/10 last:border-0">
-                <td className="px-6 py-3 font-mono text-heritage-text">{name}</td>
+            {/* checks is an array of { name, status, detail? } - iterating it
+                 directly (Object.entries on an array yields indices as keys) */}
+            {(ready?.checks || []).map((check) => (
+              <tr key={check.name} className="border-b border-heritage-goldBorder/10 last:border-0">
+                <td className="px-6 py-3 font-mono text-heritage-text">{check.name}</td>
                 <td className="px-6 py-3">
-                  <StatusBadge status={status} />
+                  <StatusBadge status={check.status} />
                 </td>
                 <td className="px-6 py-3 text-heritage-muted text-xs font-sans tracking-wide">—</td>
               </tr>

@@ -163,6 +163,15 @@ exp        1779978242  ->  2026-05-28T14:24:02Z   (EXPIRED ~4 months ago)
   offline attack on the HS256 signing key using the signature. Rotating the JWT
   signing key on the real deployment is still recommended
   (`docs/SECURITY_RUNBOOK.md`), but this is **not** an active-credential incident.
+  > **[2026-10-22 note]** "Cannot be replayed" above is inference from the `exp`
+  > claim, not a verified behaviour of the deployed verifier; deployed rejection
+  > remains to be confirmed. The same caveat applies to the paste-ready draft
+  > below ("no active-credential risk"). And rotating the JWT signing key does
+  > NOT purge historical refs, stop anonymous reads, or retract data already
+  > downloaded — those need GitHub Support cleanup and the access-control fix
+  > respectively. See *Blast radius (recomputed 2026-10-22)* below for the
+  > current, bounded wording. The 2026-09-29 observation is preserved as
+  > written.
 
 ### Paste-ready reply to ticket #4784750
 
@@ -230,10 +239,11 @@ be relied on as containment:
   flip, the anonymous git read and the unauthenticated REST blob fetch both
   still succeed (details in the next section).
 
-The only reliable containment available to the owner without GitHub Support is
-**rotating `SECRET_KEY`** (`docs/SECURITY_RUNBOOK.md` §1), which makes the
-leaked token worthless even while it remains downloadable. Treat the visibility
-flag as hygiene, not as a fix.
+The only credential-side action available to the owner without GitHub Support
+is **rotating `SECRET_KEY`** (`docs/SECURITY_RUNBOOK.md` §1). It invalidates
+the leaked token at every verifier that actually loads the new key — and does
+nothing to the downloadable artifact, the surviving refs, or data already
+fetched. Treat the visibility flag as hygiene, not as a fix.
 
 The sandbox token here is a bot integration with `metadata=read` only, so it
 cannot change visibility or read the Support ticket — the owner must do both.
@@ -245,9 +255,10 @@ cannot change visibility or read the Support ticket — the owner must do both.
 **Purge status: VERIFIED INCOMPLETE.** Branch refs are clean; `refs/pull/*` is not,
 and the leaked blobs remain retrievable with no credentials at all.
 
-**Anonymous exposure: VERIFIED EXPOSED at 2026-10-22T09:55Z**, in a stripped
-environment (`env -i`, no tokens, no Git config, no credential helpers) so the
-result cannot be an accidental authenticated fetch. Controls: known-public
+**Anonymous exposure: VERIFIED EXPOSED at 2026-10-22T09:55Z, re-confirmed
+unchanged at 2026-10-22T10:24Z**, in a stripped environment (`env -i`, no
+tokens, no Git config, no credential helpers) so the result cannot be an
+accidental authenticated fetch. Controls: known-public
 repo answered 200, known-private repo answered 404, nonexistent repo answered
 404, and anonymous `git ls-remote` of both controls returned
 "Repository not found". Against this repository the same probes returned 200
@@ -274,7 +285,9 @@ The anonymous probes were additionally run with credential sources removed
 (`env -i PATH=... HOME=<empty dir>`, `GIT_CONFIG_GLOBAL=/dev/null`,
 `GIT_CONFIG_SYSTEM=/dev/null`, `credential.helper=` disabled), and the blob
 was requested with status code and byte length recorded only — its contents
-were never printed, stored, or opened.
+were not printed, stored, or opened during these 2026-10-22 runs. (Earlier
+incident work in 2026-09 had retrieved and displayed the token; that
+retrieval is part of the dated 2026-09-29 record above and was not repeated.)
 
 ### Results
 
@@ -318,12 +331,17 @@ type       access
 exp        1779978242  ->  2026-05-28T14:24:02Z   (expired ~5 months ago)
 ```
 
-It cannot be replayed against a backend that validates `exp`, so this is not an
-active-credential incident. What remains is: disclosure of `sub` / `tenant_id` /
-`role`; an offline attack on the HS256 signing key using the signature; and the
-fact that the artefact is **publicly downloadable right now**. Rotating the JWT
-signing key on the real deployment closes all three regardless of whether the
-refs are ever cleared.
+The `exp` timestamp is in the past, so a verifier that correctly enforces
+expiry should reject the token — that is inference from the claim, not a
+verified property of the deployed system; deployed rejection remains to be
+confirmed, and the token must not be retrieved or printed to test it.
+Regardless of expiry, what remains is: disclosure of `sub` / `tenant_id` /
+`role`; an offline attack surface on the HS256 signing key; and the fact
+that the artefact is **anonymously downloadable right now**. Rotating the
+JWT signing key invalidates old-key tokens only where every verifier loads
+the new key; it does not purge `refs/pull/*`, stop anonymous reads, or
+retract bytes already downloaded — those need GitHub Support and the
+access-control fix respectively.
 
 ### Paste-ready reply to ticket #4784750 (2026-10-22 update)
 
@@ -359,5 +377,7 @@ refs are ever cleared.
 > private is still readable over the anonymous git and REST read paths? The second
 > point may be the more urgent of the two.
 >
-> The exposed credential is a JWT that expired 2026-05-28, so there is no
-> active-credential risk, but I would like both issues resolved.
+> The exposed credential is a JWT whose exp timestamp passed on 2026-05-28, so
+> a verifier enforcing expiry should already reject it — we have not confirmed
+> deployed rejection, and will rotate the signing key on our side regardless.
+> I would like both issues resolved.

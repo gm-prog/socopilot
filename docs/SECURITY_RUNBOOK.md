@@ -172,9 +172,10 @@ probes were run against a known-private repository:
 The method does discriminate private from public, so socopilot is behaving
 like a public repository on both read paths despite the private flag.
 
-**Isolated re-run, 2026-10-22T09:55Z.** The probes were repeated in a stripped
-environment (`env -i`, no environment tokens, no Git config, no credential
-helpers), so the result cannot be an accidental authenticated fetch:
+**Isolated re-run, 2026-10-22T09:55Z; re-confirmed unchanged at
+2026-10-22T10:24Z.** The probes were repeated in a stripped environment
+(`env -i`, no environment tokens, no Git config, no credential helpers), so
+the result cannot be an accidental authenticated fetch:
 
 | Probe (unauthenticated) | Result |
 |---|---|
@@ -196,8 +197,10 @@ the visibility/anonymous-read discrepancy.
 
 **Four different problems, four different remedies** — do not conflate them:
 
-1. **Credential/token invalidation** — owner rotates `SECRET_KEY` (§1). Makes
-   the leaked JWT worthless. Does not touch history or exposure.
+1. **Credential/token invalidation** — owner rotates `SECRET_KEY` (§1).
+   Invalidates the leaked JWT only at verifiers that actually load the new key.
+   It does not purge historical refs, stop anonymous repository/blob reads, or
+   retract data already downloaded.
 2. **Historical Git ref/blob deletion** — only GitHub Support can remove
    `refs/pull/1..8` (ticket #4784750). Rotation does not do this.
 3. **Repository access-control / anonymous-read behaviour** — the repo is
@@ -209,15 +212,26 @@ the visibility/anonymous-read discrepancy.
 **Corrected severity.** The paragraph this replaced called the residual
 exposure "hygiene, not active incident". That was defensible while the blob
 was merely *cached*; it is not correct now that anyone can retrieve it with no
-credentials at all. Mitigating facts that still hold: the credential is a JWT
-whose `exp` claim is **2026-05-28T14:24:02Z** (decoded from `exp 1779978242` —
-this corrects the "~2026-06-28" date the previous text claimed), so it cannot
-be replayed against a backend that validates `exp`, and §1 rotation
-invalidates every JWT it signed. Residual risk is therefore disclosure of the
-`sub` / `tenant_id` / `role` claims plus an offline attack on the HS256 key.
-But **"expired" is now the only thing standing between this and a usable
-credential**, and the exposure is active and unauthenticated. Treat as an open
-incident until §1 is done and Support clears the refs.
+credentials at all. On the credential itself: the documented claim is a JWT
+whose `exp` timestamp is **2026-05-28T14:24:02Z** (decoded from
+`exp 1779978242` — this corrects the "~2026-06-28" date the previous text
+claimed). That timestamp is in the past, so a verifier that correctly
+enforces expiry should reject the token — but that is INFERENCE from the
+claim, not a verified property of the deployed system, and rejection has not
+been proven by the expiry claim alone. It has not been tested against a live
+verifier from here, and the token must not be retrieved or printed to try;
+an owner can validate deployed rejection through a non-logging check if
+needed. A verifier with clock skew, a fallback path, or no expiry check
+could still accept it, which is why §1 rotation stays recommended: it
+invalidates tokens signed with the old key only where every verifier
+actually loads the new key. Expiry does NOT purge Git history, remove
+`refs/pull/*`, stop anonymous repository/blob reads, or retract anything
+already downloaded — those are separate remediations (Support cleanup,
+access-control fix). Exposure that holds regardless of expiry: disclosure
+of the `sub` / `tenant_id` / `role` claims, an offline attack surface on
+the HS256 key, and the fact that the artifact is anonymously downloadable
+today. Treat as an open incident until §1 is done, Support clears the
+refs, and the anonymous-read behaviour is remediated.
 
 **Ticket #4784750 status: UNABLE TO VERIFY.** GitHub Support exposes no REST
 or GraphQL API and the available token is an integration token with
@@ -227,8 +241,9 @@ in this document should be read as confirming that Support has acted.
 
 **Owner actions still outstanding (none of these can be done by a pull request):**
 
-1. Rotate `SECRET_KEY` per §1 — the step that makes the leaked token worthless
-   whether or not the refs are ever cleared.
+1. Rotate `SECRET_KEY` per §1 — this invalidates the leaked token only at
+   verifiers that actually load the new key; it does not purge refs, stop
+   anonymous reads, or retract downloaded data.
 2. Re-rotate the seeded admin passwords per §2 if that has not been done yet.
 3. Chase GitHub Support ticket **#4784750** to delete `refs/pull/1..8`.
 4. Raise *in the same ticket* that a repository flagged private is still served
@@ -259,11 +274,11 @@ git rev-list --objects --all | grep b848f4c67b2635dcfd23b0107072eba560b7aeb4    
 
 ## 6. Branch protection and required status checks
 
-### Current state — verified 2026-10-22T09:50Z
+### Current state — verified 2026-10-22T09:50Z, re-checked 2026-10-22T10:23Z
 
 | Question | Answer | How it was established |
 |---|---|---|
-| Is `main` protected? | **No** — re-checked 2026-10-22T09:50Z. | `gh api repos/gm-prog/socopilot/branches/main --jq '.protected'` → `false` (this endpoint is readable with the available token) |
+| Is `main` protected? | **No** — re-checked 2026-10-22T09:50Z and again 2026-10-22T10:23Z. | `gh api repos/gm-prog/socopilot/branches/main --jq '.protected'` → `false` (this endpoint is readable with the available token) |
 | Are the CI checks *present*? | Yes — `.github/workflows/ci.yml` defines two jobs. | workflow file |
 | Are those checks *required*? | **No.** Nothing is required because no protection rule exists. | follows from the row above |
 | Can this be fixed from a pull request? | **No.** | see blocker below |
@@ -308,22 +323,28 @@ legs will be unrequired.
 
 ### Operator checklist (owner, GitHub UI)
 
+> **Status: NOT CONFIGURED.** `main` is verified UNPROTECTED
+> (`branches/main` → `protected: false`; latest check 2026-10-22T10:23Z).
+> Every checkbox below is a RECOMMENDATION — none of it is currently enabled,
+> and a green CI run does not change that: CI *passing* and checks being
+> *required* before merge are different things.
+
 Settings → Branches → **Add classic branch protection rule** → Branch name
 pattern: `main`.
 
 Required, and cheap to adopt for a small team:
 
-- [x] **Require a pull request before merging** — blocks direct pushes to `main`.
-- [x] **Require approvals** — 1 is enough while the team is small; raise it if
+- [ ] **Require a pull request before merging** — blocks direct pushes to `main`.
+- [ ] **Require approvals** — 1 is enough while the team is small; raise it if
       more reviewers join. Consider *dismiss stale pull request approvals when
       new commits are pushed* so an approval cannot ride along on later changes.
-- [x] **Require status checks to pass** — add **both**
+- [ ] **Require status checks to pass** — add **both**
       `Frontend lint, typecheck, test & build` **and** `Backend tests (3.12)`.
-- [x] **Require branches to be up to date before merging** — otherwise a PR can
+- [ ] **Require branches to be up to date before merging** — otherwise a PR can
       pass CI against a stale base and then break `main`.
-- [x] **Block force pushes** — `main` has already been rewritten twice by
+- [ ] **Block force pushes** — `main` has already been rewritten twice by
       `filter-repo`; force-push rights widened the blast radius of a mistake.
-- [x] **Prevent branch deletion**.
+- [ ] **Prevent branch deletion**.
 
 Worth deciding, but a judgement call for the team:
 
@@ -391,21 +412,37 @@ identity is derived depends on who connects to the API:
 ### Operator rules
 
 1. List in `TRUSTED_PROXY_IPS` **only** proxies you control that are the sole
-   ingress to the API container (IPs or CIDRs, comma-separated). For the
-   compose deployment `TRUSTED_PROXY_IPS=172.16.0.0/12` covers the default
-   Docker address space — narrow it to your actual network if you define one.
-   Never list a range that includes client-reachable addresses, and never
-   trust a value just because a client put it in a header.
+   ingress to the API container (IPs or CIDRs, comma-separated). There is NO
+   safe generic default. An earlier revision of this section suggested
+   `TRUSTED_PROXY_IPS=172.16.0.0/12` for Compose; that advice is WITHDRAWN —
+   it would trust roughly a million private addresses, so any container,
+   VPN peer, or LAN host on any overlapping network that can reach the API
+   would be treated as a trusted proxy. Work the other way round: observe
+   the ONE address FastAPI actually sees nginx connect from (see
+   "Verifying the observed peer" below) and trust exactly that address, or
+   the /32 addresses of a small dedicated proxy subnet on an isolated
+   Compose network. A range is safe only when EVERY peer inside it that can
+   reach the API is an intended proxy no untrusted user can control; if you
+   cannot prove that for a range, do not use the range. Any example value is
+   illustrative only — check it does not overlap your deployment's networks
+   before using it.
 2. With the default (empty) every client behind the proxy **shares the
    proxy's single bucket** — restrictive, never permissive, but it can
    throttle legitimate users collectively. Configure the variable to get
    per-client buckets.
 3. The edge must not forward client-supplied forwarding metadata blindly.
    `docker/nginx/frontend.conf` sets (not appends) `X-Forwarded-For
-   $remote_addr` and `X-Real-IP $remote_addr`. If nginx is ever placed behind
-   another proxy of ours, switch it back to `$proxy_add_x_forwarded_for` and
-   list the whole internal chain in `TRUSTED_PROXY_IPS`; the
-   rightmost-untrusted resolution handles appended chains correctly.
+   $remote_addr` and `X-Real-IP $remote_addr`. That overwrite is correct
+   ONLY while nginx is the outermost hop. If a load balancer, CDN, or
+   another proxy of ours sits in front of nginx, `$remote_addr` at nginx is
+   that hop's address, NOT the user's — do not copy either configuration
+   without checking which hop actually observes the client address. In that
+   topology nginx must instead append (`$proxy_add_x_forwarded_for`), the
+   client IP must arrive from the LB over a mechanism the LB controls
+   (Proxy Protocol or an LB-set header the network path protects), and
+   `TRUSTED_PROXY_IPS` must list every internal hop. The rightmost-untrusted
+   resolver handles appended chains correctly once the trust list matches
+   the real hops; it cannot rescue a trust list that names the wrong hops.
 4. The limiter stores counters **in process**. Limits do NOT coordinate across
    API replicas and are reset on restart. Single-container deployment only;
    configure `RATELIMIT_STORAGE_URI` (Redis) before scaling out.
@@ -419,12 +456,39 @@ resolver walks right to left, skips only addresses in `TRUSTED_PROXY_IPS`, and
 stops at the first untrusted address — the client's real address as observed
 by our own proxy. Forged entries further left are never reached.
 
+### Verifying the observed peer and the normalized headers
+
+Do this once per deployment, and after any topology change, BEFORE filling in
+`TRUSTED_PROXY_IPS`. The value that belongs in the variable is what the API
+actually observes — not a subnet guess and not a remembered default:
+
+1. **Observed socket peer.** Send one request through nginx and read the
+   peer address from the API container's access log (uvicorn's access line
+   begins with the client address). That exact value is what belongs in
+   `TRUSTED_PROXY_IPS` for per-client buckets — as a single `/32` unless the
+   proxy genuinely has several stable addresses.
+2. **Emitted headers.** Temporarily point nginx at a throwaway listener
+   instead of the API and confirm what it emits upstream: with the hardened
+   edge, `X-Forwarded-For` must arrive as ONE value equal to the client
+   address you sent the test request from, with any forged prefix gone, and
+   `X-Real-IP` the same. Generate the test request yourself and log nothing
+   beyond those two headers for it — never log arbitrary client headers.
+3. **Repeat after changes.** New proxy, LB, or subnet move invalidates the
+   recorded value; a stale trust entry either collapses all clients into one
+   bucket (too narrow) or trusts a peer that is no longer ours (too broad).
+
 ### Manual verification checklist (run against a deployed stack)
 
-The automated regression (`backend/tests/test_auth_rate_limits.py`) exercises
-the ASGI app with the nginx container's real address as the socket peer and
-the exact headers nginx emits — with no mocks in the identity path. It does
-not boot a real nginx. To verify the real proxy path once:
+The automated regression (`backend/tests/test_auth_rate_limits.py`) injects a
+MODELLED proxy peer — the nginx container's expected compose address, set via
+httpx `ASGITransport(client=...)` — plus representative forwarding headers,
+and exercises the real rate-limit identity-resolution code. It does NOT start
+Nginx, open a TCP connection to one, or prove the real network/proxy path; it
+is an ASGI-level simulation of the edge's output, with no mocks inside the
+identity-resolution logic itself. Real Nginx → FastAPI end-to-end validation
+was **NOT RUN**: the authoring environment had no Docker (`docker: command
+not found`), no nginx binary (`nginx: command not found`), and no reachable
+OS package repository to install one. To verify the real proxy path once:
 
 ```bash
 # 1. Through nginx: rotating a forged XFF must NOT raise your limit.

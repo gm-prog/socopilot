@@ -98,9 +98,31 @@ Thank you.
 **Status: NOT yet purged.** Re-verified from a fresh, non-shallow clone six days
 after the ticket was filed. Same results as before the ticket.
 
-> **Re-check anytime in one command:** `./scripts/verify-github-purge.sh`
-> (exit 0 = fully purged, 1 = PR refs still exposing, 2 = branch regression).
-> The commands below are what it runs.
+> **Re-check anytime in one command:** `./scripts/verify-github-purge.sh`.
+> **[2026-10-22 note]** the script was revised after the run recorded below:
+> it now separates the authenticated ref inventory from credential-isolated
+> anonymous probes and exits `0` FULLY_PURGED, `1`
+> CONTAINED_BUT_PURGE_INCOMPLETE (branches/tags clean, historical refs still
+> exposing, anonymous access denied), `2` BRANCH_REGRESSION, `3`
+> SCAN_FAILURE, `4` EXPOSED, `5` INCONCLUSIVE. An invalid control can no
+> longer produce a confirmed verdict. The commands below are what the
+> 2026-09-29 version ran.
+> **[2026-10-23 note — current precedence; supersedes any earlier implied
+> ordering]** `4` EXPOSED > `2` BRANCH_REGRESSION > `3` SCAN_FAILURE > `5`
+> INCONCLUSIVE > `1` CONTAINED_BUT_PURGE_INCOMPLETE > `0` FULLY_PURGED.
+> Confirmed anonymous access outranks everything because the data is currently
+> accessible (the most urgent demonstrated impact); a confirmed branch/tag
+> regression is an adverse repository-state finding that must not be obscured
+> by a separate verification failure; a failed, shallow, or partial scan
+> cannot support a successful purge claim and blocks a clean verdict without
+> by itself proving exposure; `5` INCONCLUSIVE means the evidence and control
+> probes are insufficient or unusable to decide safely; `1`
+> CONTAINED_BUT_PURGE_INCOMPLETE means exposure is not currently confirmed but
+> purge requirements remain incomplete; `0` FULLY_PURGED requires the
+> complete, non-shallow inventory and required controls with no
+> higher-priority finding. Confirmed lower-priority findings are still printed
+> alongside the primary verdict (the same statement is in
+> docs/SECURITY_RUNBOOK.md §4).
 
 ### Verification run on 2026-09-29
 
@@ -278,7 +300,7 @@ confirming that Support has acted.
 ### What was run
 
 ```bash
-./scripts/verify-github-purge.sh          # exit 1 = branch refs clean, PR refs still exposing
+./scripts/verify-github-purge.sh          # exit 1 = branch refs clean, PR refs still exposing (pre-revision semantics; see the [2026-10-22 note] above)
 ```
 
 The anonymous probes were additionally run with credential sources removed

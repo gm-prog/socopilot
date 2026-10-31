@@ -144,8 +144,41 @@ All branch refs were rewritten, including `alerts-page-store-migration`.
 
 ### Re-verified 2026-10-22T09:55Z — VERIFIED INCOMPLETE; anonymous access VERIFIED EXPOSED
 
-Method: `./scripts/verify-github-purge.sh` (re-runnable in one command; exit 1
-= branch refs clean, PR refs still exposing).
+Method: `./scripts/verify-github-purge.sh` (re-runnable in one command; the
+2026-10-22 revision separates the authenticated ref inventory — branches,
+tags, `refs/pull/*`, other namespaces — from credential-isolated anonymous
+probes; the 2026-10-23 revision adds strict full-input URL validation with a
+canonical clone destination, shallow-mirror and ref-enumeration gates, and an
+explicit verdict precedence). The six verdicts: `0 FULLY_PURGED` (complete,
+non-shallow inventory, every inspected ref clean, anonymous access denied,
+controls valid), `1 CONTAINED_BUT_PURGE_INCOMPLETE` (branches/tags clean but
+non-branch refs still retain the blobs; anonymous access denied), `2
+BRANCH_REGRESSION` (a branch or tag ref reaches a leaked blob — urgent), `3
+SCAN_FAILURE` (clone, enumeration, shallow check, or reachability scan
+failed or was partial — no purge claim possible), `4 EXPOSED` (validated
+anonymous access), `5 INCONCLUSIVE` (invalid controls or unusable probes —
+no conclusion either way). A surviving historical ref stays an open Support
+task even when anonymous access appears blocked; invalid controls never
+produce an exposure or containment verdict.
+
+Verdict precedence (2026-10-23, highest first) — identical in the script, the
+tests, and `docs/GITHUB_SUPPORT_TICKET.md`:
+`4 EXPOSED` > `2 BRANCH_REGRESSION` > `3 SCAN_FAILURE` > `5 INCONCLUSIVE` >
+`1 CONTAINED_BUT_PURGE_INCOMPLETE` > `0 FULLY_PURGED`.
+Rationale: confirmed anonymous access means the data is currently accessible —
+the most urgent demonstrated impact — so `4 EXPOSED` outranks everything; a
+confirmed branch/tag regression is an adverse repository-state finding that
+must not be obscured by a separate verification failure; a failed, shallow, or
+partial scan cannot support a successful purge claim and blocks a clean
+verdict, but it never proves exposure unless exposure is independently
+confirmed; `5 INCONCLUSIVE` applies when the evidence and control probes are
+insufficient or unusable to decide safely; `1 CONTAINED_BUT_PURGE_INCOMPLETE`
+means exposure is not currently confirmed by the verifier's evidence but one
+or more purge requirements remain incomplete; `0 FULLY_PURGED` is allowed only
+when the complete, non-shallow inventory and required controls support it and
+no higher-priority finding exists. Confirmed lower-priority findings are still
+printed alongside the primary verdict. A clean branch-ref scan never proves
+that GitHub-side cached pull refs are purged.
 
 | Check | Result 2026-10-22 |
 |---|---|
@@ -491,31 +524,90 @@ not found`), no nginx binary (`nginx: command not found`), and no reachable
 OS package repository to install one. To verify the real proxy path once:
 
 ```bash
-# 1. Through nginx: rotating a forged XFF must NOT raise your limit.
-#    (Production limits are 10/min for login: expect 401 x10 then 429.
-#    Under the test settings you would see 401 401 401 429.)
-for f in 1.2.3.4 5.6.7.8 9.9.9.9 10.10.10.10; do
-  curl -s -o /dev/null -w "%{http_code} " -X POST http://localhost:3000/api/v1/auth/login \
-    -H 'Content-Type: application/json' \
-    -H "X-Forwarded-For: $f" \
-    -d '{"tenant_name":"x","email":"nobody@example.com","password":"Password123!"}'
-done
+# 1. Through nginx — staging only, production settings. Login is limited to
+#    10/minute (AUTH_LIMITS["login"] in backend/app/core/rate_limit.py), so
+#    the test must send at least 11 requests. Every request comes from the
+#    SAME test client while the forged X-Forwarded-For rotates — the edge
+#    overwrites XFF with $remote_addr (docker/nginx/frontend.conf), so a
+#    client-supplied header must NOT create new rate-limit identities.
+#    BEFORE running: start from a clean rate-limit window — restart the
+#    staging api container (clears the in-process limiter, rule 4 above) or
+#    wait out the 60 s window — and use a test client IP no other traffic
+#    shares.
+#    Payload hygiene: the ENTIRE block below runs INSIDE A SUBSHELL, so the
+#    EXIT/INT/TERM traps it installs can never outlive the block — pasting
+#    it into an existing interactive shell leaves no traps behind. The
+#    throwaway (intentionally invalid) credentials are written to a FRESH
+#    PRIVATE directory: umask 077 is set BEFORE any file is created, the
+#    directory comes from mktemp (unpredictable, mode 700), the payload file
+#    is written only after creation and chmod 600 succeed (any failure aborts
+#    before any request is sent), and the cleanup trap removes exactly the
+#    file and directory this block created. Never write credentials to a
+#    predictable shared path, never put the JSON itself into command-line
+#    arguments, and never reuse a real account's password here. Paste this
+#    whole block as one unit. This snippet is documentation: it was NOT
+#    executed against a real service, and the values below are placeholders.
+# -- payload lifecycle is scoped to this subshell (traps die with it) ------
+(
+  umask 077
+  payload_dir=$(mktemp -d "${TMPDIR:-/tmp}/socopilot-login.XXXXXXXX") || exit 1
+  chmod 700 "$payload_dir" || { rmdir -- "$payload_dir"; exit 1; }
+  payload_file="$payload_dir/login-payload.json"
 
-# 2. Confirm the hardened edge emits exactly the client address upstream
-#    (no forged prefix survives): on the API container, log
-#    request.headers["x-forwarded-for"] for one proxied request and check it
-#    equals your client address, with no extra comma-separated entries.
+  cleanup_payload() {
+    rm -f -- "$payload_file"
+    rmdir -- "$payload_dir" 2>/dev/null
+  }
+  trap cleanup_payload EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
-# 3. Direct to the API, bypassing nginx, must ALSO be limited — keyed on the
-#    real client address:
-for i in 1 2 3 4 5 6 7 8 9 10 11; do
-  curl -s -o /dev/null -w "%{http_code} " -X POST http://localhost:8000/api/v1/auth/login \
-    -H 'Content-Type: application/json' \
-    -d '{"tenant_name":"x","email":"nobody@example.com","password":"Password123!"}'
-done
-# expect: 401 x10 then 429 — limits bind without the proxy too.
+  printf '%s\n' '{"tenant_name":"<tenant>","email":"<test-user>","password":"<throwaway-password>"}' > "$payload_file" \
+    || { cleanup_payload; exit 1; }
+  chmod 600 "$payload_file" || { cleanup_payload; exit 1; }
+
+  for i in $(seq 1 12); do
+    curl -sS -o /dev/null -w "%{http_code} " -X POST http://localhost:3000/api/v1/auth/login \
+      -H 'Content-Type: application/json' \
+      -H "X-Forwarded-For: 1.2.3.$((i % 4 + 1))" \
+      --data-binary "@$payload_file"
+  done; echo
+  # 12 requests are sent so the whole expected shape is visible in one line:
+  # 401 401 401 401 401 401 401 401 401 401 429 429
+  # (A pytest-only override collapses limits to 1000/minute under the test
+  # runner; a live staging server shows the real configured limits.)
+
+  # 2. Confirm the hardened edge emits exactly the client address upstream
+  #    (no forged prefix survives): on the API container, log
+  #    request.headers["x-forwarded-for"] for one proxied request and check it
+  #    equals your client address, with no extra comma-separated entries.
+
+  # 3. Direct to the API, bypassing nginx, must ALSO be limited — keyed on the
+  #    real client address, reusing the SAME private payload file created above
+  #    (no second copy of credentials). Start from a FRESH window (restart the
+  #    staging api container or wait out the 60 s window): do not reuse the
+  #    bucket step 1 consumed, or this sequence is not independently measurable.
+  for i in 1 2 3 4 5 6 7 8 9 10 11; do
+    curl -sS -o /dev/null -w "%{http_code} " -X POST http://localhost:8000/api/v1/auth/login \
+      -H 'Content-Type: application/json' \
+      --data-binary "@$payload_file"
+  done; echo
+  # expect: 401 x10 then 429 — limits bind without the proxy too.
+  # (The subshell now exits; its EXIT trap removes the payload file and the
+  # private directory — nothing is left behind, and the shell that received
+  # the paste keeps no traps of ours.)
+)
 ```
 
-If step 1 ever yields more successful attempts than the configured limit, the
-trust boundary is broken again — re-check `TRUSTED_PROXY_IPS` and the nginx
-header configuration first.
+Interpreting the result (production settings; a fast-exhausting sequence such
+as "401 401 401 429" means the instance is running a test-only threshold, not
+the documented production limit):
+
+- MORE accepted attempts than the limit ⇒ the trust boundary is broken again —
+  re-check `TRUSTED_PROXY_IPS` (rules above) and the nginx XFF overwrite
+  before exposing the API further.
+- 429 earlier than the 11th request ⇒ the window was not clean or another
+  client shared the bucket (per-process limiter, rule 4) — reset and retry.
+- Real Nginx → FastAPI end-to-end validation remains **NOT RUN** until an
+  operator executes this checklist on a deployed stack; ASGI-level regression
+  tests do not substitute for it.

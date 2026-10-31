@@ -13,7 +13,8 @@ export async function fetchHealth(): Promise<{ status: string; service: string; 
 
 export async function fetchReadiness(): Promise<{
   status: string;
-  checks: Array<{ name: string; status: string; detail?: string }>;
+  checks: Record<string, string>;
+  version: string;
 }> {
   const res = await fetch(apiUrl("/api/v1/ready"));
   if (!res.ok) throw new Error(`Readiness check failed: ${res.status}`);

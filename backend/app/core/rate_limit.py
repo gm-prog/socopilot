@@ -10,11 +10,27 @@ actually accepted from. Without this an unauthenticated client could mint an
 unlimited number of fresh identities by rotating a request header, which would
 make every limit below cosmetic.
 
-When the peer IS trusted, identity is the RIGHTMOST UNTRUSTED entry of the
-X-Forwarded-For chain, not the leftmost one: proxies append (the deployed
-nginx uses ``$proxy_add_x_forwarded_for``), so leftmost entries are the ones a
-client forged and rightmost is what our own proxy observed. See
-``client_from_forwarded_chain``. The operator must configure
+When the peer IS trusted, the client identity is resolved from the
+``X-Forwarded-For`` header, and the resolution depends on the topology:
+
+*Current Compose deployment (one proxy hop).* The Compose nginx
+(``docker/nginx/frontend.conf``) is the outermost, internet-facing proxy and
+it OVERWRITES the header with ``$remote_addr``. The API therefore receives
+exactly one normalized value -- the address our own proxy observed -- and
+that single entry is the client identity. Nothing the client sent survives
+the edge.
+
+*Generic multi-hop / appending topology.* A controlled proxy that is not the
+outermost hop APPENDS the address it observed (``$proxy_add_x_forwarded_for``
+style), so the leftmost chain entries predate our proxies and are the ones a
+client may have forged. There the identity is the RIGHTMOST UNTRUSTED entry
+of the chain: walking right to left, skipping only addresses
+``TRUSTED_PROXY_IPS`` vouches for, lands on what our own innermost proxy
+observed. See ``client_from_forwarded_chain``. This appending arrangement is
+NOT the current Compose nginx configuration; the resolver supports it for
+other controlled proxy topologies.
+
+The operator must configure
 ``TRUSTED_PROXY_IPS`` to cover exactly the proxies that are the sole ingress
 to the API; with the default (empty) every client behind the proxy shares the
 proxy's single bucket -- restrictive, never permissive. Direct-to-API access
@@ -99,15 +115,26 @@ def _addr_is_trusted(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> boo
 def client_from_forwarded_chain(chain: str) -> str | None:
     """Rightmost address in an X-Forwarded-For chain that we do not trust.
 
-    Proxies APPEND the address they saw, so the rightmost entry is the hop
-    closest to us and the leftmost entries are the oldest -- and the only ones
-    a client can forge outright. The deployed nginx uses
-    ``$proxy_add_x_forwarded_for``, so a client sending a forged
-    ``X-Forwarded-For: 1.2.3.4`` arrives here as ``1.2.3.4, <real client>``:
-    taking the leftmost entry (an earlier version of this code) let that
-    client mint a fresh rate-limit identity per request. Walking right to
-    left, skipping only addresses TRUSTED_PROXY_IPS vouches for, lands on the
-    first address our own proxy observed the connection coming from.
+    Generic appended-chain semantics. A proxy that APPENDS the address it saw
+    (``$proxy_add_x_forwarded_for`` style) puts the newest entry rightmost, so
+    the rightmost entry is the hop closest to us and the leftmost entries are
+    the oldest -- and the only ones a client can forge outright. In a trusted
+    multi-hop chain, a client sending a forged ``X-Forwarded-For: 1.2.3.4``
+    arrives here as ``1.2.3.4, <real client>, <inner proxy>``: walking right
+    to left and skipping only the addresses TRUSTED_PROXY_IPS vouches for
+    steps over the inner proxy's own entry and selects the rightmost entry no
+    trusted hop vouches for -- the address our own innermost proxy observed
+    the connection coming from. Taking the leftmost entry instead (an earlier
+    version of this code) would let the client mint a fresh rate-limit
+    identity per request.
+
+    This resolver is topology-generic and is NOT a description of the current
+    Compose nginx: ``docker/nginx/frontend.conf`` is the outermost edge and
+    OVERWRITES X-Forwarded-For with ``$remote_addr``, so under the current
+    deployment the header arrives as a single normalized value and the walk
+    simply returns it. The rightmost-untrusted logic remains useful for other
+    controlled proxy topologies (an appending proxy of ours behind another
+    ingress of ours, for example).
 
     Entries that do not parse as IP addresses fail closed: they cannot be
     vouched for by anything we trust, so the chain is discarded (the caller

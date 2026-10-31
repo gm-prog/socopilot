@@ -218,12 +218,17 @@ async def test_window_expiry_restores_capacity(client, monkeypatch):
 # ---------------------------------------------------------------------------
 # Client-identity trust
 #
-# Deployment being modelled (docker/nginx/frontend.conf + docker-compose.yml):
-#   client -> nginx (edge, trusted) -> api:8000
-# The edge historically used $proxy_add_x_forwarded_for, which APPENDS the
-# address it saw to whatever X-Forwarded-For chain the client sent, and
-# OVERWRITES X-Real-IP with $remote_addr. Compose also publishes api:8000, so
-# the API is reachable directly (peer = the client itself, untrusted).
+# Current Compose topology (docker/nginx/frontend.conf + docker-compose.yml):
+#   client -> nginx (outermost edge, trusted) -> api:8000
+# The current Compose nginx OVERWRITES both headers with the address it
+# observed: X-Forwarded-For = $remote_addr and X-Real-IP = $remote_addr, so
+# the API receives one normalized client address and nothing the client sent
+# survives the edge. Compose also publishes api:8000, so the API is reachable
+# directly (peer = the client itself, untrusted).
+#
+# These are ASGI-level tests (httpx ASGITransport): each one injects a
+# modelled proxy peer and representative normalized headers. They do NOT
+# launch nginx and do not prove the real network path.
 #
 # The essential property: a client cannot mint a fresh rate-limit identity by
 # rotating X-Forwarded-For, whether or not its traffic arrives through the
@@ -259,17 +264,23 @@ async def test_spoofed_real_ip_header_cannot_fragment_identity(client):
 
 
 @pytest.mark.asyncio
-async def test_forged_xff_through_appending_edge_proxy_keeps_one_bucket(
+async def test_trusted_appending_proxy_chain_ignores_forged_xff_prefix(
     edge_client, monkeypatch
 ):
-    """THE regression for the trusted-proxy bypass.
+    """Generic trusted appending-proxy / multi-hop compatibility coverage.
 
-    Models exactly what the deployed nginx forwards when the client supplies
-    a fake X-Forwarded-For: the chain arrives as "<forged>, <real client>"
-    and X-Real-IP arrives as "<real client>". The trust configuration is the
-    real one (TRUSTED_PROXY_IPS=172.18.0.0/16 covers the compose network);
-    nothing in the identity path is mocked. Rotating the forged prefix must
-    not rotate the identity, so the fourth request is throttled.
+    When a controlled proxy APPENDS the address it observed to the chain the
+    client supplied, the header arrives as "<forged>, <address our proxy
+    observed>" and X-Real-IP arrives as "<address our proxy observed>". The
+    trust configuration is the real one (TRUSTED_PROXY_IPS=172.18.0.0/16
+    covers the compose network); nothing in the identity path is mocked.
+    Rotating the forged prefix must not rotate the identity, so the fourth
+    request is throttled.
+
+    This is NOT the current single-edge Compose nginx configuration: that
+    edge overwrites X-Forwarded-For with $remote_addr (see the single-value
+    overwrite test). This test covers the appended-chain resolution path used
+    when a proxy of ours appends, e.g. in a multi-hop deployment.
     """
     monkeypatch.setattr(get_settings(), "trusted_proxy_ips", "172.18.0.0/16")
 
@@ -292,8 +303,13 @@ async def test_forged_xff_through_appending_edge_proxy_keeps_one_bucket(
 async def test_edge_overwrite_mode_single_value_xff_is_honoured(
     edge_client, monkeypatch
 ):
-    """With the hardened edge (XFF set to $remote_addr) the chain has exactly
-    one entry; a real client address is still honoured as the identity."""
+    """Current Compose edge model: nginx overwrites XFF with $remote_addr.
+
+    The current outermost Compose nginx sets X-Forwarded-For to $remote_addr,
+    so the header arrives as a single normalized value; that real client
+    address is still honoured as the identity. This is an ASGI-level
+    simulation of that one-hop topology, not a real nginx integration test.
+    """
     monkeypatch.setattr(get_settings(), "trusted_proxy_ips", "172.18.0.0/16")
 
     codes = []
@@ -330,11 +346,12 @@ async def test_distinct_real_clients_through_the_edge_get_distinct_buckets(
 async def test_multi_hop_chain_ends_at_the_first_untrusted_hop(
     edge_client, monkeypatch
 ):
-    """client -> our inner proxy (trusted) -> edge (trusted): the inner proxy
-    appended the client address, the edge appended the inner proxy. Walking
-    right to left skips our proxies and lands on the client. A trusted entry
-    further left does not cause an untrusted entry to be skipped, and a
-    client-forged prefix is still ignored."""
+    """Generic multi-hop appended-chain coverage, NOT the current one-hop
+    Compose edge. Models client -> our inner proxy (trusted) -> edge
+    (trusted): the inner proxy appended the client address, the edge appended
+    the inner proxy. Walking right to left skips our proxies and lands on the
+    client. A trusted entry further left does not cause an untrusted entry to
+    be skipped, and a client-forged prefix is still ignored."""
     monkeypatch.setattr(get_settings(), "trusted_proxy_ips", "172.18.0.0/16")
 
     chain = "198.51.100.7, 172.18.0.20"

@@ -64,7 +64,16 @@ def _origin_allowed(origin: str | None) -> bool:
 @router.websocket("/ws/alerts")
 async def alerts_socket(websocket: WebSocket) -> None:
     manager: AlertsWebSocketManager = websocket.app.state.alerts_ws_manager
-    await websocket.accept()
+    # Browser negotiation: echo only the non-secret "access_token" marker the
+    # client offered - never the JWT that follows it in the protocol list.
+    offered = [
+        part.strip()
+        for part in websocket.headers.get("sec-websocket-protocol", "").split(",")
+        if part.strip()
+    ]
+    await websocket.accept(
+        subprotocol=AUTH_SUBPROTOCOL if AUTH_SUBPROTOCOL in offered else None
+    )
 
     origin = websocket.headers.get("origin")
     if not _origin_allowed(origin):

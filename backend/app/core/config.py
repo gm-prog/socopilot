@@ -19,6 +19,16 @@ _ENV_FILES = tuple(
 
 
 class Settings(BaseSettings):
+    # Browser-origin allowlist shared by CORS middleware and the WebSocket
+    # handshake. Keep in one place so both entry points cannot drift.
+    cors_origins: list[str] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://frontend:3000",
+    ]
+
     model_config = SettingsConfigDict(
         env_file=_ENV_FILES or ".env",
         env_file_encoding="utf-8",

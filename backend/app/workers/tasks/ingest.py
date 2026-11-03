@@ -1,9 +1,9 @@
 """Celery ingest pipeline tasks."""
 
 from datetime import UTC, datetime
+from sqlalchemy.exc import SQLAlchemyError
 from typing import Any
 from uuid import UUID, uuid4
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.logging import bind_context, get_logger
 from app.db.repositories.ingest import IngestRepository
@@ -295,7 +295,7 @@ def dedup_alert(pipeline_data: dict[str, Any]) -> dict[str, Any]:
     name="app.workers.tasks.ingest.persist_alert",
     bind=True,
     time_limit=300,
-    autoretry_for=("sqlalchemy.exc.SQLAlchemyError",), # String reference
+    autoretry_for=(SQLAlchemyError,),
     retry_backoff=True,
     retry_backoff_max=60,
     retry_jitter=True,

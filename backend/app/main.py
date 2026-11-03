@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import asyncio
+from pathlib import Path
 from typing import Set
 
 from fastapi import FastAPI
@@ -143,17 +144,9 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    cors_origins = [
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://frontend:3000",
-    ]
-
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=cors_origins,
+        allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -196,7 +189,16 @@ def create_app() -> FastAPI:
         return {"status": "ready"}
 
     # STATIC FILES (frontend)
-    app.mount("/", StaticFiles(directory="app/static", html=True), name="static")
+    # The static directory only exists after the frontend build step (populated
+    # in the API container image). Booting must not depend on it: in dev/test
+    # (and any environment without a built frontend) skip the mount instead of
+    # crashing the whole application at import time.
+    static_logger = get_logger(__name__)
+    static_dir = Path(__file__).resolve().parent / "static"
+    if static_dir.is_dir():
+        app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
+    else:
+        static_logger.warning("static_dir_missing", directory=str(static_dir))
 
     return app
 

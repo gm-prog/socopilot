@@ -55,8 +55,12 @@ class FakeWebSocket:
         self.query_params = dict(pair.split("=", 1) for pair in query.split("&") if pair)
         self.app = FakeApp(FakeManager())
 
-    async def accept(self):
+    async def accept(self, subprotocol=None):
         self.accepted = True
+        # Mirror the real Starlette API so negotiation assertions stay
+        # possible if this suite grows; the endpoint may select the
+        # non-secret "access_token" marker only.
+        self.accepted_subprotocol = subprotocol
 
     async def close(self, code=1000, reason=None):
         self.closed_with = (code, reason)

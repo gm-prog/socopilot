@@ -34,8 +34,9 @@ class FakeWebSocket:
         protocols = ["access_token", token] if token else []
         self.headers = {"sec-websocket-protocol": ", ".join(protocols)}
 
-    async def accept(self):
+    async def accept(self, subprotocol=None):
         self.accepted = True
+        self.accepted_subprotocol = subprotocol
 
     async def close(self, code=1000, reason=None):
         self.closed_with = (code, reason)
@@ -229,3 +230,33 @@ def test_missing_tenant_claim_closes_1008(monkeypatch):
     run(ws.websocket_endpoint(socket))
     assert socket.closed_with == (1008, "Unauthorized")
     assert ws.manager.active_connections == {}
+
+
+# --- origin allowlist + Authorization header fallback -----------------------
+
+
+def test_disallowed_origin_closes_1008(monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", "ci-test-secret-key-0123456789abcdef")
+    socket = FakeWebSocket()
+    socket.headers["origin"] = "https://evil.example"
+    run(ws.websocket_endpoint(socket))
+    assert socket.closed_with == (1008, "Origin not allowed")
+    assert ws.manager.active_connections == {}
+
+
+def test_authorization_header_registers_without_subprotocol(monkeypatch):
+    """Non-browser clients authenticate with Authorization: Bearer."""
+    socket = FakeWebSocket(token=None)
+    socket.headers["sec-websocket-protocol"] = ""
+    socket.headers["authorization"] = f"Bearer {VALID_TOKEN}"
+    calls = []
+    original = ws.manager.connect
+
+    async def spy(sock, tenant_id, accepted=False):
+        calls.append((sock, tenant_id, accepted))
+        await original(sock, tenant_id, accepted=accepted)
+
+    monkeypatch.setattr(ws.manager, "connect", spy)
+    run(ws.websocket_endpoint(socket))
+    assert socket.closed_with is None
+    assert calls == [(socket, "tenant-1", True)]

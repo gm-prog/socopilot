@@ -1,0 +1,33 @@
+# Build-context ignore for backend/Dockerfile (context: ./backend, COPY . .).
+# Patterns are recursive so nested checkouts, virtualenvs, or caches inside
+# backend/ cannot leak into the image either.
+
+# Secrets and environment files (never bake these into an image)
+**/.env
+**/.env.*
+
+# Version-control metadata (including nested repository checkouts)
+**/.git
+
+# Virtual environments
+**/.venv
+**/venv
+
+# Python caches and test/tool caches
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+
+# Frontend dependency trees (not needed for the backend image)
+**/node_modules/
+
+# Local databases and logs
+*.sqlite
+*.sqlite3
+*.db
+*.log
+
+# OS noise
+.DS_Store

@@ -30,3 +30,24 @@ __pycache__/
 # OneDrive lock or placeholders
 ~$*
 .DS_Store
+# --- Recursive protections (any depth): secrets, VCS, envs, caches ---
+# Nested environment files must never enter a build context: the backend
+# image copies backend/ wholesale from the repository-root context.
+**/.env
+**/.env.*
+# Nested Git repositories/metadata (e.g. a backend/.git work tree)
+**/.git
+**/.gitmodules
+# Recursive virtualenvs, caches, and dependency trees
+**/__pycache__/
+**/*.pyc
+**/.pytest_cache/
+**/.ruff_cache/
+**/.mypy_cache/
+**/node_modules/
+# Recursive local databases/logs (belt-and-braces with the bare patterns)
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+**/*.log
+.DS_Store

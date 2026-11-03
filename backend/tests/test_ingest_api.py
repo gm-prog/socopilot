@@ -128,3 +128,35 @@ async def test_ingest_requires_auth():
 async def test_ingest_validation_error(auth_client):
     response = await auth_client.post("/api/v1/ingest/alerts", json={"severity": "high"})
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@patch("app.api.v1.ingest.IngestEventService")
+async def test_ingest_event_authorized_happy_path(mock_service_cls, auth_client, tenant_id, user_id):
+    """With the real authenticated-user override the endpoint must return 202,
+    call the service exactly once with the authenticated user's identity, and
+    surface the queued task id."""
+    from app.schemas.ingest import IngestEventQueuedResponse
+
+    mock_service = mock_service_cls.return_value
+    mock_service.queue_event = AsyncMock(
+        return_value=IngestEventQueuedResponse(status="queued", task_id="celery-task-abc123")
+    )
+
+    response = await auth_client.post(
+        "/api/v1/ingest/event",
+        json={
+            "source": "firewall",
+            "event_type": "login_attempt",
+            "payload": {"ip": "8.8.8.8", "user": "admin", "status": "failed"},
+        },
+    )
+
+    assert response.status_code == 202
+    assert response.json() == {"status": "queued", "task_id": "celery-task-abc123"}
+
+    mock_service.queue_event.assert_awaited_once()
+    kwargs = mock_service.queue_event.await_args.kwargs
+    # Identity comes from the verified user object, never the request body.
+    assert kwargs["tenant_id"] == tenant_id
+    assert kwargs["user_id"] == user_id

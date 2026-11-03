@@ -246,10 +246,18 @@ class AlertsStreamController {
 
 const alertsStreamController = new AlertsStreamController();
 
+/** Backend /api/v1/alerts accepts page_size >= 1 and <= 200 (Query le=200). */
+export const MAX_ALERT_PAGE_SIZE = 200;
+
 export const useAlertsStream = (options: UseAlertsStreamOptions = {}) => {
   const normalizedOptions = useMemo(
     () => ({
-      maxQueueSize: options.maxQueueSize ?? 250,
+      // The queue size doubles as the initial history page_size; exceeding
+      // the backend cap would make the default request fail with 422.
+      maxQueueSize: Math.min(
+        Math.max(options.maxQueueSize ?? MAX_ALERT_PAGE_SIZE, 1),
+        MAX_ALERT_PAGE_SIZE,
+      ),
       enabled: options.enabled ?? true,
       flushIntervalMs: options.flushIntervalMs ?? 200,
     }),

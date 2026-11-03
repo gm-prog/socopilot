@@ -6,15 +6,17 @@ on:
       - main
       - master
       - develop
+      - "stabilization/**"
   pull_request:
     branches:
       - main
       - master
       - develop
+      - alerts-page-store-migration
 
 jobs:
   frontend:
-    name: Frontend lint & test
+    name: Frontend lint, typecheck, test & build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,9 +24,11 @@ jobs:
         with:
           node-version: "20"
           cache: "npm"
-      - run: cd frontend && npm install
+      - run: cd frontend && npm ci
       - run: cd frontend && npm run lint
+      - run: cd frontend && npx tsc --noEmit -p tsconfig.json
       - run: cd frontend && npm run test
+      - run: cd frontend && npm run build
 
   backend:
     name: Backend tests
@@ -41,3 +45,7 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: cd backend && pip install -r requirements.txt
       - run: cd backend && pytest -q
+        env:
+          APP_ENV: test
+          # Explicitly test-only value, never a production secret.
+          SECRET_KEY: ci-test-secret-key-0123456789abcdef

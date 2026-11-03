@@ -66,7 +66,7 @@ def stub_token_validation(monkeypatch):
     def _validate(token):
         if token != VALID_TOKEN:
             raise ws.TokenValidationError("invalid_token")
-        return {"sub": "user-1"}
+        return {"sub": "user-1", "tenant_id": "tenant-1"}
 
     monkeypatch.setattr(ws, "validate_access_token", _validate)
 
@@ -77,9 +77,9 @@ def connect_calls(monkeypatch):
     calls = []
     original = ws.manager.connect
 
-    async def spy(socket, accepted=False):
-        calls.append((socket, accepted))
-        await original(socket, accepted=accepted)
+    async def spy(socket, tenant_id, accepted=False):
+        calls.append((socket, tenant_id, accepted))
+        await original(socket, tenant_id, accepted=accepted)
 
     monkeypatch.setattr(ws.manager, "connect", spy)
     return calls
@@ -119,8 +119,10 @@ def test_valid_token_registers_the_connection(connect_calls):
     assert socket.closed_with is None
     assert len(connect_calls) == 1
     assert connect_calls[0][0] is socket
+    # The verified tenant claim names the group the socket joins.
+    assert connect_calls[0][1] == "tenant-1"
     # accepted=True proves the socket is not accepted a second time.
-    assert connect_calls[0][1] is True
+    assert connect_calls[0][2] is True
 
 
 def test_token_is_not_read_from_the_url(connect_calls):
@@ -138,7 +140,7 @@ def test_clean_disconnect_removes_the_connection():
     socket = FakeWebSocket()
     run(ws.websocket_endpoint(socket))
     assert socket.accepted
-    assert ws.manager.active_connections == []
+    assert ws.manager.active_connections == {}
 
 
 def test_abnormal_disconnect_also_removes_the_connection():
@@ -150,25 +152,25 @@ def test_abnormal_disconnect_also_removes_the_connection():
     socket = FakeWebSocket(fail_receive=RuntimeError("client vanished mid-frame"))
     with pytest.raises(RuntimeError):
         run(ws.websocket_endpoint(socket))
-    assert ws.manager.active_connections == []
+    assert ws.manager.active_connections == {}
 
 
 def test_disconnect_is_idempotent():
     socket = FakeWebSocket()
     run(ws.websocket_endpoint(socket))
-    ws.manager.disconnect(socket)  # must not raise ValueError
-    assert ws.manager.active_connections == []
+    ws.manager.disconnect(socket, "tenant-1")  # must not raise ValueError
+    assert ws.manager.active_connections == {}
 
 
 def test_broadcast_drops_dead_sockets():
     dead = FakeWebSocket(fail_send=True)
     alive = FakeWebSocket()
     manager = ws.ConnectionManager()
-    manager.active_connections.extend([dead, alive])
+    manager.active_connections = {"tenant-1": [dead, alive]}
 
-    run(manager.broadcast("alert"))
+    run(manager.broadcast("alert", "tenant-1"))
 
-    assert manager.active_connections == [alive]
+    assert manager.active_connections == {"tenant-1": [alive]}
     assert alive.sent == ["alert"]
 
 
@@ -178,9 +180,9 @@ def test_broadcast_reaches_every_live_client_after_a_dead_one():
     second = FakeWebSocket()
     third = FakeWebSocket()
     manager = ws.ConnectionManager()
-    manager.active_connections.extend([dead, second, third])
+    manager.active_connections = {"tenant-1": [dead, second, third]}
 
-    run(manager.broadcast("alert"))
+    run(manager.broadcast("alert", "tenant-1"))
 
     assert second.sent == ["alert"]
     assert third.sent == ["alert"]
@@ -192,7 +194,38 @@ def test_stale_sockets_are_not_retried_forever():
     with pytest.raises(RuntimeError):
         run(ws.websocket_endpoint(socket))
 
-    ws.manager.active_connections.append(socket)  # simulate the old leak
-    run(ws.manager.broadcast("alert"))
+    ws.manager.active_connections.setdefault("tenant-1", []).append(socket)  # old-leak shape
+    run(ws.manager.broadcast("alert", "tenant-1"))
 
-    assert socket not in ws.manager.active_connections
+    # The dead socket is gone (and the emptied tenant group is purged).
+    assert ws.manager.active_connections.get("tenant-1", []) == []
+
+
+# --- tenant isolation -------------------------------------------------------
+
+
+def test_broadcast_is_scoped_to_the_requesting_tenant():
+    """Tenant A's broadcast must never reach tenant B's sockets."""
+    tenant_a = FakeWebSocket()
+    tenant_b = FakeWebSocket()
+    manager = ws.ConnectionManager()
+    manager.active_connections = {"tenant-a": [tenant_a], "tenant-b": [tenant_b]}
+
+    run(manager.broadcast("alert-for-a", "tenant-a"))
+
+    assert tenant_a.sent == ["alert-for-a"]
+    assert tenant_b.sent == []
+
+
+def test_missing_tenant_claim_closes_1008(monkeypatch):
+    """A valid token without a tenant claim must not join any group."""
+
+    def _validate_no_tenant(token):
+        assert token == VALID_TOKEN
+        return {"sub": "user-1"}
+
+    monkeypatch.setattr(ws, "validate_access_token", _validate_no_tenant)
+    socket = FakeWebSocket()
+    run(ws.websocket_endpoint(socket))
+    assert socket.closed_with == (1008, "Unauthorized")
+    assert ws.manager.active_connections == {}

@@ -1,5 +1,6 @@
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from typing import List
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 import structlog
 
 from app.core.security import TokenValidationError, validate_access_token
@@ -9,35 +10,49 @@ router = APIRouter(tags=["websockets"])
 
 
 class ConnectionManager:
-    def __init__(self):
-        self.active_connections: List[WebSocket] = []
+    """Connection registry partitioned by tenant.
 
-    async def connect(self, websocket: WebSocket, accepted: bool = False):
+    broadcast() is tenant-scoped by construction: a caller must name the
+    tenant whose connections receive the message, so one tenant's alerts can
+    never fan out to another tenant's sockets.
+    """
+
+    def __init__(self):
+        self.active_connections: dict[str, List[WebSocket]] = {}
+
+    async def connect(self, websocket: WebSocket, tenant_id: str, accepted: bool = False):
         # The endpoint accepts before it authenticates, so that the browser
         # can observe the 1008 close code. It then registers the already
         # accepted socket here instead of accepting a second time.
         if not accepted:
             await websocket.accept()
-        self.active_connections.append(websocket)
-        logger.info("websocket_client_connected", count=len(self.active_connections))
+        self.active_connections.setdefault(tenant_id, []).append(websocket)
+        logger.info(
+            "websocket_client_connected",
+            tenant_id=tenant_id,
+            count=len(self.active_connections[tenant_id]),
+        )
 
-    def disconnect(self, websocket: WebSocket):
+    def disconnect(self, websocket: WebSocket, tenant_id: str):
+        connections = self.active_connections.get(tenant_id, [])
         try:
-            self.active_connections.remove(websocket)
+            connections.remove(websocket)
         except ValueError:
             # Already removed - nothing to log, nothing to do.
             return
-        logger.info("websocket_client_disconnected", count=len(self.active_connections))
+        if not connections:
+            self.active_connections.pop(tenant_id, None)
+        logger.info("websocket_client_disconnected", tenant_id=tenant_id)
 
-    async def broadcast(self, message: str):
+    async def broadcast(self, message: str, tenant_id: str):
         # Iterate a copy: disconnect() mutates the list, and removing an
         # entry while walking it would skip the next client.
-        for connection in list(self.active_connections):
+        for connection in list(self.active_connections.get(tenant_id, [])):
             try:
                 await connection.send_text(message)
             except Exception:
                 # Dead socket - drop it rather than write to it forever.
-                self.disconnect(connection)
+                self.disconnect(connection, tenant_id)
 
 
 manager = ConnectionManager()
@@ -74,17 +89,25 @@ async def websocket_endpoint(websocket: WebSocket):
         return
 
     try:
-        validate_access_token(token)
+        payload = validate_access_token(token)
     except TokenValidationError as exc:
         logger.info("alerts_socket_auth_failed", reason=exc.reason)
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized")
         return
 
-    await manager.connect(websocket, accepted=True)
+    # Fail closed: without a verified tenant claim there is no group this
+    # connection may join.
+    tenant_id = str(payload.get("tenant_id") or "")
+    if not tenant_id:
+        logger.info("alerts_socket_auth_failed", reason="missing_tenant_claim")
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Unauthorized")
+        return
+
+    await manager.connect(websocket, tenant_id, accepted=True)
     try:
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
         pass
     finally:
-        manager.disconnect(websocket)
+        manager.disconnect(websocket, tenant_id)

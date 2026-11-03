@@ -8,6 +8,7 @@ import { AlertIngestBuffer } from "../lib/alertIngestBuffer";
 import { parseWebSocketAlertFrame } from "../lib/validation/parseWebSocketAlert";
 
 import { useAlertStore } from "../store/alertStore";
+import type { AlertSummary } from "../types/alert";
 
 interface UseAlertsStreamOptions {
   maxQueueSize?: number;
@@ -32,8 +33,8 @@ interface StreamConsumerConfig {
   isAuthenticated: boolean;
   refreshSession: () => Promise<boolean>;
   logout: () => Promise<void> | void;
-  setAlerts: (alerts: unknown[]) => void;
-  addAlertsBatch: (batch: unknown[], queueCap: number) => void;
+  setAlerts: (alerts: AlertSummary[]) => void;
+  addAlertsBatch: (batch: AlertSummary[], queueCap: number) => void;
 }
 
 type StreamListener = () => void;
@@ -171,10 +172,10 @@ class AlertsStreamController {
     this.buffer = buffer;
 
     const manager = new WebSocketManager({
-      getUrl: () =>
-        websocketUrl("/ws/alerts", {
-          token: config.token ?? "",
-        }),
+      // The token travels ONLY as the "access_token" WebSocket subprotocol
+      // (see createWebSocket protocols below) - never as a URL query
+      // parameter, which reverse-proxy access logs would record.
+      getUrl: () => websocketUrl("/ws/alerts"),
       getToken: () => config.token,
       createWebSocket: (url, protocols) => new WebSocket(url, protocols),
       onOpen: () => {
@@ -272,7 +273,9 @@ export const useAlertsStream = (options: UseAlertsStreamOptions = {}) => {
       flushIntervalMs: normalizedOptions.flushIntervalMs,
       token,
       isAuthenticated,
-      refreshSession,
+      // AuthContext.refreshSession resolves to the new token string or null;
+      // the stream only needs a success boolean.
+      refreshSession: async () => (await refreshSession()) !== null,
       logout,
       setAlerts,
       addAlertsBatch,

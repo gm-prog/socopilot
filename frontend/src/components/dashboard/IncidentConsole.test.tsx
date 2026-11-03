@@ -3,6 +3,28 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import IncidentConsole from "./IncidentConsole";
 import { useAlertStore } from "../../store/alertStore";
+import type { AlertSummary } from "../../types/alert";
+
+/** Full AlertSummary fixture: representative of the backend schema contract. */
+function makeAlert(id: string, enrichmentSummary: unknown): AlertSummary & { enrichment_summary: unknown } {
+  return {
+    id,
+    title: `Incident ${id}`,
+    severity: "high",
+    status: "open",
+    lifecycle_state: "new",
+    source: "test-source",
+    detected_at: "2026-01-01T12:00:00Z",
+    ingested_at: "2026-01-01T12:00:05Z",
+    last_seen_at: "2026-01-01T12:00:05Z",
+    duplicate_count: 0,
+    fingerprint: `fp-${id}`,
+    time_bucket: "2026-01-01T12:00:00Z",
+    assigned_to: null,
+    tags: [],
+    enrichment_summary: enrichmentSummary,
+  };
+}
 
 describe("IncidentConsole", () => {
   beforeEach(() => {
@@ -22,7 +44,7 @@ describe("IncidentConsole", () => {
       },
     });
 
-    render(<IncidentConsole alerts={[{ id: "alert-1", enrichment_summary: "" }]} />);
+    render(<IncidentConsole alerts={[makeAlert("alert-1", "")]} />);
 
     expect(screen.getByText("No enrichment data available")).toBeTruthy();
   });
@@ -42,7 +64,7 @@ describe("IncidentConsole", () => {
 
     render(
       <IncidentConsole
-        alerts={[{ id: "alert-2", enrichment_summary: '{"foo":"bar","baz":2}' }]}
+        alerts={[makeAlert("alert-2", '{"foo":"bar","baz":2}')]}
       />
     );
 

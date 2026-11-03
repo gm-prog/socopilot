@@ -1,5 +1,5 @@
 import { WebSocketAlertPayloadSchema } from "../../schemas/alert";
-import type { AlertSummary } from "../types/alert";
+import type { AlertSummary } from "../../types/alert";
 import { reportValidationError } from "./reportValidationError";
 import { useValidationStore } from "../../store/validationStore";
 
@@ -45,7 +45,9 @@ export function parseWebSocketAlertFrame(raw: string): AlertSummary | null {
 
   const payload = frameResult.data;
 
-  if ("type" in payload && payload.type === "NEW_ALERT") {
+  // Only the NEW_ALERT frame variant carries the alert under `data`; bare
+  // AlertSummary payloads are returned as-is.
+  if ("data" in payload) {
     return payload.data;
   }
 

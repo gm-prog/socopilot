@@ -6,7 +6,12 @@ import { useAlertsStream } from "./hooks/useAlertsStream";
 import { WebSocketManager } from "./lib/websocketManager";
 import { fetchWithAuth } from "./api/auth";
 import { MockWebSocketServer } from "./tests/mockWebSocket";
-import { createExpiringJwt, createFetchMock, flushPromises } from "./tests/authTestUtils";
+import {
+    createExpiringJwt,
+    createFetchMock,
+    flushPromises,
+    type FetchRouteDefinition,
+} from "./tests/authTestUtils";
 
 function AuthStatusDisplay() {
     const { status, isAuthenticated } = useAuth();
@@ -123,7 +128,7 @@ describe("SOCopilot auth and websocket resilience", () => {
         const refreshedToken = createExpiringJwt(3600);
 
         let meCallCount = 0;
-        const sequence = [
+        const sequence: FetchRouteDefinition[] = [
             {
                 matcher: (url: string) => url.endsWith("/api/v1/auth/me") && meCallCount === 0,
                 handler: async () => {

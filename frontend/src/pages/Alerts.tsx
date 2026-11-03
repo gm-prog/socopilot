@@ -514,7 +514,7 @@ const setSortDir = useAlertUIStore(
   };
 
   const clearSelection = () => setSelectedRows(new Set());
-  const selectRow = (id: string) => setSelectedId((current) => (current === id ? null : id));
+  const selectRow = (id: string) => setSelectedId(selectedId === id ? null : id);
   const batchAction = (_action: string) => setSelectedRows(new Set());
 
   const renderIocs = (iocs: Ioc[]) =>

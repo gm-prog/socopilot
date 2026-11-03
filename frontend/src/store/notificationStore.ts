@@ -41,7 +41,7 @@ export const useNotificationStore = create<NotificationStoreState>((set) => ({
       notifications: [
         {
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          level: "error",
+          level: "error" as const,
           message,
           timestamp: new Date().toISOString(),
         },
@@ -54,7 +54,7 @@ export const useNotificationStore = create<NotificationStoreState>((set) => ({
       notifications: [
         {
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          level: "warning",
+          level: "warning" as const,
           message,
           timestamp: new Date().toISOString(),
         },

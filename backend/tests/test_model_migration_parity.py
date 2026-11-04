@@ -1,0 +1,145 @@
+"""Model/migration parity tests for the drift fix (a9c3f27e51d4).
+
+Tier 1 (no database required, runs in CI): locks the ORM metadata to the
+exact index/constraint/FK names that exist in migrated PostgreSQL databases,
+so metadata drift cannot silently return.
+
+Tier 2 (opt-in, skipped unless TEST_DATABASE_URL points at a disposable
+PostgreSQL with the pgvector extension available): runs the real alembic
+chain and `alembic check` in a subprocess. CI does not provide a database,
+so this tier is skipped there by design and is exercised manually / in
+environments with a disposable database.
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+# Settings requires SECRET_KEY at import time; tests never rely on a real one.
+os.environ.setdefault("SECRET_KEY", "ci-test-secret-key-0123456789abcdef")
+os.environ.setdefault("APP_ENV", "test")
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+
+def _metadata():
+    from app.db.base import Base  # imports every model
+
+    return Base.metadata
+
+
+# --------------------------------------------------------------------------
+# Tier 1: metadata manifest (no DB)
+# --------------------------------------------------------------------------
+
+
+def test_normalized_alerts_metadata_matches_migrated_database():
+    table = _metadata().tables["normalized_alerts"]
+    index_names = {idx.name for idx in table.indexes}
+    assert index_names == {
+        "ix_normalized_alerts_tenant_id",
+        "ix_normalized_alerts_status",
+        "ix_normalized_alerts_fingerprint",
+        "ix_normalized_alerts_time_bucket",
+        "ix_normalized_alerts_severity",
+        "ix_normalized_alerts_lifecycle_state",
+        "ix_normalized_alerts_raw_event_id",
+        "normalized_alerts_embedding_hnsw_idx",
+    }
+    unique_names = {uc.name for uc in table.constraints if uc.name and "uq_" in uc.name}
+    assert "uq_normalized_alerts_tenant_fingerprint_bucket" in unique_names
+
+    hnsw = next(i for i in table.indexes if i.name == "normalized_alerts_embedding_hnsw_idx")
+    assert hnsw.dialect_options["postgresql"]["using"] == "hnsw"
+    assert hnsw.dialect_options["postgresql"]["ops"] == {"embedding": "vector_cosine_ops"}
+
+    assigned_fk = next(
+        fk
+        for fk in table.foreign_keys
+        if fk.parent.name == "assigned_to"
+    )
+    assert assigned_fk.name == "fk_normalized_alerts_assigned_to"
+    assert assigned_fk.column.table.name == "users"
+    assert assigned_fk.constraint.referred_table.name == "users"
+    assert assigned_fk.ondelete == "SET NULL"
+
+
+def test_alert_embeddings_single_unique_constraint_without_redundant_index():
+    table = _metadata().tables["alert_embeddings"]
+    # The database has exactly one uniqueness enforcement on alert_id: the
+    # constraint created by migration 003. The model must not declare a
+    # second (redundant) unique index on top of it.
+    assert "ix_alert_embeddings_alert_id" not in {i.name for i in table.indexes}
+    unique_constraints = {uc.name for uc in table.constraints if uc.name}
+    assert "alert_embeddings_alert_id_key" in unique_constraints
+
+
+def test_tenant_index_names_declared_on_all_drift_affected_tables():
+    metadata = _metadata()
+    expected = {
+        "alert_embeddings": "ix_alert_embeddings_tenant_id",
+        "alert_iocs": "ix_alert_iocs_tenant_id",
+        "enrichment_jobs": "ix_enrichment_jobs_tenant_id",
+        "enrichment_results": "ix_enrichment_results_tenant_id",
+        "ingest_dlq": "ix_ingest_dlq_tenant_id",
+    }
+    for table_name, index_name in expected.items():
+        assert index_name in {i.name for i in metadata.tables[table_name].indexes}, table_name
+
+
+def test_enrichment_and_dlq_secondary_indexes_declared():
+    metadata = _metadata()
+    for table_name, index_name in [
+        ("enrichment_results", "ix_enrichment_results_alert_id"),
+        ("enrichment_results", "ix_enrichment_results_job_id"),
+        ("enrichment_results", "ix_enrichment_results_provider"),
+        ("ingest_dlq", "ix_ingest_dlq_correlation_id"),
+    ]:
+        assert index_name in {i.name for i in metadata.tables[table_name].indexes}, table_name
+
+
+def test_single_migration_head_and_forward_only_link():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    script = ScriptDirectory.from_config(cfg)
+    heads = script.get_heads()
+    assert heads == ["a9c3f27e51d4"], heads
+    rev = script.get_revision("a9c3f27e51d4")
+    assert rev.down_revision == "e9588ba7264a"
+
+
+# --------------------------------------------------------------------------
+# Tier 2: live alembic parity (opt-in, disposable DB only)
+# --------------------------------------------------------------------------
+
+
+def _subprocess_env(database_url: str) -> dict:
+    env = dict(os.environ)
+    env["DATABASE_URL"] = database_url
+    env["SECRET_KEY"] = "ci-test-secret-key-0123456789abcdef"
+    env["APP_ENV"] = "test"
+    return env
+
+
+def test_alembic_chain_upgrades_and_check_passes_on_disposable_database():
+    database_url = os.environ.get("TEST_DATABASE_URL")
+    if not database_url:
+        import pytest
+
+        pytest.skip(
+            "TEST_DATABASE_URL not set; live alembic parity requires a "
+            "disposable PostgreSQL (with pgvector) and is not run in CI"
+        )
+    for args in (["upgrade", "head"], ["check"]):
+        result = subprocess.run(
+            [sys.executable, "-m", "alembic", *args],
+            cwd=BACKEND_DIR,
+            env=_subprocess_env(database_url),
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        assert result.returncode == 0, (args, result.stdout[-2000:], result.stderr[-2000:])

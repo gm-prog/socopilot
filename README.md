@@ -54,6 +54,12 @@ cd c:\Users\deysa\OneDrive\Documents\socopilot
 copy .env.example .env
 ```
 
+For production, set `CORS_ORIGINS` to the exact browser origin(s) of the
+frontend — for example `CORS_ORIGINS=["https://your-frontend.example.com"]`.
+The value is a JSON array string (comma-separated values are rejected) and is
+enforced by both HTTP CORS middleware and WebSocket Origin validation; do not
+use `*`. The development defaults only cover localhost origins.
+
 ### 2. Start the stack
 
 ```powershell

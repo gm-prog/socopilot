@@ -32,8 +32,10 @@ def _token_from_subprotocols(websocket: WebSocket) -> str | None:
     """Read the token the browser sent as a WebSocket subprotocol.
 
     The client connects with new WebSocket(url, ["access_token", token]),
-    which arrives as "Sec-WebSocket-Protocol: access_token, <jwt>". The token
-    is never echoed back: accept() negotiates no subprotocol.
+    which arrives as "Sec-WebSocket-Protocol: access_token, <jwt>", and the
+    server authenticates with that JWT. The handshake negotiates only the
+    non-secret "access_token" marker; the JWT itself is never selected or
+    reflected in the response (see alerts_socket's accept() call).
     """
     requested = websocket.headers.get("sec-websocket-protocol", "")
     parts = [part.strip() for part in requested.split(",") if part.strip()]

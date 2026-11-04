@@ -54,11 +54,24 @@ cd c:\Users\deysa\OneDrive\Documents\socopilot
 copy .env.example .env
 ```
 
-For production, set `CORS_ORIGINS` to the exact browser origin(s) of the
-frontend — for example `CORS_ORIGINS=["https://your-frontend.example.com"]`.
-The value is a JSON array string (comma-separated values are rejected) and is
-enforced by both HTTP CORS middleware and WebSocket Origin validation; do not
-use `*`. The development defaults only cover localhost origins.
+`CORS_ORIGINS` is the browser-origin allowlist used by both HTTP CORS
+middleware and WebSocket Origin validation. It must be a JSON array of exact
+origins, including the scheme and port where applicable; do not use `*` or
+comma-separated values. The example in the root `.env.example` is commented
+out so local development keeps the configured localhost defaults.
+
+Where to set it depends on how the backend runs:
+
+- Backend run directly on the host: set it in the repository-root `.env`
+  (created from `.env.example` by the Quick Start and `scripts/dev.ps1`) or
+  in the process environment.
+- Compose stack (`docker/docker-compose.yml`): the API and worker services
+  use `env_file: .env`, which resolves relative to the Compose file — i.e.
+  `docker/.env`. The Quick Start and `scripts/dev.ps1` create only the
+  repository-root `.env`; they do not create or populate `docker/.env`.
+  For this deployment, put the production value in `docker/.env` (for
+  example `CORS_ORIGINS=["https://your-frontend.example.com"]`) or inject it
+  into the containers explicitly through your deployment platform.
 
 ### 2. Start the stack
 

@@ -22,14 +22,30 @@ class VectorStore:
         vector: list[float],
         text_source: str = "alert_summary",
     ) -> AlertEmbedding:
+        """Tenant-safe upsert: an embedding row is only ever created or
+        updated when it belongs to ``tenant_id``. If the same alert_id exists
+        under a different tenant (cross-tenant inconsistency), refuse instead
+        of corrupting the other tenant's row."""
         existing = session.execute(
-            select(AlertEmbedding).where(AlertEmbedding.alert_id == alert_id)
+            select(AlertEmbedding).where(
+                AlertEmbedding.tenant_id == tenant_id,
+                AlertEmbedding.alert_id == alert_id,
+            )
         ).scalar_one_or_none()
         if existing:
             existing.vector = vector
             existing.model_name = model_name
             existing.text_source = text_source
             return existing
+
+        cross_tenant = session.execute(
+            select(AlertEmbedding.alert_id).where(AlertEmbedding.alert_id == alert_id)
+        ).scalar_one_or_none()
+        if cross_tenant is not None:
+            raise ValueError(
+                "refusing embedding upsert: alert "
+                f"{alert_id} has an embedding owned by another tenant"
+            )
         emb = AlertEmbedding(
             tenant_id=tenant_id,
             alert_id=alert_id,

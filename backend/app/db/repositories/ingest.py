@@ -1,4 +1,3 @@
-from app.services.embedding import get_embedding
 """Ingest pipeline persistence."""
 
 from datetime import UTC, datetime
@@ -93,7 +92,6 @@ class IngestRepository:
       duplicate_count=1,
       tags=[],
     )
-    alert.embedding = get_embedding(alert.description or "")
     self.session.add(alert)
     self.session.flush()
     return alert

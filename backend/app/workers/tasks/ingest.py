@@ -17,7 +17,7 @@ from app.correlation.engine import CorrelationEngine
 from app.detection.engine import DetectionEngine
 from app.services.event_normalizer import normalize_event
 from app.services.ioc_extractor import extract_iocs
-from app.services.severity import calculate_severity
+from app.services.severity import calculate_severity_explained
 from app.services.v2_persist import persist_v2_pipeline_result
 from app.workers.celery_app import celery_app
 
@@ -47,6 +47,79 @@ def _count_recent_failed_logins(session, tenant_id: UUID) -> int:
         if _is_failed_login(payload, event_type):
             count += 1
     return count
+
+
+def _run_post_commit_side_effects(
+    *,
+    tenant_id: UUID,
+    raw_event_id: UUID,
+    alert_id: str,
+    correlation_id: str,
+    summaries: list[dict],
+) -> dict[str, str]:
+    """Dispatch phase 2 and publish realtime alerts AFTER the core commit.
+
+    Returns a per-effect status dict instead of raising: downstream failures
+    are recorded in ingest_dlq (stage ``post_ingest_dispatch`` /
+    ``realtime_publish``) with full correlation context and never regress the
+    raw event's core status. Operators replay these via the DLQ.
+    """
+    from app.dlq.service import DLQService
+    from app.pipelines.post_ingest import dispatch_post_ingest_pipeline
+
+    statuses: dict[str, str] = {}
+
+    try:
+        dispatch_post_ingest_pipeline(
+            alert_id=alert_id,
+            tenant_id=str(tenant_id),
+            correlation_id=correlation_id,
+            raw_event_id=str(raw_event_id),
+        )
+        statuses["post_ingest_dispatch"] = "dispatched"
+    except Exception as exc:
+        logger.exception("post_ingest_dispatch_failed", error=str(exc))
+        statuses["post_ingest_dispatch"] = "failed"
+        try:
+            with get_sync_db() as session:
+                DLQService(session).record(
+                    tenant_id=tenant_id,
+                    correlation_id=correlation_id,
+                    stage="post_ingest_dispatch",
+                    error_message=str(exc),
+                    raw_event_id=raw_event_id,
+                    alert_id=UUID(alert_id),
+                    payload={"retryable": True, "error_type": type(exc).__name__},
+                )
+                session.commit()
+        except Exception:
+            logger.exception("post_ingest_dlq_record_failed")
+
+    published = 0
+    failed = 0
+    for summary in summaries:
+        try:
+            publish_new_alert(tenant_id=tenant_id, alert=summary)
+            published += 1
+        except Exception as exc:
+            failed += 1
+            logger.warning("realtime_publish_failed", error=str(exc))
+            try:
+                with get_sync_db() as session:
+                    DLQService(session).record(
+                        tenant_id=tenant_id,
+                        correlation_id=correlation_id,
+                        stage="realtime_publish",
+                        error_message=str(exc),
+                        raw_event_id=raw_event_id,
+                        alert_id=UUID(alert_id),
+                        payload={"retryable": False, "error_type": type(exc).__name__},
+                    )
+                    session.commit()
+            except Exception:
+                logger.exception("realtime_publish_dlq_record_failed")
+    statuses["realtime_publish"] = f"published={published},failed={failed}"
+    return statuses
 
 
 def run_process_ingest_event(event: dict[str, Any]) -> dict[str, Any]:
@@ -85,9 +158,9 @@ def run_process_ingest_event(event: dict[str, Any]) -> dict[str, Any]:
         hash_count=len(iocs["hashes"]),
     )
 
-    # Step 3: Calculate severity
-    severity = calculate_severity(normalized, iocs)
-    logger.info("severity_calculated", severity=severity)
+    # Step 3: Calculate severity (with explainability reasons)
+    severity, severity_reasons = calculate_severity_explained(normalized, iocs)
+    logger.info("severity_calculated", severity=severity, reasons=severity_reasons)
 
     processed_at = datetime.now(UTC).isoformat()
     result = {
@@ -97,6 +170,7 @@ def run_process_ingest_event(event: dict[str, Any]) -> dict[str, Any]:
         "normalized": normalized,
         "iocs": iocs,
         "severity": severity,
+        "severity_reasons": severity_reasons,
         "status": "processed",
         "timestamps": {
             "received_at": received_at,
@@ -148,20 +222,6 @@ def run_process_ingest_event(event: dict[str, Any]) -> dict[str, Any]:
                 ]
                 session.commit()
 
-            if alert_id:
-                # Step 7: Queue Phase 2 tasks
-                from app.pipelines.post_ingest import dispatch_post_ingest_pipeline
-
-                dispatch_post_ingest_pipeline(
-                    alert_id=alert_id,
-                    tenant_id=str(tenant_id),
-                    correlation_id=correlation_id,
-                    raw_event_id=str(raw_event_id),
-                )
-                publish_new_alert(tenant_id=tenant_id, alert=primary_summary)
-                for summary in correlated_summaries:
-                    publish_new_alert(tenant_id=tenant_id, alert=summary)
-
             if correlated_ids:
                 result["correlated_alert_ids"] = correlated_ids
 
@@ -183,6 +243,24 @@ def run_process_ingest_event(event: dict[str, Any]) -> dict[str, Any]:
                     )
                     session.commit()
             raise
+
+        # ------------------------------------------------------------------
+        # Post-commit side effects (downstream of the core ingest lifecycle).
+        #
+        # The raw event is now "completed": core normalization, persistence
+        # and correlation committed above. Any failure from here on is
+        # DOWNSTREAM work (phase 2 dispatch, realtime fan-out) and must be
+        # recorded independently (ingest_dlq) without ever regressing the
+        # raw event status. Core state transitions are final here.
+        # ------------------------------------------------------------------
+        if alert_id:
+            result["post_ingest"] = _run_post_commit_side_effects(
+                tenant_id=tenant_id,
+                raw_event_id=raw_event_id,
+                alert_id=alert_id,
+                correlation_id=correlation_id,
+                summaries=[primary_summary, *correlated_summaries],
+            )
 
     logger.info(
         "event_processed_successfully",

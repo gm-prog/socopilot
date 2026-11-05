@@ -45,11 +45,18 @@ def test_extract_iocs_from_sample_event():
 
 
 def test_severity_scoring_for_failed_login():
+    """Single failed login from a known source with an ordinary public IP.
+
+    Repaired rubric (see app.services.severity): a single failed login is a
+    weak noise indicator (+2, was +3) and no longer implies suspicious-IP
+    evidence (+0, was an unconditional +2 duplicate). Known source, no
+    repetition: 3 + 2 + 1(ip) = 6 -> medium, never critical.
+    """
     normalized = normalize_event(SAMPLE_EVENT)
     iocs = extract_iocs(normalized["payload"])
     severity = calculate_severity(normalized, iocs)
     assert 1 <= severity <= 10
-    assert severity >= 7
+    assert severity == 6
 
 
 def test_run_process_ingest_event_structure():

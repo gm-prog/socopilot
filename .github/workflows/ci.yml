@@ -7,6 +7,7 @@ on:
       - master
       - develop
       - "stabilization/**"
+      - "hardening/**"
   pull_request:
     branches:
       - main
@@ -38,6 +39,20 @@ jobs:
     strategy:
       matrix:
         python-version: [3.12]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: hardening_ci
+          POSTGRES_PASSWORD: ci-disposable-only
+          POSTGRES_DB: hardening_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hardening_ci -d hardening_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v6
@@ -51,3 +66,13 @@ jobs:
           APP_ENV: test
           # Explicitly test-only value, never a production secret.
           SECRET_KEY: ci-test-secret-key-0123456789abcdef
+      - name: Worker DB session tests (ephemeral PostgreSQL service)
+        run: cd backend && pytest -q tests/test_worker_db_config.py tests/test_worker_db_session_lifecycle.py
+        env:
+          APP_ENV: test
+          # Explicitly test-only value, never a production secret.
+          SECRET_KEY: ci-test-secret-key-0123456789abcdef
+          # Ephemeral CI service-container credentials: job-scoped,
+          # disposable, no external or production resource involved.
+          TEST_DATABASE_URL: postgresql://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+          DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci

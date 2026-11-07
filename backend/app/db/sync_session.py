@@ -21,6 +21,20 @@ sync_engine = create_engine(
 
 SyncSessionLocal = sessionmaker(bind=sync_engine, autocommit=False, autoflush=False)
 
+# Session factory for worker tasks that manage their own transaction
+# boundaries (manual commit, finally: close — e.g. the ingestion pipeline).
+# It preserves those tasks' historical session behavior exactly
+# (expire_on_commit=False, default autoflush=True) while binding to the SAME
+# canonical engine: one engine, two deliberate session policies. Tasks using
+# the get_sync_db() context manager keep the strict canonical factory above
+# (expire_on_commit=True, autoflush=False).
+WorkerSyncSessionLocal = sessionmaker(
+    bind=sync_engine,
+    autocommit=False,
+    autoflush=True,
+    expire_on_commit=False,
+)
+
 
 @contextmanager
 def get_sync_db() -> Generator[Session, None, None]:

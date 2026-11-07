@@ -23,7 +23,7 @@ from app.db.models.ingest_failure import IngestFailure
 from app.db.models.normalized_alert import NormalizedAlert
 from app.db.models.raw_event import RawEvent
 from app.db.repositories.ingest import IngestRepository
-from app.db.sync_session import SyncSessionLocal
+from app.db.sync_session import WorkerSyncSessionLocal
 from app.schemas.alerts import CanonicalAlertSchema
 from app.services.ollama_client import OllamaClient
 from app.services.redis_publisher import RedisPublisher
@@ -31,18 +31,16 @@ from app.workers.celery_app import celery_app
 
 logger = get_logger(__name__)
 
-# Workers use synchronous sessions to avoid event loop conflicts. The engine
-# and session factory are the canonical ones from app.db.sync_session, which
-# derive their URL from runtime configuration (DATABASE_URL / POSTGRES_*).
-# This module must never create a second engine or hard-code credentials.
-# Contract note: the tasks below manage their own transaction boundaries
-# (manual commit + finally: close) and keep the session open for the whole
-# task body, so they remain compatible with the canonical factory's
-# commit-time instance expiration (attributes refresh on access, and every
-# attribute access here happens before the session is closed).
+# Workers use synchronous sessions to avoid event loop conflicts. Sessions
+# come from the canonical engine in app.db.sync_session (runtime-config-driven
+# URL); this module must never create a second engine or hard-code
+# credentials. The worker factory preserves these tasks' historical session
+# behavior exactly (expire_on_commit=False, autoflush=True) on the shared
+# engine, so the manual commit + finally: close transaction boundaries below
+# behave identically to before the refactor.
 def get_db_session() -> Session:
-    """Return a new session from the canonical synchronous session factory."""
-    return SyncSessionLocal()
+    """Return a new session from the worker session factory (shared engine)."""
+    return WorkerSyncSessionLocal()
 
 
 # ============================================================================

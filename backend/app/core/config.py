@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import Field, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 
 
 _ENV_FILES = tuple(
@@ -127,10 +127,14 @@ class Settings(BaseSettings):
     @computed_field
     @property
     def database_url(self) -> str:
-        url = self.database_url_override or (
-            f"postgresql://{self.postgres_user}:{self.postgres_password}"
-            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
-        )
+        url = self.database_url_override or URL.create(
+            drivername="postgresql",
+            username=self.postgres_user,
+            password=self.postgres_password,
+            host=self.postgres_host,
+            port=self.postgres_port,
+            database=self.postgres_db,
+        ).render_as_string(hide_password=False)
         parsed = make_url(url)
         if parsed.drivername in {"postgresql", "postgres"}:
             parsed = parsed.set(drivername="postgresql+asyncpg")
@@ -139,20 +143,38 @@ class Settings(BaseSettings):
     @computed_field
     @property
     def database_url_sync(self) -> str:
-        url = self.database_url_override or (
-            f"postgresql://{self.postgres_user}:{self.postgres_password}"
-            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
-        )
+        url = self.database_url_override or URL.create(
+            drivername="postgresql",
+            username=self.postgres_user,
+            password=self.postgres_password,
+            host=self.postgres_host,
+            port=self.postgres_port,
+            database=self.postgres_db,
+        ).render_as_string(hide_password=False)
         parsed = make_url(url)
-        if parsed.drivername in {"postgresql+asyncpg", "postgres+asyncpg"}:
-            # Explicit sync dialect: never rely on the generic "postgresql://"
-            # scheme, whose default DBAPI moved from psycopg2 (SQLAlchemy 2.0)
-            # to psycopg 3 (2.1). The pinned sync driver for this project is
-            # psycopg2-binary (requirements.txt); psycopg 3's dialect is
-            # additionally incompatible with SQLAlchemy 2.1.x (verified:
-            # first connection crashes in _get_server_version_info), so the
-            # working driver is selected explicitly.
+        if parsed.drivername in {
+            "postgresql",
+            "postgres",
+            "postgresql+asyncpg",
+            "postgres+asyncpg",
+        }:
+            # Explicit sync dialect for every supported configuration path:
+            # the generic scheme's default DBAPI is SQLAlchemy-version-
+            # dependent (2.0: psycopg2; 2.1: psycopg 3), so resolving through
+            # it would silently change drivers between environments. The
+            # project's verified synchronous driver is psycopg2-binary
+            # (requirements.txt / pyproject.toml); SQLAlchemy 2.1.x + psycopg
+            # 3.3.x additionally crash on first connect (verified against
+            # PostgreSQL 16.2), which is why that combination is rejected
+            # below instead of being left as a broken supported path.
             parsed = parsed.set(drivername="postgresql+psycopg2")
+        elif parsed.drivername in {"postgresql+psycopg", "postgres+psycopg"}:
+            raise ValueError(
+                "postgresql+psycopg:// (psycopg 3) is not a supported synchronous "
+                "driver: SQLAlchemy 2.1.x with psycopg 3.3.x fails on first connect "
+                "(verified against PostgreSQL 16.2). Use postgresql+psycopg2:// for "
+                "synchronous workers, or postgresql+asyncpg:// for the async API."
+            )
         return parsed.render_as_string(hide_password=False)
 
     @computed_field

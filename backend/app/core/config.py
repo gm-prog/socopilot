@@ -145,7 +145,14 @@ class Settings(BaseSettings):
         )
         parsed = make_url(url)
         if parsed.drivername in {"postgresql+asyncpg", "postgres+asyncpg"}:
-            parsed = parsed.set(drivername="postgresql")
+            # Explicit sync dialect: never rely on the generic "postgresql://"
+            # scheme, whose default DBAPI moved from psycopg2 (SQLAlchemy 2.0)
+            # to psycopg 3 (2.1). The pinned sync driver for this project is
+            # psycopg2-binary (requirements.txt); psycopg 3's dialect is
+            # additionally incompatible with SQLAlchemy 2.1.x (verified:
+            # first connection crashes in _get_server_version_info), so the
+            # working driver is selected explicitly.
+            parsed = parsed.set(drivername="postgresql+psycopg2")
         return parsed.render_as_string(hide_password=False)
 
     @computed_field

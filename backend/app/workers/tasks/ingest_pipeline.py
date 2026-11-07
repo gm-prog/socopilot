@@ -16,14 +16,14 @@ from uuid import UUID
 
 from celery import group, signature
 from celery.exceptions import MaxRetriesExceededError
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from app.core.logging import get_logger
 from app.db.models.ingest_failure import IngestFailure
 from app.db.models.normalized_alert import NormalizedAlert
 from app.db.models.raw_event import RawEvent
 from app.db.repositories.ingest import IngestRepository
+from app.db.sync_session import SyncSessionLocal
 from app.schemas.alerts import CanonicalAlertSchema
 from app.services.ollama_client import OllamaClient
 from app.services.redis_publisher import RedisPublisher
@@ -31,16 +31,18 @@ from app.workers.celery_app import celery_app
 
 logger = get_logger(__name__)
 
-# Database session factory for Celery workers (synchronous)
-# Note: Workers use sync sessions to avoid event loop conflicts
-DATABASE_URL = "postgresql://socopilot:socopilot_dev@postgres:5432/socopilot"
-engine = create_engine(DATABASE_URL, echo=False, pool_size=5, max_overflow=10)
-SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
-
-
+# Workers use synchronous sessions to avoid event loop conflicts. The engine
+# and session factory are the canonical ones from app.db.sync_session, which
+# derive their URL from runtime configuration (DATABASE_URL / POSTGRES_*).
+# This module must never create a second engine or hard-code credentials.
+# Contract note: the tasks below manage their own transaction boundaries
+# (manual commit + finally: close) and keep the session open for the whole
+# task body, so they remain compatible with the canonical factory's
+# commit-time instance expiration (attributes refresh on access, and every
+# attribute access here happens before the session is closed).
 def get_db_session() -> Session:
-    """Create a new database session for worker tasks."""
-    return SessionLocal()
+    """Return a new session from the canonical synchronous session factory."""
+    return SyncSessionLocal()
 
 
 # ============================================================================

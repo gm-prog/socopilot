@@ -367,6 +367,15 @@ def run_enrichment_job_impl(task: Any, job_id: str) -> dict:
     )
 
 
-@celery_app.task(name="app.workers.tasks.enrichment.run_enrichment_job", bind=True)
+@celery_app.task(
+    name="app.workers.tasks.enrichment.run_enrichment_job",
+    bind=True,
+    # With acks_late, a worker that dies mid-task would normally ack the
+    # delivery anyway (task lost until the sweep re-arms it). This option
+    # makes the broker requeue the delivery when the worker process is
+    # lost, so recovery starts immediately; duplicate deliveries (requeue
+    # + sweep re-arm) are absorbed by the claim/fencing protocol.
+    reject_on_worker_lost=True,
+)
 def run_enrichment_job(self, job_id: str) -> dict:
     return run_enrichment_job_impl(self, job_id)

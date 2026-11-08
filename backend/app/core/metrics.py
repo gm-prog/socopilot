@@ -57,3 +57,24 @@ DLQ_ENTRIES = Counter(
     "Dead letter queue entries",
     ["stage"],
 )
+
+ENRICHMENT_LEASES_RELEASED = Counter(
+    "socopilot_enrichment_leases_released_total",
+    "Expired enrichment worker claim leases released by reconciliation",
+)
+
+ENRICHMENT_OUTBOX_EXHAUSTED = Counter(
+    "socopilot_enrichment_outbox_exhausted_total",
+    "Enrichment dispatch outbox rows marked exhausted by reconciliation",
+)
+
+ENRICHMENT_OUTBOX_REDRIVES = Counter(
+    "socopilot_enrichment_outbox_redrives_total",
+    "Operator-initiated redrives of exhausted enrichment outbox rows",
+    ["outcome"],
+)
+
+ENRICHMENT_OUTBOX_STALE_PUBLISHERS = Counter(
+    "socopilot_enrichment_outbox_stale_publishers_total",
+    "Publisher outcome writes refused because the publish claim token no longer matches",
+)

@@ -147,9 +147,15 @@ class EnrichmentDispatchOutbox(Base, UUIDPrimaryKeyMixin, TenantMixin, Timestamp
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Publish claim lease: a dispatcher stamps publishing_until while it
     # attempts the broker publish, so concurrent dispatchers/sweeps do not
-    # double-publish the same row.
+    # double-publish the same row. publish_claim_token identifies WHO holds
+    # the lease: outcome writes must match the current token, so a stale
+    # publisher (its lease expired and another publisher reclaimed) can
+    # never clear or overwrite the newer claim.
     publishing_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    publish_claim_token: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
     )
 
 
@@ -216,5 +222,66 @@ class EnrichmentDupResultMap(Base):
     to_job_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("enrichment_jobs.id", ondelete="CASCADE", name="fk_enrichment_dup_result_map_to_job"),
+        nullable=False,
+    )
+
+
+class EnrichmentOutboxRedriveLog(Base, UUIDPrimaryKeyMixin):
+    """Audit trail for operator-initiated redrives of exhausted dispatch
+    outbox rows. One row per accepted redrive: who requested it, when, why,
+    and what the row looked like before the redrive (attempt history is
+    preserved here — the outbox row itself resets its attempt counter)."""
+
+    __tablename__ = "enrichment_outbox_redrive_log"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="CASCADE", name="fk_enrichment_redrive_log_tenant"),
+        nullable=False,
+        index=True,
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("enrichment_jobs.id", ondelete="CASCADE", name="fk_enrichment_redrive_log_job"),
+        nullable=False,
+        index=True,
+    )
+    outbox_row_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "enrichment_dispatch_outbox.id",
+            ondelete="CASCADE",
+            name="fk_enrichment_redrive_log_outbox_row",
+        ),
+        nullable=False,
+    )
+    requested_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    previous_state: Mapped[str] = mapped_column(String(32), nullable=False)
+    previous_attempts: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class EnrichmentOutboxBackfillMap(Base):
+    """Records outbox rows created by the recovery migration (c3e8b7d40a71)
+    for pre-existing pending enrichment jobs, so its downgrade can remove
+    exactly the backfilled rows and nothing else."""
+
+    __tablename__ = "enrichment_outbox_backfill_map"
+
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("enrichment_jobs.id", ondelete="CASCADE", name="fk_enrichment_backfill_map_job"),
+        primary_key=True,
+    )
+    outbox_row_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "enrichment_dispatch_outbox.id",
+            ondelete="CASCADE",
+            name="fk_enrichment_backfill_map_outbox_row",
+        ),
         nullable=False,
     )

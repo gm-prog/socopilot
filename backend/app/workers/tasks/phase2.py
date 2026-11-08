@@ -22,15 +22,21 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy import or_, select, update
+from sqlalchemy import exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from structlog import contextvars
 
 from app.core.config import get_settings
-from app.core.metrics import DLQ_ENTRIES, EMBEDDING_LATENCY
+from app.core.metrics import (
+    DLQ_ENTRIES,
+    EMBEDDING_LATENCY,
+    ENRICHMENT_LEASES_RELEASED,
+    ENRICHMENT_OUTBOX_EXHAUSTED,
+    ENRICHMENT_OUTBOX_STALE_PUBLISHERS,
+)
 from app.db.models.enrichment import EnrichmentDispatchOutbox, EnrichmentJob
 from app.db.models.normalized_alert import NormalizedAlert
 from app.db.sync_session import get_sync_db
@@ -140,44 +146,100 @@ def index_alert_opensearch(header: dict[str, Any]) -> dict[str, Any]:
         return header
 
 
-def _publish_outbox_rows(rows: list[tuple[UUID, UUID]], settings) -> tuple[int, int]:
+def _mark_outbox_published(session, row_id: UUID, token: UUID | None) -> bool:
+    """Fenced success write: only the CURRENT claim owner may mark the row
+    published. A stale publisher (lease expired, row reclaimed by a newer
+    token) is refused and must not touch the newer claim."""
+    now = datetime.now(UTC)
+    updated = session.execute(
+        update(EnrichmentDispatchOutbox)
+        .where(
+            EnrichmentDispatchOutbox.id == row_id,
+            EnrichmentDispatchOutbox.state == "pending",
+            EnrichmentDispatchOutbox.publish_claim_token == token,
+        )
+        .values(
+            state="published",
+            published_at=now,
+            publishing_until=None,
+            publish_claim_token=None,
+        )
+    )
+    return updated.rowcount == 1
+
+
+def _mark_outbox_failed(session, row_id: UUID, token: UUID | None, error: str) -> bool:
+    """Fenced failure write: release ONLY the caller's own claim so the row
+    becomes immediately retryable; never disturb a newer claim."""
+    updated = session.execute(
+        update(EnrichmentDispatchOutbox)
+        .where(
+            EnrichmentDispatchOutbox.id == row_id,
+            EnrichmentDispatchOutbox.state == "pending",
+            EnrichmentDispatchOutbox.publish_claim_token == token,
+        )
+        .values(
+            last_error=error[:2000],
+            publishing_until=None,
+            publish_claim_token=None,
+        )
+    )
+    return updated.rowcount == 1
+
+
+def _publish_outbox_rows(rows: list[tuple[UUID, UUID, UUID | None]], settings) -> tuple[int, int, int]:
     """Publish run_enrichment_job for claimed outbox rows and mark results.
 
-    Each row was claimed (attempts incremented, publish lease held) inside a
-    committed transaction by the caller. Returns (published, failures).
+    Each row was claimed (attempts incremented, publish lease + ownership
+    token held) inside a committed transaction by the caller. Outcome writes
+    are fenced by the claim token: a publisher that lost its lease to a
+    newer claim cannot modify the row (the broker delivery it may still have
+    made is absorbed by worker-side fencing). Returns
+    (published, failures, stale).
     """
-    published, failures = 0, 0
-    for job_id, row_id in rows:
+    published, failures, stale = 0, 0, 0
+    for job_id, row_id, token in rows:
         try:
             result = run_enrichment_job.delay(str(job_id))
         except Exception as exc:  # noqa: BLE001 - broker outage is recoverable
             with get_sync_db() as session:
-                row = session.get(EnrichmentDispatchOutbox, row_id)
-                if row is not None and row.state == "pending":
-                    row.last_error = str(exc)[:2000]
-                    row.publishing_until = None  # immediately retryable
+                marked = _mark_outbox_failed(session, row_id, token, str(exc))
                 session.commit()
-            failures += 1
+            if marked:
+                failures += 1
+            else:
+                stale += 1
+                ENRICHMENT_OUTBOX_STALE_PUBLISHERS.inc()
             continue
         with get_sync_db() as session:
-            row = session.get(EnrichmentDispatchOutbox, row_id)
-            if row is not None and row.state == "pending":
-                row.state = "published"
-                row.published_at = datetime.now(UTC)
-            job = session.get(EnrichmentJob, job_id)
-            task_id = getattr(result, "id", None)
-            if job is not None and task_id is not None:
-                job.celery_task_id = task_id
+            marked = _mark_outbox_published(session, row_id, token)
+            if marked:
+                job = session.get(EnrichmentJob, job_id)
+                task_id = getattr(result, "id", None)
+                if job is not None and task_id is not None:
+                    job.celery_task_id = task_id
             session.commit()
-        published += 1
-    return published, failures
+        if marked:
+            published += 1
+        else:
+            stale += 1
+            ENRICHMENT_OUTBOX_STALE_PUBLISHERS.inc()
+    return published, failures, stale
 
 
-def _claim_outbox_rows(session, rows: list[EnrichmentDispatchOutbox], settings) -> list[tuple[UUID, UUID]]:
-    """Atomically claim pending rows for publishing (attempts + lease)."""
+def _claim_outbox_rows(
+    session, rows: list[EnrichmentDispatchOutbox], settings
+) -> list[tuple[UUID, UUID, UUID]]:
+    """Atomically claim pending rows for publishing.
+
+    Each claim stamps a unique ownership token plus the publish lease; only
+    rows with no active claim (token unset or lease expired) can be
+    claimed. Returns (job_id, row_id, claim_token) triples.
+    """
     now = datetime.now(UTC)
-    claimed: list[tuple[UUID, UUID]] = []
+    claimed: list[tuple[UUID, UUID, UUID]] = []
     for row in rows:
+        token = uuid4()
         updated = session.execute(
             update(EnrichmentDispatchOutbox)
             .where(
@@ -191,10 +253,11 @@ def _claim_outbox_rows(session, rows: list[EnrichmentDispatchOutbox], settings) 
             .values(
                 attempts=EnrichmentDispatchOutbox.attempts + 1,
                 publishing_until=now + timedelta(seconds=settings.enrichment_publish_lease_seconds),
+                publish_claim_token=token,
             )
         )
         if updated.rowcount == 1:
-            claimed.append((row.job_id, row.id))
+            claimed.append((row.job_id, row.id, token))
     return claimed
 
 
@@ -230,7 +293,7 @@ def dispatch_enrichment_jobs(header: dict[str, Any]) -> dict[str, Any]:
 
     try:
         jobs_total = 0
-        to_publish: list[tuple[UUID, UUID]] = []
+        to_publish: list[tuple[UUID, UUID, UUID]] = []
         with get_sync_db() as session:
             # create_jobs resolves identity races at flush time via
             # savepoints; a loser at outer-commit time raises IntegrityError
@@ -269,7 +332,7 @@ def dispatch_enrichment_jobs(header: dict[str, Any]) -> dict[str, Any]:
                     if attempt == 1:
                         raise
 
-        published, failures = _publish_outbox_rows(to_publish, settings)
+        published, failures, _stale = _publish_outbox_rows(to_publish, settings)
         header["enrichment_jobs"] = jobs_total
         header["enrichment_dispatched"] = published
         header["enrichment_publish_failures"] = failures
@@ -283,20 +346,29 @@ def dispatch_enrichment_jobs(header: dict[str, Any]) -> dict[str, Any]:
 
 @celery_app.task(name="app.workers.tasks.phase2.reconcile_enrichment_dispatch")
 def reconcile_enrichment_dispatch() -> dict[str, int]:
-    """Sweep: republish aged pending outbox rows and release expired job
-    leases so no enrichment job is stranded in ``running``/unpublished.
+    """Sweep: republish aged pending outbox rows, recover crashed worker
+    claims with a NEW durable delivery, backfill legacy pending jobs that
+    have no outbox row, and exhaust rows past the attempt ceiling — without
+    ever touching a row under an active publisher claim.
 
     Runs on the Celery beat schedule (see celery_app.conf.beat_schedule) and
-    is also safe to invoke manually. Publishing and lease release are the
-    recovery paths for: broker outage at publish time, a crash between the
-    dispatch commit and the publish, and a worker crash while holding a job
-    claim.
+    is also safe to invoke manually. Recovery paths covered: broker outage
+    at publish time, a crash between the dispatch commit and the publish, a
+    worker crash while holding a job claim (the released job is re-armed
+    with a fresh pending outbox row so a new broker delivery is guaranteed,
+    even when its previous row is already ``published``), and legacy jobs
+    that predate the outbox.
+
+    Exhaustion only marks rows with NO active publisher claim and clears
+    expired ownership tokens; a redrive (app.ops.enrichment_redrive) is the
+    auditable way out of ``exhausted``.
     """
     settings = get_settings()
     now = datetime.now(UTC)
     grace = timedelta(seconds=settings.enrichment_reconcile_grace_seconds)
 
     with get_sync_db() as session:
+        # 1. Aged pending rows below the attempt ceiling: republish.
         aged = session.execute(
             select(EnrichmentDispatchOutbox).where(
                 EnrichmentDispatchOutbox.state == "pending",
@@ -305,20 +377,37 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
             )
         ).scalars().all()
         to_publish = _claim_outbox_rows(session, aged, settings)
-        # Rows past the attempt ceiling become visibly exhausted (never
-        # silently dropped; a operator can inspect/reset them).
-        session.execute(
+
+        # 2. Exhaustion — but NEVER under an active publisher claim: the
+        #    row must have no token, or a lease that already expired. The
+        #    expired ownership token is cleared so nothing stale survives
+        #    into the terminal state. A row that is being published right
+        #    now stays pending; if its publish succeeds it becomes
+        #    ``published`` (exhaustion loses the race); if the lease simply
+        #    lapses the next sweep exhausts it.
+        exhausted = session.execute(
             update(EnrichmentDispatchOutbox)
             .where(
                 EnrichmentDispatchOutbox.state == "pending",
                 EnrichmentDispatchOutbox.attempts >= settings.enrichment_dispatch_max_attempts,
+                or_(
+                    EnrichmentDispatchOutbox.publish_claim_token.is_(None),
+                    EnrichmentDispatchOutbox.publishing_until.is_(None),
+                    EnrichmentDispatchOutbox.publishing_until < now,
+                ),
             )
-            .values(state="exhausted")
+            .values(state="exhausted", publish_claim_token=None, publishing_until=None)
         )
-        # Release leases of crashed workers: the job becomes pending again
-        # and its (still open) outbox row will republish on the next sweep
-        # or dispatch if no live delivery remains.
-        released = session.execute(
+        ENRICHMENT_OUTBOX_EXHAUSTED.inc(exhausted.rowcount)
+
+        # 3. Release leases of crashed workers (transactional, RETURNING the
+        #    released job ids) and RE-ARM each released job with a fresh
+        #    durable delivery: a released job's existing outbox row is often
+        #    already ``published`` (the broker delivery was consumed by the
+        #    worker that then died), which would strand the job forever. A
+        #    new pending row is created unless the job still has an open
+        #    (pending) row or an operator deliberately exhausted it.
+        released_jobs = session.execute(
             update(EnrichmentJob)
             .where(
                 EnrichmentJob.status == "running",
@@ -326,14 +415,81 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
                 EnrichmentJob.lease_expires_at < now,
             )
             .values(status="pending", claim_token=None, lease_expires_at=None, worker_id=None)
+            .returning(EnrichmentJob.id, EnrichmentJob.tenant_id)
+        ).all()
+        ENRICHMENT_LEASES_RELEASED.inc(len(released_jobs))
+        rearmed = 0
+        for job_id, tenant_id in released_jobs:
+            open_or_stopped = session.execute(
+                select(EnrichmentDispatchOutbox.id).where(
+                    EnrichmentDispatchOutbox.job_id == job_id,
+                    EnrichmentDispatchOutbox.state.in_(["pending", "exhausted"]),
+                )
+            ).first()
+            if open_or_stopped is not None:
+                continue  # pending row will republish; exhausted waits for redrive
+            session.add(
+                EnrichmentDispatchOutbox(job_id=job_id, tenant_id=tenant_id, state="pending")
+            )
+            rearmed += 1
+        session.flush()
+        if rearmed:
+            logger.warning("enrichment_outbox_rearmed job_count=%s", rearmed)
+        # Newly re-armed rows are claimed in this same transaction so the
+        # next reconciliation pass (or this one, below) publishes them.
+        rearm_rows = session.execute(
+            select(EnrichmentDispatchOutbox).where(
+                EnrichmentDispatchOutbox.job_id.in_([j for j, _t in released_jobs]),
+                EnrichmentDispatchOutbox.state == "pending",
+            )
+        ).scalars().all() if released_jobs else []
+        to_publish.extend(_claim_outbox_rows(session, rearm_rows, settings))
+
+        # 4. Legacy backfill: pending jobs with NO outbox row at all (jobs
+        #    created before the outbox existed whose delivery cannot be
+        #    traced). Never touches jobs with exhausted rows — redrive is
+        #    the path for those.
+        legacy = session.execute(
+            select(EnrichmentJob).where(
+                EnrichmentJob.status == "pending",
+                ~exists(
+                    select(EnrichmentDispatchOutbox.id).where(
+                        EnrichmentDispatchOutbox.job_id == EnrichmentJob.id
+                    )
+                ),
+            )
+        ).scalars().all()
+        backfilled = 0
+        for job in legacy:
+            session.add(
+                EnrichmentDispatchOutbox(job_id=job.id, tenant_id=job.tenant_id, state="pending")
+            )
+            backfilled += 1
+        session.flush()
+        if backfilled:
+            logger.warning("enrichment_outbox_backfilled job_count=%s", backfilled)
+        legacy_rows = (
+            session.execute(
+                select(EnrichmentDispatchOutbox).where(
+                    EnrichmentDispatchOutbox.job_id.in_([j.id for j in legacy]),
+                    EnrichmentDispatchOutbox.state == "pending",
+                )
+            ).scalars().all()
+            if legacy
+            else []
         )
+        to_publish.extend(_claim_outbox_rows(session, legacy_rows, settings))
+
         session.commit()
 
-    published, failures = _publish_outbox_rows(to_publish, settings)
+    published, failures, _stale = _publish_outbox_rows(to_publish, settings)
     return {
         "republished": published,
         "publish_failures": failures,
-        "leases_released": released.rowcount,
+        "leases_released": len(released_jobs),
+        "rearmed": rearmed,
+        "backfilled": backfilled,
+        "exhausted": exhausted.rowcount,
     }
 
 

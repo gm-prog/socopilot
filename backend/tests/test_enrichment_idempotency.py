@@ -352,7 +352,7 @@ def test_concurrent_create_jobs_produce_single_row(session, tenant_id):
                 )
                 s.commit()
                 results.append([str(j.id) for j in jobs])
-            except Exception:  # outer-commit loser is acceptable
+            except Exception:  # noqa: BLE001 - outer-commit loser is acceptable
                 s.rollback()
                 results.append("integrity-loser")
         engine.dispose()
@@ -489,6 +489,21 @@ def test_sweep_republishes_stale_pending_outbox_rows(session, tenant_id, monkeyp
     # tests/runs so the exact-count assertions below describe THIS scenario.
     session.execute(
         sa_delete(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.state == "pending")
+    )
+    # ...and park residue pending jobs that have no outbox row at all, so
+    # the sweep's legacy backfill does not republish them mid-test.
+    from sqlalchemy import exists as sa_exists
+    from sqlalchemy import update as sa_update
+
+    from app.db.models.enrichment import EnrichmentDispatchOutbox as _O
+
+    session.execute(
+        sa_update(EnrichmentJob)
+        .where(
+            EnrichmentJob.status == "pending",
+            ~sa_exists(select(_O.id).where(_O.job_id == EnrichmentJob.id)),
+        )
+        .values(status="success")
     )
     session.commit()
 

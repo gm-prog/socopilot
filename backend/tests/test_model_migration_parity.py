@@ -106,9 +106,9 @@ def test_single_migration_head_and_forward_only_link():
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["b7e2d4a91c60"], heads
-    rev = script.get_revision("b7e2d4a91c60")
-    assert rev.down_revision == "a9c3f27e51d4"
+    assert heads == ["c3e8b7d40a71"], heads
+    rev = script.get_revision("c3e8b7d40a71")
+    assert rev.down_revision == "b7e2d4a91c60"
 
 
 def test_enrichment_idempotency_structures_declared():
@@ -135,6 +135,11 @@ def test_enrichment_idempotency_structures_declared():
     assert "enrichment_dispatch_outbox" in metadata.tables
     outbox = metadata.tables["enrichment_dispatch_outbox"]
     assert "uq_enrichment_outbox_open_job" in {i.name for i in outbox.indexes}
+    # Outbox-recovery revision (c3e8b7d40a71): publisher claim token +
+    # redrive audit + backfill map.
+    assert "publish_claim_token" in outbox.columns
+    assert "enrichment_outbox_redrive_log" in metadata.tables
+    assert "enrichment_outbox_backfill_map" in metadata.tables
 
 
 # --------------------------------------------------------------------------

@@ -11,6 +11,8 @@ from app.db.models.enrichment import (
     EnrichmentDupResultMap,
     EnrichmentJob,
     EnrichmentJobSuperseded,
+    EnrichmentOutboxBackfillMap,
+    EnrichmentOutboxRedriveLog,
     EnrichmentResult,
 )
 from app.db.models.ingest_dlq import IngestDLQ
@@ -38,6 +40,8 @@ __all__ = [
     "EnrichmentDispatchOutbox",
     "EnrichmentDupResultMap",
     "EnrichmentJobSuperseded",
+    "EnrichmentOutboxBackfillMap",
+    "EnrichmentOutboxRedriveLog",
     "EnrichmentResult",
     "IngestDLQ",
     "AlertEmbedding",

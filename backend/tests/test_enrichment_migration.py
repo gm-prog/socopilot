@@ -23,7 +23,8 @@ from pathlib import Path
 import pytest
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-EXPECTED_HEAD = "b7e2d4a91c60"
+EXPECTED_HEAD = "c3e8b7d40a71"
+EXPECTED_IDEMPOTENCY_HEAD = "b7e2d4a91c60"
 EXPECTED_PARENT = "a9c3f27e51d4"
 
 pytestmark = [
@@ -231,8 +232,9 @@ def test_head_pin_unchanged():
     assert script.get_current_head() == EXPECTED_HEAD
     heads = script.get_revisions("heads")
     assert [r.revision for r in heads] == [EXPECTED_HEAD]
-    parent = script.get_revision(EXPECTED_HEAD).down_revision
-    assert parent == EXPECTED_PARENT
+    # Chain: c3e8b7d40a71 -> b7e2d4a91c60 -> a9c3f27e51d4.
+    assert script.get_revision(EXPECTED_HEAD).down_revision == EXPECTED_IDEMPOTENCY_HEAD
+    assert script.get_revision(EXPECTED_IDEMPOTENCY_HEAD).down_revision == EXPECTED_PARENT
 
 
 def test_fresh_upgrade_reaches_head_with_structures(fresh_db):
@@ -405,3 +407,112 @@ def test_downgrade_restores_archived_rows_then_reupgrades(fresh_db):
     # A subsequent re-upgrade of the restored data runs clean.
     again = _alembic(url, "upgrade", "head")
     assert again.returncode == 0, again.stderr[-2000:]
+
+
+def test_backfill_creates_rows_for_preexisting_pending_jobs(fresh_db):
+    """Pre-existing pending enrichment jobs with no outbox row receive one
+    durable pending row during upgrade; jobs that already have rows are
+    left alone; downgrade removes exactly the backfilled rows."""
+    url = fresh_db
+    # Upgrade to the PREVIOUS head first: the outbox table exists there and
+    # we can seed a realistic mid-life database.
+    assert _alembic(url, "upgrade", EXPECTED_IDEMPOTENCY_HEAD).returncode == 0
+    ids = _seed_parent_rows(url)
+    alert = ids["alert"]
+    tenant = ids["tenant"]
+    from datetime import UTC, datetime
+
+    ts = datetime.now(UTC).isoformat()
+    legacy_job = str(uuid.uuid4())  # pending, NO outbox row -> must be backfilled
+    traced_job = str(uuid.uuid4())  # pending, ALREADY has a pending row -> untouched
+    traced_row = str(uuid.uuid4())
+    _sql(
+        url,
+        """
+        INSERT INTO enrichment_jobs (id, tenant_id, alert_id, provider, status,
+                                     ioc_type, ioc_value, retry_count, created_at)
+        VALUES (:j, :t, :a, 'abuseipdb', 'pending', 'ip', '203.0.113.60', 0, :ts);
+        """,
+        {"j": legacy_job, "t": tenant, "a": alert, "ts": ts},
+    )
+    _sql(
+        url,
+        """
+        INSERT INTO enrichment_jobs (id, tenant_id, alert_id, provider, status,
+                                     ioc_type, ioc_value, retry_count, created_at)
+        VALUES (:j, :t, :a, 'abuseipdb', 'pending', 'ip', '203.0.113.61', 0, :ts);
+        """,
+        {"j": traced_job, "t": tenant, "a": alert, "ts": ts},
+    )
+    _sql(
+        url,
+        """
+        INSERT INTO enrichment_dispatch_outbox (id, tenant_id, job_id, state, attempts, created_at)
+        VALUES (:o, :t, :j, 'pending', 2, :ts);
+        """,
+        {"o": traced_row, "t": tenant, "j": traced_job, "ts": ts},
+    )
+
+    assert _alembic(url, "upgrade", "head").returncode == 0
+
+    rows = _fetchall(
+        url,
+        """
+        SELECT job_id, state, attempts FROM enrichment_dispatch_outbox ORDER BY job_id
+        """,
+    )
+    by_job = {str(row[0]): (row[1], row[2]) for row in rows}
+    # legacy job backfilled exactly once, eligible for reconciliation
+    assert by_job[legacy_job] == ("pending", 0)
+    # traced job NOT duplicated
+    assert by_job[traced_job] == ("pending", 2)
+    assert len(rows) == 2
+
+    mapped = _fetchall(url, "SELECT job_id, outbox_row_id FROM enrichment_outbox_backfill_map")
+    assert len(mapped) == 1
+    assert str(mapped[0][0]) == legacy_job
+
+    # The partial unique index also guards double-backfill semantics.
+    from sqlalchemy.exc import IntegrityError
+
+    with pytest.raises(IntegrityError):
+        _sql(
+            url,
+            """
+            INSERT INTO enrichment_dispatch_outbox (id, tenant_id, job_id, state, attempts, created_at)
+            VALUES (gen_random_uuid(), :t, :j, 'pending', 0, :ts);
+            """,
+            {"t": tenant, "j": legacy_job, "ts": ts},
+        )
+
+    # Downgrade removes exactly the backfilled row + new structures/column.
+    assert _alembic(url, "downgrade", EXPECTED_IDEMPOTENCY_HEAD).returncode == 0
+    rows_after = _fetchall(
+        url,
+        "SELECT job_id FROM enrichment_dispatch_outbox ORDER BY job_id",
+    )
+    assert [str(row[0]) for row in rows_after] == [traced_job]
+    tables = _fetchall(
+        url,
+        """
+        SELECT count(*) FROM information_schema.tables
+        WHERE table_name IN ('enrichment_outbox_redrive_log', 'enrichment_outbox_backfill_map')
+        """,
+    )
+    assert tables[0][0] == 0
+    cols = _fetchall(
+        url,
+        """
+        SELECT count(*) FROM information_schema.columns
+        WHERE table_name = 'enrichment_dispatch_outbox' AND column_name = 'publish_claim_token'
+        """,
+    )
+    assert cols[0][0] == 0
+
+    # Re-upgrade clean (idempotent backfill: traced job still untouched).
+    assert _alembic(url, "upgrade", "head").returncode == 0
+    rows_again = _fetchall(
+        url,
+        "SELECT job_id, state FROM enrichment_dispatch_outbox ORDER BY job_id",
+    )
+    assert len(rows_again) == 2

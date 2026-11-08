@@ -191,14 +191,27 @@ def _provider_backoff_seconds(retry_count: int) -> int:
 
 
 def _ensure_retry_dispatch(session: Session, job: EnrichmentJob) -> None:
-    """Create (or extend) the durable retry dispatch INSIDE the caller's
-    fenced transaction, so a committed provider retry is always recoverable
-    by the outbox even if the fast-path Celery publish fails.
+    """Create (or take over / extend) the durable retry dispatch INSIDE the
+    caller's fenced transaction, so a committed provider retry is always
+    recoverable by the outbox even if the fast-path Celery publish fails.
 
     The due time persists the backoff. If a pending row already exists for
-    this job (e.g. an earlier retry cycle's row not yet consumed), its due
-    time is extended to no earlier than this attempt's backoff instead of
-    inserting a second open row (the partial unique index would refuse it).
+    this job, no second open row is inserted (the partial unique index
+    uq_enrichment_outbox_open_job would refuse it); the existing row is
+    reused instead.
+
+    Ownership transition for the publisher/worker race: a pending row may
+    still be claimed by an IN-FLIGHT publisher (publish_claim_token set)
+    whose broker delivery has just been consumed by the very worker that is
+    now finalizing this retry. In that case THIS function transfers
+    ownership of the open row to the retry: the publisher claim token and
+    lease are cleared and the retry due time is installed. The original
+    publisher's fenced completion (_mark_outbox_published) then matches no
+    claim token and is refused (counted as a stale publisher), so a late
+    publisher success write can never destroy the retry intent. The open
+    row is owned either by the in-flight publication or by the retry —
+    never half of each — and at most one valid open retry intent exists per
+    logical job at any time.
     """
     from datetime import timedelta
 
@@ -211,8 +224,7 @@ def _ensure_retry_dispatch(session: Session, job: EnrichmentJob) -> None:
         )
     ).scalar_one_or_none()
     if existing is not None:
-        if existing.available_at is None or existing.available_at < due:
-            existing.available_at = due
+        _adopt_retry_row(existing, due)
         return
     nested = session.begin_nested()
     try:
@@ -226,7 +238,7 @@ def _ensure_retry_dispatch(session: Session, job: EnrichmentJob) -> None:
         ENRICHMENT_PROVIDER_RETRIES_SCHEDULED.inc()
     except IntegrityError:
         # A concurrent writer created the open row first (unique index):
-        # adopt it and extend the due time.
+        # adopt it (take-over / extend, same rules as above).
         nested.rollback()
         existing = session.execute(
             select(EnrichmentDispatchOutbox).where(
@@ -234,8 +246,26 @@ def _ensure_retry_dispatch(session: Session, job: EnrichmentJob) -> None:
                 EnrichmentDispatchOutbox.state == "pending",
             )
         ).scalar_one_or_none()
-        if existing is not None and (existing.available_at is None or existing.available_at < due):
-            existing.available_at = due
+        if existing is not None:
+            _adopt_retry_row(existing, due)
+
+
+def _adopt_retry_row(existing: EnrichmentDispatchOutbox, due: datetime) -> None:
+    """Attach a committed retry to an existing open row.
+
+    No publisher claim on the row: just extend the due time to no earlier
+    than this attempt's backoff. An ACTIVE publisher claim means the row's
+    delivery was consumed by the worker finalizing this retry — transfer
+    ownership (clear claim + lease, install the retry due time) so the
+    late publisher completion is refused by token fencing instead of
+    overwriting the retry intent with a 'published' state.
+    """
+    if existing.publish_claim_token is not None:
+        existing.publish_claim_token = None
+        existing.publishing_until = None
+        existing.available_at = due
+    elif existing.available_at is None or existing.available_at < due:
+        existing.available_at = due
 
 
 def _void_open_dispatches(session: Session, job_id) -> None:

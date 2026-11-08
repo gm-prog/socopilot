@@ -451,16 +451,16 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
         if released_jobs:
             ENRICHMENT_LEASES_RELEASED.inc(len(released_jobs))
         released_ids = [j for j, _t in released_jobs]
-        if released_ids:
-            # Persist the worker-loss budget increment (single statement).
-            session.execute(
-                update(EnrichmentJob)
-                .where(EnrichmentJob.id.in_(released_ids))
-                .values(worker_loss_count=EnrichmentJob.worker_loss_count + 1)
-            )
         rearmed = 0
         worker_loss_ceiling_hits = 0
         for job_id, tenant_id in released_jobs:
+            # The release UPDATE above already took this job's row lock in
+            # THIS transaction (a single atomic statement: no concurrent
+            # sweep can release or transition the same job in between).
+            # Revalidate open rows and the budget here, and consume the
+            # budget ONLY when the re-arm row was actually created — a
+            # losing/skipped redispatch must not burn a budget unit, so the
+            # counter always equals real redispatch intent creations.
             open_or_stopped = session.execute(
                 select(EnrichmentDispatchOutbox.id, EnrichmentDispatchOutbox.state).where(
                     EnrichmentDispatchOutbox.job_id == job_id,
@@ -471,14 +471,23 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
                 # A pending row will republish on its own; an exhausted row
                 # waits for operator redrive. No automatic redispatch.
                 continue
-            job_row = session.execute(
+            job_loss_count = session.execute(
                 select(EnrichmentJob.worker_loss_count).where(EnrichmentJob.id == job_id)
             ).scalar_one()
-            if job_row > settings.enrichment_max_auto_redispatches:
-                worker_loss_ceiling_hits += 1
-                _create_row_guarded(session, job_id, tenant_id, "exhausted")
+            if job_loss_count >= settings.enrichment_max_auto_redispatches:
+                # Idempotent operator-visible stop: the job lock held by the
+                # release plus this re-check means a concurrent/repeated pass
+                # observes the exhausted row (an "open" row) and skips, so
+                # at most ONE exhausted row is ever created here.
+                if _create_row_guarded(session, job_id, tenant_id, "exhausted"):
+                    worker_loss_ceiling_hits += 1
                 continue
             if _create_row_guarded(session, job_id, tenant_id, "pending"):
+                session.execute(
+                    update(EnrichmentJob)
+                    .where(EnrichmentJob.id == job_id)
+                    .values(worker_loss_count=EnrichmentJob.worker_loss_count + 1)
+                )
                 rearmed += 1
         if worker_loss_ceiling_hits:
             ENRICHMENT_WORKER_LOSS_CEILING.inc(worker_loss_ceiling_hits)
@@ -503,19 +512,42 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
         )
         to_publish.extend(_claim_outbox_rows(session, rearm_rows, settings))
 
-        # 4. Stale-published recovery: a job still PENDING whose latest
-        #    dispatch is long since ``published`` never reached
+        # 4. Stale-published recovery: a job still PENDING whose NEWEST
+        #    published delivery is older than the grace never reached
         #    begin_enrichment_claim (lost/redelivered-then-dropped message,
-        #    or a retry publish that vanished). After a configurable grace
-        #    (queue backlog and slow workers are normal), re-dispatch with
-        #    a NEW pending row. Bounded by stale_delivery_count; at the
-        #    ceiling an exhausted row is created for operator redrive.
+        #    or a retry publish that vanished). The staleness decision uses
+        #    the NEWEST published row for the job — an old published row
+        #    superseded by a recent delivery is history, not a stuck
+        #    dispatch. After the configurable grace (queue backlog and slow
+        #    workers are normal), re-dispatch with a NEW pending row,
+        #    bounded by the persisted stale_delivery_count; at the ceiling
+        #    an exhausted row is created for operator redrive.
+        #
+        #    Concurrency: the entire decision for a job is made under its
+        #    JOB ROW LOCK (SELECT ... FOR UPDATE) after a cheap non-locking
+        #    prefilter. Every precondition — job status, absence of open
+        #    (pending/exhausted) rows, newest-published age, remaining
+        #    budget — is revalidated while the lock is held. Lock ordering
+        #    across all writers of a job:
+        #      * this sweep: job lock -> outbox row writes (here and in the
+        #        worker-loss re-arm above, whose lock is taken atomically by
+        #        the lease-release UPDATE ... RETURNING);
+        #      * worker finalize (_fenced_finalize): token-fenced job
+        #        UPDATE -> outbox insert/takeover (same job->outbox order);
+        #      * operator redrive: outbox (exhausted) row lock -> job lock.
+        #        Redrive and this path are disjoint by PRECONDITION (this
+        #        path requires NO open row; redrive requires an exhausted
+        #        row), so the reversed order cannot form a lock cycle.
+        #      * the lease-release path touches only running jobs, the
+        #        finalize path only running jobs, this path only pending
+        #        jobs — disjoint status sets.
         stale_grace = timedelta(seconds=settings.enrichment_stale_delivery_grace_seconds)
-        stale_candidates = session.execute(
-            select(EnrichmentJob)
+        stale_candidate_ids = session.execute(
+            select(EnrichmentJob.id)
             .where(
                 EnrichmentJob.status == "pending",
-                EnrichmentJob.stale_delivery_count <= settings.enrichment_max_auto_redispatches,
+                EnrichmentJob.stale_delivery_count
+                <= settings.enrichment_max_auto_redispatches,
                 ~exists(
                     select(EnrichmentDispatchOutbox.id).where(
                         EnrichmentDispatchOutbox.job_id == EnrichmentJob.id,
@@ -527,7 +559,6 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
                         EnrichmentDispatchOutbox.job_id == EnrichmentJob.id,
                         EnrichmentDispatchOutbox.state == "published",
                         EnrichmentDispatchOutbox.published_at.isnot(None),
-                        EnrichmentDispatchOutbox.published_at < now - stale_grace,
                     )
                 ),
             )
@@ -535,18 +566,52 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
         ).scalars().all()
         stale_redispatched = 0
         stale_ceiling_hits = 0
-        for job in stale_candidates:
-            if job.stale_delivery_count >= settings.enrichment_max_auto_redispatches:
-                stale_ceiling_hits += 1
-                _create_row_guarded(session, job.id, job.tenant_id, "exhausted")
+        stale_recovered_job_ids: list[UUID] = []
+        for job_id in stale_candidate_ids:
+            # Serialize per job against concurrent sweeps and against the
+            # worker finalize / redrive transitions of the same job.
+            locked_job = session.execute(
+                select(EnrichmentJob).where(EnrichmentJob.id == job_id).with_for_update()
+            ).scalar_one_or_none()
+            if locked_job is None or locked_job.status != "pending":
+                continue  # lost a race: job deleted or transitioned
+            open_row = session.execute(
+                select(EnrichmentDispatchOutbox.id).where(
+                    EnrichmentDispatchOutbox.job_id == job_id,
+                    EnrichmentDispatchOutbox.state.in_(["pending", "exhausted"]),
+                )
+            ).first()
+            if open_row is not None:
+                continue  # an open row (re)appeared: it owns the demand now
+            newest_published_at = session.execute(
+                select(func.max(EnrichmentDispatchOutbox.published_at)).where(
+                    EnrichmentDispatchOutbox.job_id == job_id,
+                    EnrichmentDispatchOutbox.state == "published",
+                    EnrichmentDispatchOutbox.published_at.isnot(None),
+                )
+            ).scalar_one()
+            if newest_published_at is None:
                 continue
-            session.execute(
-                update(EnrichmentJob)
-                .where(EnrichmentJob.id == job.id)
-                .values(stale_delivery_count=EnrichmentJob.stale_delivery_count + 1)
-            )
-            if _create_row_guarded(session, job.id, job.tenant_id, "pending"):
+            if newest_published_at.tzinfo is None:
+                newest_published_at = newest_published_at.replace(tzinfo=UTC)
+            if newest_published_at >= now - stale_grace:
+                continue  # newest delivery is still inside the grace window
+            if locked_job.stale_delivery_count >= settings.enrichment_max_auto_redispatches:
+                # Idempotent, operator-visible stop. The job lock plus the
+                # open-row re-check above make repeated/concurrent passes
+                # observe the exhausted row and skip: at most ONE exhausted
+                # row per job can ever be created by this path.
+                if _create_row_guarded(session, job_id, locked_job.tenant_id, "exhausted"):
+                    stale_ceiling_hits += 1
+                continue
+            # Reserve the budget and create the recovery row atomically:
+            # the increment is applied ONLY after the row insert won, so a
+            # losing insertion never consumes a budget unit and the counter
+            # equals the number of real redispatch intents created.
+            if _create_row_guarded(session, job_id, locked_job.tenant_id, "pending"):
+                locked_job.stale_delivery_count += 1
                 stale_redispatched += 1
+                stale_recovered_job_ids.append(job_id)
         if stale_redispatched:
             ENRICHMENT_STALE_DELIVERY_RECOVERED.inc(stale_redispatched)
             logger.warning("enrichment_stale_delivery_recovered job_count=%s", stale_redispatched)
@@ -559,11 +624,11 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
         stale_rows = (
             session.execute(
                 select(EnrichmentDispatchOutbox).where(
-                    EnrichmentDispatchOutbox.job_id.in_([j.id for j in stale_candidates]),
+                    EnrichmentDispatchOutbox.job_id.in_(stale_recovered_job_ids),
                     EnrichmentDispatchOutbox.state == "pending",
                 )
             ).scalars().all()
-            if stale_candidates
+            if stale_recovered_job_ids
             else []
         )
         to_publish.extend(_claim_outbox_rows(session, stale_rows, settings))

@@ -106,9 +106,10 @@ def test_single_migration_head_and_forward_only_link():
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["c3e8b7d40a71"], heads
-    rev = script.get_revision("c3e8b7d40a71")
-    assert rev.down_revision == "b7e2d4a91c60"
+    assert heads == ["e7c2a91b4d30"], heads
+    rev = script.get_revision("e7c2a91b4d30")
+    assert rev.down_revision == "c3e8b7d40a71"
+    assert script.get_revision("c3e8b7d40a71").down_revision == "b7e2d4a91c60"
 
 
 def test_enrichment_idempotency_structures_declared():
@@ -140,6 +141,19 @@ def test_enrichment_idempotency_structures_declared():
     assert "publish_claim_token" in outbox.columns
     assert "enrichment_outbox_redrive_log" in metadata.tables
     assert "enrichment_outbox_backfill_map" in metadata.tables
+    # Durable-retry revision (e7c2a91b4d30): persisted due time, per-job
+    # redispatch budgets, and a retention-safe audit log (job/outbox
+    # references are plain UUIDs without FKs so the audit survives their
+    # deletion; only the tenant FK cascades).
+    assert "available_at" in outbox.columns
+    assert "worker_loss_count" in jobs.columns
+    assert "stale_delivery_count" in jobs.columns
+    redrive_log = metadata.tables["enrichment_outbox_redrive_log"]
+    assert "executed_principal" in redrive_log.columns
+    log_fks = {fk.column.table.name for fk in redrive_log.foreign_keys}
+    assert "enrichment_jobs" not in log_fks
+    assert "enrichment_dispatch_outbox" not in log_fks
+    assert "tenants" in log_fks
 
 
 # --------------------------------------------------------------------------

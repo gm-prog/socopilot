@@ -29,12 +29,18 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.logging import bind_context, get_logger
-from app.core.metrics import ENRICHMENT_LATENCY, PROVIDER_FAILURES
-from app.db.models.enrichment import EnrichmentJob, EnrichmentResult
+from app.core.metrics import (
+    ENRICHMENT_LATENCY,
+    ENRICHMENT_PROVIDER_RETRIES_SCHEDULED,
+    ENRICHMENT_PROVIDER_RETRY_CEILING,
+    PROVIDER_FAILURES,
+)
+from app.db.models.enrichment import EnrichmentDispatchOutbox, EnrichmentJob, EnrichmentResult
 from app.db.models.normalized_alert import NormalizedAlert
 from app.db.sync_session import get_sync_db
 from app.enrichment.providers import get_provider
@@ -178,6 +184,78 @@ def begin_enrichment_claim(task: Any, job_id: str) -> EnrichmentClaim:
         )
 
 
+def _provider_backoff_seconds(retry_count: int) -> int:
+    """Bounded exponential provider backoff, shared by the durable retry
+    row (available_at) and the fast-path Celery countdown."""
+    return min(60, 2 ** max(1, retry_count))
+
+
+def _ensure_retry_dispatch(session: Session, job: EnrichmentJob) -> None:
+    """Create (or extend) the durable retry dispatch INSIDE the caller's
+    fenced transaction, so a committed provider retry is always recoverable
+    by the outbox even if the fast-path Celery publish fails.
+
+    The due time persists the backoff. If a pending row already exists for
+    this job (e.g. an earlier retry cycle's row not yet consumed), its due
+    time is extended to no earlier than this attempt's backoff instead of
+    inserting a second open row (the partial unique index would refuse it).
+    """
+    from datetime import timedelta
+
+    now = datetime.now(UTC)
+    due = now + timedelta(seconds=_provider_backoff_seconds(job.retry_count))
+    existing = session.execute(
+        select(EnrichmentDispatchOutbox).where(
+            EnrichmentDispatchOutbox.job_id == job.id,
+            EnrichmentDispatchOutbox.state == "pending",
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        if existing.available_at is None or existing.available_at < due:
+            existing.available_at = due
+        return
+    nested = session.begin_nested()
+    try:
+        session.add(
+            EnrichmentDispatchOutbox(
+                job_id=job.id, tenant_id=job.tenant_id, state="pending", available_at=due
+            )
+        )
+        session.flush()
+        nested.commit()
+        ENRICHMENT_PROVIDER_RETRIES_SCHEDULED.inc()
+    except IntegrityError:
+        # A concurrent writer created the open row first (unique index):
+        # adopt it and extend the due time.
+        nested.rollback()
+        existing = session.execute(
+            select(EnrichmentDispatchOutbox).where(
+                EnrichmentDispatchOutbox.job_id == job.id,
+                EnrichmentDispatchOutbox.state == "pending",
+            )
+        ).scalar_one_or_none()
+        if existing is not None and (existing.available_at is None or existing.available_at < due):
+            existing.available_at = due
+
+
+def _void_open_dispatches(session: Session, job_id) -> None:
+    """Withdraw any open pending dispatch demand for a job that just
+    reached a TERMINAL state through this delivery (e.g. the durable retry
+    row becomes stale demand once the fast-path retry message completed the
+    job). Marked 'voided' — NOT 'published' — because no broker message
+    corresponds to this row."""
+    from sqlalchemy import update as _update
+
+    session.execute(
+        _update(EnrichmentDispatchOutbox)
+        .where(
+            EnrichmentDispatchOutbox.job_id == job_id,
+            EnrichmentDispatchOutbox.state == "pending",
+        )
+        .values(state="voided", publishing_until=None, publish_claim_token=None)
+    )
+
+
 def _fenced_finalize(
     job_id: str,
     claim: EnrichmentClaim,
@@ -228,9 +306,14 @@ def _fenced_finalize(
         if back_to_pending:
             job.retry_count = job.retry_count + 1
             job.status = "pending"
+            # Durable retry: the next dispatch exists in THIS transaction,
+            # with the backoff persisted as available_at. Provider-retry
+            # correctness no longer depends on the Task.retry() publish.
+            _ensure_retry_dispatch(session, job)
         else:
             job.status = new_status
             job.completed_at = now
+            _void_open_dispatches(session, job.id)
         job.claim_token = None
         job.lease_expires_at = None
         if result_status == "error":
@@ -272,11 +355,18 @@ def retry_enrichment_claim(
     claim: EnrichmentClaim,
     error_message: str | None,
 ) -> dict:
-    """Durably record the failed attempt, then schedule the Celery retry.
+    """Durably record the failed attempt and schedule the next delivery.
 
-    The DB transaction commits before ``task.retry`` raises, and the raise
-    happens outside any except/session block, so Celery's ``Retry``
-    control-flow exception is neither swallowed nor rolled back.
+    The durable source of truth is the database: the SAME transaction that
+    writes the failed result, bumps the provider retry count, and returns
+    the job to pending ALSO creates (or extends) the pending outbox row
+    with the backoff persisted as available_at. If the broker is unavailable
+    when task.retry() publishes, the reconciliation sweep still finds the
+    due retry and dispatches it.
+
+    ``task.retry`` is only a FAST PATH (immediate redelivery with the same
+    countdown). Provider-retry correctness never depends on it; duplicate
+    deliveries (fast path + sweep) are absorbed by claim fencing.
     """
     outcome = _fenced_finalize(
         job_id,
@@ -293,7 +383,7 @@ def retry_enrichment_claim(
         return outcome
     raise task.retry(
         exc=Exception(error_message or "provider error"),
-        countdown=min(60, 2 ** max(1, claim.retry_count + 1)),
+        countdown=_provider_backoff_seconds(claim.retry_count + 1),
     )
 
 
@@ -346,6 +436,9 @@ def run_enrichment_job_impl(task: Any, job_id: str) -> dict:
     if result.status == "error":
         if claim.retry_count < get_settings().enrichment_max_retries:
             return retry_enrichment_claim(task, job_id, claim, result.error_message)
+        # Provider retry ceiling reached: terminal error, and the terminal
+        # finalize voids any open dispatch demand (no further auto retry).
+        ENRICHMENT_PROVIDER_RETRY_CEILING.inc()
         return finalize_enrichment_claim(
             task,
             job_id,
@@ -367,15 +460,21 @@ def run_enrichment_job_impl(task: Any, job_id: str) -> dict:
     )
 
 
-@celery_app.task(
-    name="app.workers.tasks.enrichment.run_enrichment_job",
-    bind=True,
-    # With acks_late, a worker that dies mid-task would normally ack the
-    # delivery anyway (task lost until the sweep re-arms it). This option
-    # makes the broker requeue the delivery when the worker process is
-    # lost, so recovery starts immediately; duplicate deliveries (requeue
-    # + sweep re-arm) are absorbed by the claim/fencing protocol.
-    reject_on_worker_lost=True,
-)
+@celery_app.task(name="app.workers.tasks.enrichment.run_enrichment_job", bind=True)
 def run_enrichment_job(self, job_id: str) -> dict:
     return run_enrichment_job_impl(self, job_id)
+
+
+# Worker-loss policy (deliberate, see milestone notes): we deliberately do
+# NOT set reject_on_worker_lost. With acks_late it requeues the message on
+# worker loss, which Celery's own documentation warns can create message
+# loops for poison tasks, and the deployed Compose enrichment worker uses
+# --pool=solo where there is no pool child process at all (worker loss ==
+# whole-process loss). Recovery is database-backed and bounded instead:
+# a worker that dies holding a claim has its 60s lease released by the
+# reconciliation sweep, which re-arms a NEW durable outbox delivery and
+# counts it in enrichment_jobs.worker_loss_count; at the configured
+# ceiling the sweep stops re-arming and marks the row exhausted for
+# operator redrive. Whole-container loss additionally triggers the
+# broker's unacked-visibility redelivery (duplicates are harmless here —
+# claim fencing absorbs them).

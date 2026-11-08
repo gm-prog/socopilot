@@ -25,7 +25,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy import exists, or_, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from structlog import contextvars
 
@@ -34,8 +34,15 @@ from app.core.metrics import (
     DLQ_ENTRIES,
     EMBEDDING_LATENCY,
     ENRICHMENT_LEASES_RELEASED,
+    ENRICHMENT_OUTBOX_BACKLOG,
     ENRICHMENT_OUTBOX_EXHAUSTED,
+    ENRICHMENT_OUTBOX_OLDEST_DUE_SECONDS,
+    ENRICHMENT_OUTBOX_PUBLISH_FAILURES,
+    ENRICHMENT_OUTBOX_PUBLISHED,
     ENRICHMENT_OUTBOX_STALE_PUBLISHERS,
+    ENRICHMENT_STALE_DELIVERY_CEILING,
+    ENRICHMENT_STALE_DELIVERY_RECOVERED,
+    ENRICHMENT_WORKER_LOSS_CEILING,
 )
 from app.db.models.enrichment import EnrichmentDispatchOutbox, EnrichmentJob
 from app.db.models.normalized_alert import NormalizedAlert
@@ -207,6 +214,7 @@ def _publish_outbox_rows(rows: list[tuple[UUID, UUID, UUID | None]], settings) -
                 session.commit()
             if marked:
                 failures += 1
+                ENRICHMENT_OUTBOX_PUBLISH_FAILURES.inc()
             else:
                 stale += 1
                 ENRICHMENT_OUTBOX_STALE_PUBLISHERS.inc()
@@ -221,6 +229,7 @@ def _publish_outbox_rows(rows: list[tuple[UUID, UUID, UUID | None]], settings) -
             session.commit()
         if marked:
             published += 1
+            ENRICHMENT_OUTBOX_PUBLISHED.inc()
         else:
             stale += 1
             ENRICHMENT_OUTBOX_STALE_PUBLISHERS.inc()
@@ -245,6 +254,9 @@ def _claim_outbox_rows(
             .where(
                 EnrichmentDispatchOutbox.id == row.id,
                 EnrichmentDispatchOutbox.state == "pending",
+                # Persisted due time (durable provider retries): never
+                # publish a not-yet-due retry early.
+                EnrichmentDispatchOutbox.available_at <= now,
                 or_(
                     EnrichmentDispatchOutbox.publishing_until.is_(None),
                     EnrichmentDispatchOutbox.publishing_until < now,
@@ -344,6 +356,22 @@ def dispatch_enrichment_jobs(header: dict[str, Any]) -> dict[str, Any]:
         raise
 
 
+def _create_row_guarded(session, job_id: UUID, tenant_id: UUID, state: str) -> bool:
+    """Insert an outbox row inside a SAVEPOINT so a concurrent sweep's
+    unique-index violation (uq_enrichment_outbox_open_job for pending rows)
+    cannot abort this whole sweep transaction. Returns True if THIS call
+    created the row."""
+    nested = session.begin_nested()
+    try:
+        session.add(EnrichmentDispatchOutbox(job_id=job_id, tenant_id=tenant_id, state=state))
+        session.flush()
+        nested.commit()
+        return True
+    except IntegrityError:
+        nested.rollback()
+        return False
+
+
 @celery_app.task(name="app.workers.tasks.phase2.reconcile_enrichment_dispatch")
 def reconcile_enrichment_dispatch() -> dict[str, int]:
     """Sweep: republish aged pending outbox rows, recover crashed worker
@@ -373,6 +401,8 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
             select(EnrichmentDispatchOutbox).where(
                 EnrichmentDispatchOutbox.state == "pending",
                 EnrichmentDispatchOutbox.attempts < settings.enrichment_dispatch_max_attempts,
+                # Persisted due time (durable retries publish only once due)
+                EnrichmentDispatchOutbox.available_at <= now,
                 EnrichmentDispatchOutbox.created_at < now - grace,
             )
         ).scalars().all()
@@ -404,9 +434,10 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
         #    released job ids) and RE-ARM each released job with a fresh
         #    durable delivery: a released job's existing outbox row is often
         #    already ``published`` (the broker delivery was consumed by the
-        #    worker that then died), which would strand the job forever. A
-        #    new pending row is created unless the job still has an open
-        #    (pending) row or an operator deliberately exhausted it.
+        #    worker that then died), which would strand the job forever.
+        #    Re-arm is BOUNDED: worker_loss_count is persisted per job; at
+        #    the ceiling the sweep creates an exhausted (operator-visible)
+        #    row instead and stops automatic redispatch for that job.
         released_jobs = session.execute(
             update(EnrichmentJob)
             .where(
@@ -417,35 +448,127 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
             .values(status="pending", claim_token=None, lease_expires_at=None, worker_id=None)
             .returning(EnrichmentJob.id, EnrichmentJob.tenant_id)
         ).all()
-        ENRICHMENT_LEASES_RELEASED.inc(len(released_jobs))
+        if released_jobs:
+            ENRICHMENT_LEASES_RELEASED.inc(len(released_jobs))
+        released_ids = [j for j, _t in released_jobs]
+        if released_ids:
+            # Persist the worker-loss budget increment (single statement).
+            session.execute(
+                update(EnrichmentJob)
+                .where(EnrichmentJob.id.in_(released_ids))
+                .values(worker_loss_count=EnrichmentJob.worker_loss_count + 1)
+            )
         rearmed = 0
+        worker_loss_ceiling_hits = 0
         for job_id, tenant_id in released_jobs:
             open_or_stopped = session.execute(
-                select(EnrichmentDispatchOutbox.id).where(
+                select(EnrichmentDispatchOutbox.id, EnrichmentDispatchOutbox.state).where(
                     EnrichmentDispatchOutbox.job_id == job_id,
                     EnrichmentDispatchOutbox.state.in_(["pending", "exhausted"]),
                 )
             ).first()
             if open_or_stopped is not None:
-                continue  # pending row will republish; exhausted waits for redrive
-            session.add(
-                EnrichmentDispatchOutbox(job_id=job_id, tenant_id=tenant_id, state="pending")
+                # A pending row will republish on its own; an exhausted row
+                # waits for operator redrive. No automatic redispatch.
+                continue
+            job_row = session.execute(
+                select(EnrichmentJob.worker_loss_count).where(EnrichmentJob.id == job_id)
+            ).scalar_one()
+            if job_row > settings.enrichment_max_auto_redispatches:
+                worker_loss_ceiling_hits += 1
+                _create_row_guarded(session, job_id, tenant_id, "exhausted")
+                continue
+            if _create_row_guarded(session, job_id, tenant_id, "pending"):
+                rearmed += 1
+        if worker_loss_ceiling_hits:
+            ENRICHMENT_WORKER_LOSS_CEILING.inc(worker_loss_ceiling_hits)
+            logger.error(
+                "enrichment_worker_loss_ceiling job_count=%s action=exhausted_needs_operator",
+                worker_loss_ceiling_hits,
             )
-            rearmed += 1
         session.flush()
         if rearmed:
             logger.warning("enrichment_outbox_rearmed job_count=%s", rearmed)
         # Newly re-armed rows are claimed in this same transaction so the
         # next reconciliation pass (or this one, below) publishes them.
-        rearm_rows = session.execute(
-            select(EnrichmentDispatchOutbox).where(
-                EnrichmentDispatchOutbox.job_id.in_([j for j, _t in released_jobs]),
-                EnrichmentDispatchOutbox.state == "pending",
-            )
-        ).scalars().all() if released_jobs else []
+        rearm_rows = (
+            session.execute(
+                select(EnrichmentDispatchOutbox).where(
+                    EnrichmentDispatchOutbox.job_id.in_(released_ids),
+                    EnrichmentDispatchOutbox.state == "pending",
+                )
+            ).scalars().all()
+            if released_ids
+            else []
+        )
         to_publish.extend(_claim_outbox_rows(session, rearm_rows, settings))
 
-        # 4. Legacy backfill: pending jobs with NO outbox row at all (jobs
+        # 4. Stale-published recovery: a job still PENDING whose latest
+        #    dispatch is long since ``published`` never reached
+        #    begin_enrichment_claim (lost/redelivered-then-dropped message,
+        #    or a retry publish that vanished). After a configurable grace
+        #    (queue backlog and slow workers are normal), re-dispatch with
+        #    a NEW pending row. Bounded by stale_delivery_count; at the
+        #    ceiling an exhausted row is created for operator redrive.
+        stale_grace = timedelta(seconds=settings.enrichment_stale_delivery_grace_seconds)
+        stale_candidates = session.execute(
+            select(EnrichmentJob)
+            .where(
+                EnrichmentJob.status == "pending",
+                EnrichmentJob.stale_delivery_count <= settings.enrichment_max_auto_redispatches,
+                ~exists(
+                    select(EnrichmentDispatchOutbox.id).where(
+                        EnrichmentDispatchOutbox.job_id == EnrichmentJob.id,
+                        EnrichmentDispatchOutbox.state.in_(["pending", "exhausted"]),
+                    )
+                ),
+                exists(
+                    select(EnrichmentDispatchOutbox.id).where(
+                        EnrichmentDispatchOutbox.job_id == EnrichmentJob.id,
+                        EnrichmentDispatchOutbox.state == "published",
+                        EnrichmentDispatchOutbox.published_at.isnot(None),
+                        EnrichmentDispatchOutbox.published_at < now - stale_grace,
+                    )
+                ),
+            )
+            .limit(500)  # bounded work per sweep pass
+        ).scalars().all()
+        stale_redispatched = 0
+        stale_ceiling_hits = 0
+        for job in stale_candidates:
+            if job.stale_delivery_count >= settings.enrichment_max_auto_redispatches:
+                stale_ceiling_hits += 1
+                _create_row_guarded(session, job.id, job.tenant_id, "exhausted")
+                continue
+            session.execute(
+                update(EnrichmentJob)
+                .where(EnrichmentJob.id == job.id)
+                .values(stale_delivery_count=EnrichmentJob.stale_delivery_count + 1)
+            )
+            if _create_row_guarded(session, job.id, job.tenant_id, "pending"):
+                stale_redispatched += 1
+        if stale_redispatched:
+            ENRICHMENT_STALE_DELIVERY_RECOVERED.inc(stale_redispatched)
+            logger.warning("enrichment_stale_delivery_recovered job_count=%s", stale_redispatched)
+        if stale_ceiling_hits:
+            ENRICHMENT_STALE_DELIVERY_CEILING.inc(stale_ceiling_hits)
+            logger.error(
+                "enrichment_stale_delivery_ceiling job_count=%s action=exhausted_needs_operator",
+                stale_ceiling_hits,
+            )
+        stale_rows = (
+            session.execute(
+                select(EnrichmentDispatchOutbox).where(
+                    EnrichmentDispatchOutbox.job_id.in_([j.id for j in stale_candidates]),
+                    EnrichmentDispatchOutbox.state == "pending",
+                )
+            ).scalars().all()
+            if stale_candidates
+            else []
+        )
+        to_publish.extend(_claim_outbox_rows(session, stale_rows, settings))
+
+        # 5. Legacy backfill: pending jobs with NO outbox row at all (jobs
         #    created before the outbox existed whose delivery cannot be
         #    traced). Never touches jobs with exhausted rows — redrive is
         #    the path for those.
@@ -461,10 +584,8 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
         ).scalars().all()
         backfilled = 0
         for job in legacy:
-            session.add(
-                EnrichmentDispatchOutbox(job_id=job.id, tenant_id=job.tenant_id, state="pending")
-            )
-            backfilled += 1
+            if _create_row_guarded(session, job.id, job.tenant_id, "pending"):
+                backfilled += 1
         session.flush()
         if backfilled:
             logger.warning("enrichment_outbox_backfilled job_count=%s", backfilled)
@@ -480,6 +601,19 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
         )
         to_publish.extend(_claim_outbox_rows(session, legacy_rows, settings))
 
+        # Observability: bounded backlog gauges from one aggregate query.
+        backlog_row = session.execute(
+            select(func.count(), func.min(EnrichmentDispatchOutbox.available_at)).where(
+                EnrichmentDispatchOutbox.state == "pending",
+                EnrichmentDispatchOutbox.available_at <= now,
+            )
+        ).one()
+        ENRICHMENT_OUTBOX_BACKLOG.set(backlog_row[0] or 0)
+        if backlog_row[1] is not None:
+            oldest = backlog_row[1]
+            oldest_aware = oldest if oldest.tzinfo else oldest.replace(tzinfo=UTC)
+            ENRICHMENT_OUTBOX_OLDEST_DUE_SECONDS.set(max(0.0, (now - oldest_aware).total_seconds()))
+
         session.commit()
 
     published, failures, _stale = _publish_outbox_rows(to_publish, settings)
@@ -488,8 +622,12 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
         "publish_failures": failures,
         "leases_released": len(released_jobs),
         "rearmed": rearmed,
+        "stale_redispatched": stale_redispatched,
         "backfilled": backfilled,
         "exhausted": exhausted.rowcount,
+        "worker_loss_ceiling_hits": worker_loss_ceiling_hits,
+        "stale_delivery_ceiling_hits": stale_ceiling_hits,
+        "claimed": len(to_publish),
     }
 
 

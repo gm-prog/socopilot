@@ -99,6 +99,22 @@ class Settings(BaseSettings):
     enrichment_dispatch_max_attempts: int = Field(default=5, alias="ENRICHMENT_DISPATCH_MAX_ATTEMPTS")
     enrichment_reconcile_interval_seconds: float = Field(default=60.0, alias="ENRICHMENT_RECONCILE_INTERVAL_SECONDS")
     enrichment_max_retries: int = Field(default=3, alias="ENRICHMENT_MAX_RETRIES")
+    # How long a published outbox delivery for a still-pending job is given
+    # to reach begin_enrichment_claim before the sweep treats it as lost
+    # (queue backlog + worker latency are normal; must exceed the worker
+    # claim lease and normal broker queue latency).
+    enrichment_stale_delivery_grace_seconds: int = Field(
+        default=300, alias="ENRICHMENT_STALE_DELIVERY_GRACE_SECONDS"
+    )
+    # Ceiling for AUTOMATIC redispatches of one job per path (worker-crash
+    # re-arm and stale-published recovery are counted separately). At the
+    # ceiling the dispatch row is marked exhausted (operator-visible);
+    # redrive is the audited way back. Distinct from the provider retry
+    # ceiling (ENRICHMENT_MAX_RETRIES) and broker publish attempts
+    # (outbox.attempts).
+    enrichment_max_auto_redispatches: int = Field(
+        default=10, alias="ENRICHMENT_MAX_AUTO_REDISPATCHES"
+    )
 
     _INSECURE_SECRET_KEYS = frozenset({
         "change-me-in-production-use-openssl-rand-hex-32",

@@ -8,6 +8,7 @@ on:
       - develop
       - "stabilization/**"
       - "hardening/**"
+      - "fix/**"
   pull_request:
     branches:
       - main

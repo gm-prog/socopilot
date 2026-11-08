@@ -87,6 +87,21 @@ class EnrichmentJob(Base, UUIDPrimaryKeyMixin, TenantMixin, TimestampMixin):
     claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     worker_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Automatic redispatch budgets (distinct from the provider retry_count
+    # and from the outbox's broker publish attempts):
+    # - worker_loss_count: how often reconciliation re-armed this job after
+    #   releasing an expired worker claim lease (worker died holding it).
+    # - stale_delivery_count: how often reconciliation re-dispatched this
+    #   job because a published delivery never reached a worker claim.
+    # Both are bounded by enrichment_max_auto_redispatches; at the ceiling
+    # the dispatch row is marked exhausted (operator redrive is the audited
+    # way back, and resets both counters).
+    worker_loss_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    stale_delivery_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
 
 class EnrichmentResult(Base, UUIDPrimaryKeyMixin, TenantMixin, TimestampMixin):
@@ -156,6 +171,13 @@ class EnrichmentDispatchOutbox(Base, UUIDPrimaryKeyMixin, TenantMixin, Timestamp
     )
     publish_claim_token: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), nullable=True
+    )
+    # Earliest time this row is eligible for publishing. Durable provider
+    # retries persist their backoff here (the row exists from the moment the
+    # failed attempt is committed, but the sweep will not publish it before
+    # the due time). Plain dispatch rows are immediately available.
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
 
@@ -230,7 +252,19 @@ class EnrichmentOutboxRedriveLog(Base, UUIDPrimaryKeyMixin):
     """Audit trail for operator-initiated redrives of exhausted dispatch
     outbox rows. One row per accepted redrive: who requested it, when, why,
     and what the row looked like before the redrive (attempt history is
-    preserved here — the outbox row itself resets its attempt counter)."""
+    preserved here — the outbox row itself resets its attempt counter).
+
+    Retention policy (explicit decision, enforced by schema): job_id and
+    outbox_row_id are stored as PLAIN UUIDs without foreign keys, so the
+    audit entry SURVIVES deletion of the enrichment job or the outbox row
+    it refers to. The tenant_id foreign key is intentionally kept with
+    CASCADE: deleting a tenant purges its audit trail (tenant data
+    erasure takes precedence over operational audit retention).
+
+    requested_by is operator-supplied free text from the management CLI;
+    it is NOT an authenticated identity. executed_principal records the
+    OS/service principal that ran the command as a separate, less
+    spoofable signal."""
 
     __tablename__ = "enrichment_outbox_redrive_log"
 
@@ -240,22 +274,14 @@ class EnrichmentOutboxRedriveLog(Base, UUIDPrimaryKeyMixin):
         nullable=False,
         index=True,
     )
-    job_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("enrichment_jobs.id", ondelete="CASCADE", name="fk_enrichment_redrive_log_job"),
-        nullable=False,
-        index=True,
-    )
-    outbox_row_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey(
-            "enrichment_dispatch_outbox.id",
-            ondelete="CASCADE",
-            name="fk_enrichment_redrive_log_outbox_row",
-        ),
-        nullable=False,
-    )
+    # Retention-safe identifiers: NO foreign keys on purpose (see class
+    # docstring) — the audit row must survive job/outbox deletion.
+    job_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    outbox_row_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     requested_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    # OS/service principal captured at CLI execution time (not authenticated
+    # identity; see class docstring).
+    executed_principal: Mapped[str | None] = mapped_column(String(255), nullable=True)
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     previous_state: Mapped[str] = mapped_column(String(32), nullable=False)
     previous_attempts: Mapped[int] = mapped_column(Integer, nullable=False)

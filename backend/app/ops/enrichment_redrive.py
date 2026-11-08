@@ -28,6 +28,7 @@ Semantics
 """
 
 import argparse
+import getpass
 import sys
 from uuid import UUID
 
@@ -74,9 +75,15 @@ def redrive_outbox_row(
             "why": "exactly one of outbox_row_id or job_id must be provided",
         }
 
+    # Serialize concurrent operators on the target row: the first
+    # transaction to lock it performs the transition; a concurrent loser
+    # waits here and then re-reads the (now changed) state and is refused
+    # safely without writing a second audit row.
     if outbox_row_id is not None:
         row = session.execute(
-            select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.id == outbox_row_id)
+            select(EnrichmentDispatchOutbox)
+            .where(EnrichmentDispatchOutbox.id == outbox_row_id)
+            .with_for_update()
         ).scalar_one_or_none()
     else:
         row = session.execute(
@@ -86,26 +93,34 @@ def redrive_outbox_row(
                 EnrichmentDispatchOutbox.state == "exhausted",
             )
             .order_by(EnrichmentDispatchOutbox.created_at.desc())
+            .with_for_update()
         ).scalars().first()
     if row is None:
         return {"status": "refused", "why": "no such outbox row"}
+    # Re-check AFTER taking the lock (a racing redrive may have flipped it).
     if row.state != "exhausted":
+        ENRICHMENT_OUTBOX_REDRIVES.labels(outcome="refused_conflict").inc()
         return {
             "status": "refused",
             "why": f"row state is '{row.state}', only 'exhausted' rows can be redriven",
         }
 
+    # Lock the job in the same transaction so the eligibility check cannot
+    # race a worker claim (claim transitions pending -> running) or a
+    # terminal transition; consistent order: outbox row first, then job.
     job = session.execute(
-        select(EnrichmentJob).where(EnrichmentJob.id == row.job_id)
+        select(EnrichmentJob).where(EnrichmentJob.id == row.job_id).with_for_update()
     ).scalar_one_or_none()
     if job is None:
         return {"status": "refused", "why": "job no longer exists"}
     if job.status in ("success", "skipped", "error"):
+        ENRICHMENT_OUTBOX_REDRIVES.labels(outcome="refused_terminal_job").inc()
         return {
             "status": "refused",
             "why": f"job is terminally completed ({job.status}); redrive would resurrect finished work",
         }
     if job.status == "running":
+        ENRICHMENT_OUTBOX_REDRIVES.labels(outcome="refused_running_job").inc()
         return {
             "status": "refused",
             "why": "job is currently claimed by a worker (running); wait for the lease to expire",
@@ -119,12 +134,17 @@ def redrive_outbox_row(
         reason=reason,
         previous_state=row.state,
         previous_attempts=row.attempts,
+        executed_principal=_os_principal(),
     )
     session.add(log)
     row.state = "pending"
     row.attempts = 0
     row.publishing_until = None
     row.publish_claim_token = None
+    # An operator redrive is a human decision: reset the automatic
+    # redispatch budgets too (the audit log preserves the previous values).
+    job.worker_loss_count = 0
+    job.stale_delivery_count = 0
     ENRICHMENT_OUTBOX_REDRIVES.labels(outcome="redriven").inc()
     return {
         "status": "redriven",
@@ -132,6 +152,16 @@ def redrive_outbox_row(
         "job_id": str(row.job_id),
         "previous_attempts": log.previous_attempts,
     }
+
+
+def _os_principal() -> str:
+    """Best-effort OS/service principal of the operator session. This is
+    evidence about WHO RAN the command — it is not an authenticated
+    application identity."""
+    try:
+        return f"{getpass.getuser()}@{__import__('socket').gethostname()}"
+    except Exception:  # noqa: BLE001 - principal capture must never block a redrive
+        return "unknown"
 
 
 def main(argv: list[str] | None = None) -> int:

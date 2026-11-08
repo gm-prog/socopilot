@@ -7,14 +7,29 @@ The provider is the real AbuseIPDB provider code path in its
 no-API-key deterministic mode (returns status="skipped" without network).
 
 Covered scenarios (each labelled in the test docstring):
-- full dispatch chain over the real broker (dispatch -> publish -> execute);
-- crash after DB commit but before broker publication, recovered by the
-  reconciliation sweep running as a real Celery task;
-- worker crash while holding a claim (expired lease + published row),
-  re-armed by the sweep with a new durable delivery executed by a real
-  worker;
-- duplicate broker deliveries of the same job absorbed by worker fencing
-  with exactly one result row (two worker processes run concurrently).
+1. full dispatch chain over the real broker (dispatch -> publish -> execute);
+2. crash after DB commit but before broker publication, recovered by the
+   reconciliation sweep running as a real Celery task;
+3. worker crash while holding a claim (expired lease + published row),
+   re-armed by the sweep with a new durable delivery executed by a real
+   worker;
+4. duplicate broker deliveries of the same job absorbed by worker fencing
+   with exactly one result row (two worker processes run concurrently);
+5. durable PROVIDER RETRY over the real broker: the pending retry row (the
+   exact state the retry finalize transaction commits — atomicity proven
+   against real PostgreSQL in test_enrichment_recovery.py) is NOT published
+   before its persisted available_at, then dispatched by the real sweep and
+   executed by a real worker;
+6. stale-published recovery over the real broker: a pending job whose only
+   dispatch is a long-published row is re-dispatched after the grace and
+   completed by a real worker (stale_delivery_count incremented);
+7. sweep-vs-publisher token fencing over the real broker: a row under an
+   active publisher lease is left untouched by the real sweep; once the
+   lease lapses the same row is republished and executed;
+8. operator redrive over the real broker: the app.ops.enrichment_redrive
+   CLI (real subprocess) flips an exhausted row back to pending with a
+   budget reset and audit principal, the real sweep republishes it, and a
+   real worker completes the job.
 
 Gated by: REAL_BROKER_TEST_URL (redis URL) and TEST_DATABASE_URL.
 """
@@ -22,6 +37,7 @@ Gated by: REAL_BROKER_TEST_URL (redis URL) and TEST_DATABASE_URL.
 import os
 import signal
 import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -69,8 +85,10 @@ def _worker_env() -> dict:
 def worker_procs():
     """TWO real Celery worker processes consuming processing+enrichment."""
     procs = []
+    # Rule: workers ALWAYS launch via the ACTIVE interpreter (sys.executable
+    # -m celery), never a hard-coded virtualenv path.
     cmd = [
-        "/tmp/venv-rem/bin/celery",
+        sys.executable, "-m", "celery",
         "-A", "app.workers.celery_app:celery_app",
         "worker", "--loglevel=warning", "--pool=solo",
         "-Q", "processing,enrichment", "--concurrency=1",
@@ -89,7 +107,7 @@ def worker_procs():
     while time.time() < deadline and not ponged:
         probe = subprocess.run(
             [
-                "/tmp/venv-rem/bin/python",
+                sys.executable,
                 "-c",
                 (
                     "from app.workers.celery_app import celery_app;"
@@ -191,12 +209,29 @@ def _mk_alert_and_job(db, *, job_status="pending", lease_expired=False):
     return t, alert_id, job_id
 
 
-def _add_outbox(db, tenant_id, job_id, *, state="pending", age_seconds=0):
+def _add_outbox(db, tenant_id, job_id, *, state="pending", age_seconds=0,
+                due_in_seconds=None, published_seconds_ago=None, attempts=0,
+                claim_active_seconds=None):
     from app.db.models.enrichment import EnrichmentDispatchOutbox
 
-    row = EnrichmentDispatchOutbox(job_id=job_id, tenant_id=tenant_id, state=state)
+    row = EnrichmentDispatchOutbox(
+        job_id=job_id, tenant_id=tenant_id, state=state, attempts=attempts
+    )
     if age_seconds:
         row.created_at = datetime.now(UTC) - timedelta(seconds=age_seconds)
+    if due_in_seconds is not None:
+        row.available_at = datetime.now(UTC).replace(tzinfo=None) + timedelta(
+            seconds=due_in_seconds
+        )
+    if published_seconds_ago is not None:
+        row.published_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+            seconds=published_seconds_ago
+        )
+    if claim_active_seconds is not None:
+        row.publish_claim_token = uuid4()
+        row.publishing_until = datetime.now(UTC).replace(tzinfo=None) + timedelta(
+            seconds=claim_active_seconds
+        )
     db.add(row)
     db.commit()
     return row
@@ -245,7 +280,7 @@ def test_real_crash_before_publish_recovered_by_sweep(worker_procs, db):
     runs as a REAL Celery task, republishes, and a real worker completes."""
     from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
 
-    t, alert_id, job_id = _mk_alert_and_job(db)
+    t, _alert_id, job_id = _mk_alert_and_job(db)
     _add_outbox(db, t, job_id, state="pending", age_seconds=180)
 
     reconcile_enrichment_dispatch.delay()
@@ -346,5 +381,206 @@ def test_real_duplicate_deliveries_single_result(worker_procs, db):
     job = db.execute(
         select(EnrichmentJob).where(EnrichmentJob.id == job_id)
     ).scalar_one()
+    db.refresh(job)
+    assert job.status == "skipped"
+
+
+# ---------------------------------------------------------------------------
+# Milestone 3 scenarios (5-8)
+# ---------------------------------------------------------------------------
+
+
+def test_real_durable_provider_retry_due_gating_and_execution(worker_procs, db):
+    """REAL broker, scenario 5 (durable provider retry). Seeds the EXACT
+    state the retry finalize transaction commits (job pending with
+    retry_count=1 + a pending outbox row whose available_at is in the
+    future — the row-insert atomicity is proven against real PostgreSQL in
+    test_enrichment_recovery.py). Verifies over the REAL broker: the sweep
+    does not publish the not-yet-due retry, and once due it dispatches it
+    and a real worker completes the retried job."""
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    t, _alert, job_id = _mk_alert_and_job(db)
+    job = db.execute(select(EnrichmentJob).where(EnrichmentJob.id == job_id)).scalar_one()
+    job.retry_count = 1  # one provider attempt already durably recorded
+    db.commit()
+    _add_outbox(db, t, job_id, state="pending", age_seconds=180, due_in_seconds=4)
+
+    reconcile_enrichment_dispatch.delay()
+    time.sleep(6)  # beat-free window: the retry is published only once due
+    row = db.execute(
+        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalar_one()
+    db.refresh(row)
+    early_attempts = row.attempts
+    # Wait out the persisted backoff, then let the real sweep dispatch.
+    deadline = time.time() + 6
+    while time.time() < deadline:
+        db.expire_all()
+        if row.available_at.replace(tzinfo=UTC) <= datetime.now(UTC):
+            break
+        time.sleep(1)
+    row.available_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
+    db.commit()
+    reconcile_enrichment_dispatch.delay()
+
+    def done():
+        return (
+            db.execute(
+                select(func.count())
+                .select_from(EnrichmentResult)
+                .where(EnrichmentResult.job_id == job_id)
+            ).scalar_one()
+            >= 1
+        )
+
+    _poll(db, done, timeout=120, desc="due retry executed by real worker")
+    job = db.execute(select(EnrichmentJob).where(EnrichmentJob.id == job_id)).scalar_one()
+    db.refresh(job)
+    assert job.status == "skipped"  # real provider, no API key -> deterministic skip
+    db.refresh(row)
+    assert row.state == "published"
+    assert early_attempts == 0  # never claimed before it was due
+
+
+def test_real_stale_published_recovery(worker_procs, db):
+    """REAL broker, scenario 6 (stale-published recovery): a pending job
+    whose only dispatch is a published row older than the grace is
+    re-dispatched by the real sweep and completed by a real worker; the
+    persisted stale_delivery_count budget is incremented exactly once."""
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    grace = int(os.environ.get("ENRICHMENT_STALE_DELIVERY_GRACE_SECONDS", "300"))
+    t, _alert, job_id = _mk_alert_and_job(db)
+    _add_outbox(
+        db, t, job_id, state="published", age_seconds=180,
+        published_seconds_ago=grace + 120,
+    )
+
+    reconcile_enrichment_dispatch.delay()
+
+    def done():
+        return (
+            db.execute(
+                select(func.count())
+                .select_from(EnrichmentResult)
+                .where(EnrichmentResult.job_id == job_id)
+            ).scalar_one()
+            >= 1
+        )
+
+    _poll(db, done, timeout=120, desc="stale-published job executed by real worker")
+    job = db.execute(select(EnrichmentJob).where(EnrichmentJob.id == job_id)).scalar_one()
+    db.refresh(job)
+    assert job.status == "skipped"
+    assert job.stale_delivery_count == 1
+    rows = db.execute(
+        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalars().all()
+    assert len(rows) == 2  # published history + recovery delivery
+    assert all(r.state == "published" for r in rows)
+
+
+def test_real_sweep_leaves_active_publisher_lease_alone(worker_procs, db):
+    """REAL broker, scenario 7 (sweep-vs-publisher token fencing): a pending
+    row under an ACTIVE publisher lease (fresh claim token + lease) is not
+    touched by the real sweep — no republish, no exhaustion, token intact.
+    After the lease lapses the sweep republishes the SAME row and a real
+    worker completes the job."""
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    t, _alert, job_id = _mk_alert_and_job(db)
+    row = _add_outbox(
+        db, t, job_id, state="pending", age_seconds=180,
+        attempts=1, claim_active_seconds=45,
+    )
+    original_token = row.publish_claim_token
+
+    reconcile_enrichment_dispatch.delay()
+    time.sleep(5)  # a real sweep pass ran while the lease is active
+    db.refresh(row)
+    assert row.state == "pending"
+    assert row.attempts == 1
+    assert row.publish_claim_token == original_token  # untouched
+
+    # Lease lapses -> the sweep may now claim + publish it.
+    row.publishing_until = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
+    db.commit()
+    reconcile_enrichment_dispatch.delay()
+
+    def done():
+        return (
+            db.execute(
+                select(func.count())
+                .select_from(EnrichmentResult)
+                .where(EnrichmentResult.job_id == job_id)
+            ).scalar_one()
+            >= 1
+        )
+
+    _poll(db, done, timeout=120, desc="fenced row published and executed after lease lapse")
+    db.refresh(row)
+    assert row.state == "published"
+    assert row.attempts == 2  # claim attempts are durable, never reset silently
+
+
+def test_real_redrive_exhausted_row_end_to_end(worker_procs, db):
+    """REAL broker, scenario 8 (operator redrive): the redrive CLI runs as a
+    REAL subprocess against the disposable DB, flips the exhausted row to
+    pending (attempts reset, budgets reset, audit principal recorded), then
+    the real sweep republishes and a real worker completes the job."""
+    from app.db.models.enrichment import EnrichmentOutboxRedriveLog
+
+    t, _alert, job_id = _mk_alert_and_job(db)
+    job = db.execute(select(EnrichmentJob).where(EnrichmentJob.id == job_id)).scalar_one()
+    job.worker_loss_count = 4
+    job.stale_delivery_count = 1
+    db.commit()
+    row = _add_outbox(db, t, job_id, state="exhausted", age_seconds=400, attempts=5)
+
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "app.ops.enrichment_redrive",
+            "--job-id", str(job_id),
+            "--requested-by", "real-broker-test@example.test / M3-scenario-8",
+            "--reason", "real broker verification: exhausted row redrive end to end",
+        ],
+        cwd=BACKEND_DIR,
+        env={**_worker_env(), "DATABASE_URL": os.environ["DATABASE_URL"]},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    db.expire_all()
+    db.refresh(row)
+    assert row.state == "pending" and row.attempts == 0
+    db.refresh(job)
+    assert job.worker_loss_count == 0 and job.stale_delivery_count == 0
+    log = db.execute(
+        select(EnrichmentOutboxRedriveLog).where(
+            EnrichmentOutboxRedriveLog.outbox_row_id == row.id
+        )
+    ).scalar_one()
+    assert log.executed_principal  # OS principal captured by the CLI
+    assert log.requested_by == "real-broker-test@example.test / M3-scenario-8"
+
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    reconcile_enrichment_dispatch.delay()
+
+    def done():
+        return (
+            db.execute(
+                select(func.count())
+                .select_from(EnrichmentResult)
+                .where(EnrichmentResult.job_id == job_id)
+            ).scalar_one()
+            >= 1
+        )
+
+    _poll(db, done, timeout=120, desc="redriven job executed by real worker")
+    db.refresh(row)
+    assert row.state == "published"
+    job = db.execute(select(EnrichmentJob).where(EnrichmentJob.id == job_id)).scalar_one()
     db.refresh(job)
     assert job.status == "skipped"

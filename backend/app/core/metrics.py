@@ -1,6 +1,6 @@
 """Prometheus metrics for SOCoPilot pipelines."""
 
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 
 INGEST_LATENCY = Histogram(
     "socopilot_ingest_latency_seconds",
@@ -77,4 +77,49 @@ ENRICHMENT_OUTBOX_REDRIVES = Counter(
 ENRICHMENT_OUTBOX_STALE_PUBLISHERS = Counter(
     "socopilot_enrichment_outbox_stale_publishers_total",
     "Publisher outcome writes refused because the publish claim token no longer matches",
+)
+
+ENRICHMENT_PROVIDER_RETRIES_SCHEDULED = Counter(
+    "socopilot_enrichment_provider_retries_scheduled_total",
+    "Durable provider retry dispatches created in the outbox",
+)
+
+ENRICHMENT_PROVIDER_RETRY_CEILING = Counter(
+    "socopilot_enrichment_provider_retry_ceiling_total",
+    "Provider attempts that reached the retry ceiling (terminal error, no further dispatch)",
+)
+
+ENRICHMENT_OUTBOX_PUBLISHED = Counter(
+    "socopilot_enrichment_outbox_published_total",
+    "Outbox rows successfully marked published by a fenced publisher",
+)
+
+ENRICHMENT_OUTBOX_PUBLISH_FAILURES = Counter(
+    "socopilot_enrichment_outbox_publish_failures_total",
+    "Outbox rows whose fenced publisher recorded a broker publish failure",
+)
+
+ENRICHMENT_STALE_DELIVERY_RECOVERED = Counter(
+    "socopilot_enrichment_stale_delivery_recovered_total",
+    "Stale published deliveries re-dispatched for still-pending jobs",
+)
+
+ENRICHMENT_STALE_DELIVERY_CEILING = Counter(
+    "socopilot_enrichment_stale_delivery_ceiling_total",
+    "Jobs that reached the stale-delivery redispatch ceiling (needs operator)",
+)
+
+ENRICHMENT_WORKER_LOSS_CEILING = Counter(
+    "socopilot_enrichment_worker_loss_ceiling_total",
+    "Jobs that reached the worker-loss re-arm ceiling (needs operator)",
+)
+
+ENRICHMENT_OUTBOX_BACKLOG = Gauge(
+    "socopilot_enrichment_outbox_pending_backlog",
+    "Open (pending) enrichment dispatch outbox rows, as seen by the last sweep",
+)
+
+ENRICHMENT_OUTBOX_OLDEST_DUE_SECONDS = Gauge(
+    "socopilot_enrichment_outbox_oldest_due_seconds",
+    "Age of the oldest due open outbox row in seconds, as seen by the last sweep",
 )

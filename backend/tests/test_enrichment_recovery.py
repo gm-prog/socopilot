@@ -1,10 +1,19 @@
-"""Enrichment outbox-recovery regression tests (blockers 1-4).
+"""Enrichment outbox-recovery regression tests (blockers 1-4 + M3).
 
 Covers: worker-crash re-arm (blocker 1), publisher claim-token fencing
 (blocker 2), exhaustion vs active publisher leases (blocker 3), and the
 auditable operator redrive (blocker 4). Legacy backfill at migration time
 is covered in test_enrichment_migration.py; the sweep's legacy backfill for
 never-dispatched pending jobs is covered here too.
+
+Milestone 3 adds: durable provider retries (pending outbox row created in
+the SAME transaction as the retry bookkeeping, backoff persisted as
+available_at), stale-published recovery (bounded redispatch after a
+grace), bounded worker-loss re-arms (worker_loss_count ceiling), redrive
+concurrency (FOR UPDATE serialization) and audit retention (the redrive
+log survives job/outbox deletion). Broker publishes remain stubbed at the
+phase2 boundary here; real broker/worker verification lives in
+test_enrichment_real_broker.py.
 
 DB-gated: requires TEST_DATABASE_URL and a runtime DATABASE_URL targeting
 the same disposable PostgreSQL (the engine under test is the canonical
@@ -85,10 +94,16 @@ def _reset_canonical_pool():
 def _neutralize_residue_jobs(session):
     """The sweep is global: pending jobs without outbox rows from other
     tests/runs would be backfilled+published during a test, breaking
-    exact-count assertions. Park them in a terminal state first."""
+    exact-count assertions. Park them in a terminal state first. Milestone
+    3 also parks pending jobs whose only dispatch history is a published
+    row older than the stale-delivery grace — the sweep would otherwise
+    stale-recover them during an unrelated test."""
     from sqlalchemy import exists as sa_exists
     from sqlalchemy import update as sa_update
 
+    grace_cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+        seconds=get_settings().enrichment_stale_delivery_grace_seconds + 60
+    )
     session.execute(
         sa_update(EnrichmentJob)
         .where(
@@ -96,6 +111,29 @@ def _neutralize_residue_jobs(session):
             ~sa_exists(
                 select(EnrichmentDispatchOutbox.id).where(
                     EnrichmentDispatchOutbox.job_id == EnrichmentJob.id
+                )
+            ),
+        )
+        .values(status="success")
+    )
+    session.execute(
+        sa_update(EnrichmentJob)
+        .where(
+            EnrichmentJob.status == "pending",
+            EnrichmentJob.stale_delivery_count
+            <= get_settings().enrichment_max_auto_redispatches,
+            ~sa_exists(
+                select(EnrichmentDispatchOutbox.id).where(
+                    EnrichmentDispatchOutbox.job_id == EnrichmentJob.id,
+                    EnrichmentDispatchOutbox.state.in_(["pending", "exhausted"]),
+                )
+            ),
+            sa_exists(
+                select(EnrichmentDispatchOutbox.id).where(
+                    EnrichmentDispatchOutbox.job_id == EnrichmentJob.id,
+                    EnrichmentDispatchOutbox.state == "published",
+                    EnrichmentDispatchOutbox.published_at.isnot(None),
+                    EnrichmentDispatchOutbox.published_at < grace_cutoff,
                 )
             ),
         )
@@ -203,7 +241,26 @@ def _outbox_row(session, job_id, tenant_id, *, state="pending", attempts=0,
 
 def _clean_outbox(session):
     """The sweep is global; clear pending rows so exact-count assertions
-    describe only this test's scenario."""
+    describe only this test's scenario. Jobs owned by those rows are parked
+    FIRST: deleting a pending row otherwise leaves a rowless pending job
+    that the sweep's legacy backfill would (correctly) redispatch during
+    the NEXT test, breaking its exact-count assertions."""
+    from sqlalchemy import exists as sa_exists
+    from sqlalchemy import update as _sa_update
+
+    session.execute(
+        _sa_update(EnrichmentJob)
+        .where(
+            EnrichmentJob.status == "pending",
+            sa_exists(
+                select(EnrichmentDispatchOutbox.id).where(
+                    EnrichmentDispatchOutbox.job_id == EnrichmentJob.id,
+                    EnrichmentDispatchOutbox.state == "pending",
+                )
+            ),
+        )
+        .values(status="success")
+    )
     session.execute(
         sa_delete(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.state == "pending")
     )
@@ -727,3 +784,576 @@ def test_redrive_refuses_nonexistent_row_and_ambiguous_args(session, tenant_id):
     neither = redrive_outbox_row(session, requested_by="ops", reason="no target selected at all")
     assert neither["status"] == "refused"
     session.rollback()
+
+
+# ---------------------------------------------------------------------------
+# M3 / P1-a: durable provider retry (retry row in the SAME transaction)
+# ---------------------------------------------------------------------------
+
+
+class _RetrySignal(Exception):
+    """Raised by the FakeTask to record that the fast-path Task.retry()
+    publish was attempted with a given countdown."""
+
+
+class _RecordingRetryTask:
+    def __init__(self, *, fail_publish=False):
+        self.countdowns = []
+        self.fail_publish = fail_publish
+
+    def retry(self, exc=None, countdown=None, **kwargs):
+        self.countdowns.append(countdown)
+        if self.fail_publish:
+            raise ConnectionError("simulated broker outage during task.retry()")
+        raise _RetrySignal("fast-path retry publish")
+
+
+def _run_impl_with_provider(monkeypatch, task, job_id, provider_result):
+    import app.workers.tasks.enrichment as em
+
+    class _P:
+        def enrich(self, ioc_type, ioc_value):
+            return provider_result
+
+    monkeypatch.setattr(em, "get_provider", lambda name: _P())
+    return em.run_enrichment_job_impl(task, str(job_id))
+
+
+def test_provider_failure_creates_due_retry_row_atomically(session, tenant_id, monkeypatch):
+    """A retryable provider failure writes the failed attempt, bumps the
+    retry count, returns the job to pending AND creates the pending outbox
+    row with the backoff persisted as available_at — all committed before
+    the fast-path retry publish is even attempted."""
+    from app.enrichment.providers.base import ProviderResult
+
+    _clean_outbox(session)
+    _, job_id = _persist_alert_with_job(session, tenant_id, job_status="pending", retry_count=0)
+
+    task = _RecordingRetryTask()
+    with pytest.raises(_RetrySignal):
+        _run_impl_with_provider(
+            monkeypatch,
+            task,
+            job_id,
+            ProviderResult(provider="abuseipdb", status="error", error_message="provider 503"),
+        )
+    assert task.countdowns == [2]  # min(60, 2**1)
+
+    job = session.get(EnrichmentJob, job_id)
+    session.refresh(job)
+    assert job.status == "pending"
+    assert job.retry_count == 1
+    assert job.claim_token is None and job.lease_expires_at is None
+    rows = session.execute(
+        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalars().all()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.state == "pending"
+    assert row.available_at is not None
+    delay = (row.available_at.replace(tzinfo=UTC) - datetime.now(UTC)).total_seconds()
+    assert 0 < delay <= 2.5  # backoff for retry_count=1 persisted, not elapsed
+
+
+def test_broker_publish_failure_still_leaves_durable_retry_row(session, tenant_id, monkeypatch):
+    """If the broker is down when Task.retry() publishes, the durable retry
+    row ALREADY EXISTS (committed in the finalize transaction): the sweep
+    can still recover. The exception propagates (worker-visible), but the
+    database is the source of truth."""
+    from app.enrichment.providers.base import ProviderResult
+
+    _clean_outbox(session)
+    _, job_id = _persist_alert_with_job(session, tenant_id, job_status="pending", retry_count=1)
+
+    task = _RecordingRetryTask(fail_publish=True)
+    with pytest.raises(ConnectionError, match="simulated broker outage"):
+        _run_impl_with_provider(
+            monkeypatch,
+            task,
+            job_id,
+            ProviderResult(provider="abuseipdb", status="error", error_message="provider 500"),
+        )
+
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    job = session.get(EnrichmentJob, job_id)
+    session.refresh(job)
+    assert job.status == "pending" and job.retry_count == 2
+    rows = session.execute(
+        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalars().all()
+    assert len(rows) == 1 and rows[0].state == "pending"
+    assert rows[0].available_at is not None  # sweep will honor the due time
+
+    # The sweep recovers it once the retry is due (backoff for count=2 is 4s).
+    row = rows[0]
+    row.available_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
+    session.commit()
+    published = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
+    )
+    reconcile_enrichment_dispatch()  # not yet aged: the sweep must skip it
+    assert published == []
+    # The row was created seconds ago, so the aged-row path needs the
+    # reconcile grace to elapse; force eligibility by aging created_at too.
+    row.created_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=180)
+    row.state = "pending"
+    row.attempts = 0
+    row.publish_claim_token = None
+    row.publishing_until = None
+    session.commit()
+    result = reconcile_enrichment_dispatch()
+    assert result["claimed"] >= 1
+    assert published == [str(job_id)]
+    session.refresh(row)
+    assert row.state == "published"
+
+
+def test_not_due_retry_row_is_not_published_until_available_at(session, tenant_id, monkeypatch):
+    """A pending retry row whose available_at is in the future is never
+    published early — by the aged-row path or the claim query."""
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    _, job_id = _persist_alert_with_job(session, tenant_id, job_status="pending")
+    row = _outbox_row(session, job_id, tenant_id, state="pending", attempts=0)
+    row.available_at = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1)
+    row.created_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=300)
+    session.commit()
+
+    published = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
+    )
+    result = reconcile_enrichment_dispatch()
+    assert result["claimed"] == 0
+    assert published == []
+    session.refresh(row)
+    assert row.state == "pending" and row.attempts == 0
+
+    # Once due, the same row publishes.
+    row.available_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
+    session.commit()
+    result = reconcile_enrichment_dispatch()
+    assert result["claimed"] >= 1
+    assert published == [str(job_id)]
+    session.refresh(row)
+    assert row.state == "published"
+
+
+def test_provider_retry_ceiling_is_terminal_and_voids_open_demand(session, tenant_id, monkeypatch):
+    """At enrichment_max_retries a provider failure is a TERMINAL error: no
+    new retry row is created, any open pending dispatch demand (stale from
+    an earlier cycle) is voided — the automatic retry machine stops."""
+    from app.enrichment.providers.base import ProviderResult
+
+    _clean_outbox(session)
+    _, job_id = _persist_alert_with_job(session, tenant_id, job_status="pending", retry_count=3)
+    stale_row = _outbox_row(session, job_id, tenant_id, state="pending", attempts=1)
+
+    class _NoRetry:
+        def retry(self, exc=None, countdown=None, **kwargs):  # pragma: no cover
+            raise AssertionError("ceiling reached: no retry may be scheduled")
+
+    outcome = _run_impl_with_provider(
+        monkeypatch,
+        _NoRetry(),
+        job_id,
+        ProviderResult(provider="abuseipdb", status="error", error_message="still failing"),
+    )
+    assert outcome["status"] == "error"
+    job = session.get(EnrichmentJob, job_id)
+    session.refresh(job)
+    assert job.status == "error" and job.completed_at is not None
+    session.refresh(stale_row)
+    assert stale_row.state == "voided"  # terminal-not-published
+    rows = session.execute(
+        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalars().all()
+    assert [r.state for r in rows] == ["voided"]  # no new row appeared
+
+
+def test_provider_backoff_is_bounded_and_monotonic():
+    from app.workers.tasks.enrichment import _provider_backoff_seconds
+
+    assert _provider_backoff_seconds(0) == 2
+    assert _provider_backoff_seconds(1) == 2
+    assert _provider_backoff_seconds(2) == 4
+    assert _provider_backoff_seconds(3) == 8
+    assert _provider_backoff_seconds(6) == 60
+    assert _provider_backoff_seconds(50) == 60  # capped
+
+
+# ---------------------------------------------------------------------------
+# M3 / P1-b: stale-published recovery (bounded redispatch after grace)
+# ---------------------------------------------------------------------------
+
+
+def _stale_published_job(session, tenant_id, *, stale_delivery_count=0, age_seconds=400):
+    """A pending job whose latest dispatch went 'published' long ago and
+    was never claimed (lost/redropped broker message)."""
+    _, job_id = _persist_alert_with_job(session, tenant_id, job_status="pending")
+    job = session.get(EnrichmentJob, job_id)
+    job.stale_delivery_count = stale_delivery_count
+    session.commit()
+    row = _outbox_row(session, job_id, tenant_id, state="published", attempts=1)
+    row.published_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=age_seconds)
+    session.commit()
+    return job_id, row
+
+
+def test_stale_published_pending_job_is_redispatched_after_grace(session, tenant_id, monkeypatch):
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    job_id, old_row = _stale_published_job(session, tenant_id)
+
+    published = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
+    )
+    result = reconcile_enrichment_dispatch()
+    assert result["stale_redispatched"] >= 1
+    assert published == [str(job_id)]
+    job = session.get(EnrichmentJob, job_id)
+    session.refresh(job)
+    assert job.stale_delivery_count == 1  # bounded budget incremented
+    rows = session.execute(
+        select(EnrichmentDispatchOutbox)
+        .where(EnrichmentDispatchOutbox.job_id == job_id)
+        .order_by(EnrichmentDispatchOutbox.created_at)
+    ).scalars().all()
+    assert len(rows) == 2
+    assert rows[0].id == old_row.id and rows[0].state == "published"  # history kept
+    assert rows[1].state == "published"  # fresh delivery published by the sweep
+
+
+def test_fresh_published_row_within_grace_is_not_redispatched(session, tenant_id, monkeypatch):
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    job_id, _row = _stale_published_job(session, tenant_id, age_seconds=10)  # < 300s grace
+
+    published = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
+    )
+    result = reconcile_enrichment_dispatch()
+    assert result["stale_redispatched"] == 0
+    assert published == []
+    job = session.get(EnrichmentJob, job_id)
+    session.refresh(job)
+    assert job.stale_delivery_count == 0
+    rows = session.execute(
+        select(func.count()).select_from(EnrichmentDispatchOutbox).where(
+            EnrichmentDispatchOutbox.job_id == job_id
+        )
+    ).scalar_one()
+    assert rows == 1  # no duplicate dispatch
+
+
+def test_stale_published_ceiling_creates_exhausted_row(session, tenant_id, monkeypatch):
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    ceiling = get_settings().enrichment_max_auto_redispatches
+    job_id, _row = _stale_published_job(session, tenant_id, stale_delivery_count=ceiling)
+
+    published = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
+    )
+    result = reconcile_enrichment_dispatch()
+    assert result["stale_delivery_ceiling_hits"] >= 1
+    assert published == []  # automatic redispatch stops
+    rows = session.execute(
+        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalars().all()
+    assert sorted(r.state for r in rows) == ["exhausted", "published"]
+    job = session.get(EnrichmentJob, job_id)
+    session.refresh(job)
+    assert job.stale_delivery_count == ceiling  # no unbounded increments
+
+
+def test_concurrent_sweeps_do_not_duplicate_stale_redispatch(session, tenant_id, monkeypatch):
+    """Two sweeps racing on the same stale-published job produce exactly ONE
+    new dispatch row — the partial unique index plus the savepoint guard
+    makes the loser adopt/skip instead of crashing or duplicating."""
+    from threading import Barrier, Thread
+
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    job_id, _row = _stale_published_job(session, tenant_id)
+
+    errors = []
+    barrier = Barrier(2)
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: None)}),
+    )
+
+    def _sweep():
+        barrier.wait()
+        try:
+            reconcile_enrichment_dispatch()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(repr(exc))
+
+    threads = [Thread(target=_sweep), Thread(target=_sweep)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=120)
+    assert errors == [], errors
+
+    job = session.get(EnrichmentJob, job_id)
+    session.refresh(job)
+    rows = session.execute(
+        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalars().all()
+    # Invariants under the race: no crash, each sweep contributed at most
+    # ONE new row (never a duplicate open pair), and every redispatch is
+    # accounted for in the persisted bounded budget. The stub delivery never
+    # completes the job, so at most one FURTHER bounded recovery may start
+    # (the sweeps need not interleave identically).
+    assert 2 <= len(rows) <= 3, [r.state for r in rows]
+    assert job.stale_delivery_count == len(rows) - 1
+    assert job.stale_delivery_count <= get_settings().enrichment_max_auto_redispatches
+    pending_dupes = [r for r in rows if r.state == "pending"]
+    assert len(pending_dupes) <= 1
+
+
+def test_due_pending_row_prevents_stale_redispatch_duplication(session, tenant_id, monkeypatch):
+    """A job with an OPEN (pending) row is not stale-recovered: the existing
+    row republishes exactly once — no duplicate deliveries."""
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    job_id, _old_row = _stale_published_job(session, tenant_id)
+    open_row = _outbox_row(session, job_id, tenant_id, state="pending", attempts=0)
+    open_row.created_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=300)
+    session.commit()
+
+    published = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
+    )
+    result = reconcile_enrichment_dispatch()
+    assert result["stale_redispatched"] == 0
+    assert published == [str(job_id)]  # exactly one delivery
+    rows = session.execute(
+        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalars().all()
+    assert len(rows) == 2  # published history + the one open row; nothing new
+    session.refresh(open_row)
+    assert open_row.state == "published"
+
+
+# ---------------------------------------------------------------------------
+# M3 / P1+P2: bounded worker-loss re-arms (DB budget, no Celery setting)
+# ---------------------------------------------------------------------------
+
+
+def test_released_lease_increments_worker_loss_count_and_rearms(session, tenant_id, monkeypatch):
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    _, job_id = _persist_alert_with_job(
+        session, tenant_id, job_status="running", lease_expired=True
+    )
+    _outbox_row(session, job_id, tenant_id, state="published", attempts=1)
+
+    published = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
+    )
+    result = reconcile_enrichment_dispatch()
+    assert result["leases_released"] >= 1 and result["rearmed"] >= 1
+    job = session.get(EnrichmentJob, job_id)
+    session.refresh(job)
+    assert job.worker_loss_count == 1  # persisted, bounded budget
+    assert published == [str(job_id)]
+
+
+def test_worker_loss_ceiling_exhausts_instead_of_hot_requeue(session, tenant_id, monkeypatch):
+    """Past the redispatch ceiling the sweep stops re-arming and creates an
+    operator-visible exhausted row — a second sweep does NOTHING further
+    (no unbounded hot requeue loop)."""
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    _, job_id = _persist_alert_with_job(
+        session, tenant_id, job_status="running", lease_expired=True
+    )
+    job = session.get(EnrichmentJob, job_id)
+    job.worker_loss_count = get_settings().enrichment_max_auto_redispatches + 1
+    session.commit()
+    _outbox_row(session, job_id, tenant_id, state="published", attempts=1)
+
+    published = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
+    )
+    result = reconcile_enrichment_dispatch()
+    assert result["worker_loss_ceiling_hits"] >= 1
+    assert published == []
+    rows = session.execute(
+        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalars().all()
+    assert sorted(r.state for r in rows) == ["exhausted", "published"]
+
+    # Steady state: a further sweep neither requeues nor adds rows.
+    result2 = reconcile_enrichment_dispatch()
+    assert result2["rearmed"] == 0 and result2["worker_loss_ceiling_hits"] == 0
+    rows2 = session.execute(
+        select(func.count()).select_from(EnrichmentDispatchOutbox).where(
+            EnrichmentDispatchOutbox.job_id == job_id
+        )
+    ).scalar_one()
+    assert rows2 == 2
+
+
+# ---------------------------------------------------------------------------
+# M3 / P2: redrive budget reset, OS principal, concurrency, retention
+# ---------------------------------------------------------------------------
+
+
+def test_redrive_resets_redispatch_budgets_and_records_principal(session, tenant_id):
+    from app.ops.enrichment_redrive import redrive_outbox_row
+
+    _clean_outbox(session)
+    _, job_id = _persist_alert_with_job(session, tenant_id, job_status="pending")
+    job = session.get(EnrichmentJob, job_id)
+    job.worker_loss_count = 3
+    job.stale_delivery_count = 2
+    session.commit()
+    row = _outbox_row(session, job_id, tenant_id, state="exhausted", attempts=5)
+
+    outcome = redrive_outbox_row(
+        session,
+        requested_by="ops@example.test / incident-42",
+        reason="worker-loss storm exhausted this row; redriving after fix",
+        job_id=row.job_id,
+    )
+    assert outcome["status"] == "redriven"
+    session.commit()
+    session.refresh(job)
+    assert job.worker_loss_count == 0 and job.stale_delivery_count == 0
+    log = session.execute(
+        select(EnrichmentOutboxRedriveLog).where(
+            EnrichmentOutboxRedriveLog.outbox_row_id == row.id
+        )
+    ).scalar_one()
+    assert log.requested_by == "ops@example.test / incident-42"
+    assert log.executed_principal  # captured, non-empty
+    assert "@" in log.executed_principal  # user@host shape
+
+
+def test_redrive_two_connections_exactly_one_succeeds(session, tenant_id):
+    """Two operators redriving the same exhausted row concurrently: the
+    FOR UPDATE lock serializes them; the loser re-reads the committed state
+    and is refused WITHOUT a second audit row."""
+    import threading
+
+    from sqlalchemy import create_engine as _ce
+    from sqlalchemy.orm import sessionmaker as _sm
+
+    from app.ops.enrichment_redrive import redrive_outbox_row
+
+    _clean_outbox(session)
+    _, job_id = _persist_alert_with_job(session, tenant_id, job_status="pending")
+    row = _outbox_row(session, job_id, tenant_id, state="exhausted", attempts=5)
+
+    engine_b = _ce(_pg_url())
+    SessionB = _sm(bind=engine_b, expire_on_commit=False)
+    outcome_b = {}
+    started = threading.Event()
+
+    def _operator_b():
+        with SessionB() as sb:
+            started.set()
+            outcome_b["result"] = redrive_outbox_row(
+                sb,
+                requested_by="ops-b@example.test / incident-42",
+                reason="concurrent operator redrive attempt from session B",
+                outbox_row_id=row.id,
+            )
+
+    # Operator A: redrive and HOLD the transaction open (row-locked).
+    outcome_a = redrive_outbox_row(
+        session,
+        requested_by="ops-a@example.test / incident-42",
+        reason="first operator wins the lock and commits the redrive",
+        outbox_row_id=row.id,
+    )
+    assert outcome_a["status"] == "redriven"
+
+    thread_b = threading.Thread(target=_operator_b)
+    thread_b.start()
+    started.wait(timeout=10)
+    import time
+
+    time.sleep(1.0)  # B is now blocked on the row lock held by A
+    assert thread_b.is_alive(), "B should be blocked on A's FOR UPDATE lock"
+    session.commit()  # A commits; B unblocks and re-reads the state
+    thread_b.join(timeout=60)
+    engine_b.dispose()
+
+    assert outcome_b["result"]["status"] == "refused", outcome_b
+    assert "pending" in outcome_b["result"]["why"]
+    logs = session.execute(
+        select(EnrichmentOutboxRedriveLog).where(
+            EnrichmentOutboxRedriveLog.outbox_row_id == row.id
+        )
+    ).scalars().all()
+    assert len(logs) == 1  # exactly one audit record
+    assert logs[0].requested_by == "ops-a@example.test / incident-42"
+
+
+def test_redrive_log_survives_job_and_outbox_deletion(session, tenant_id):
+    """Retention decision: the redrive audit log references jobs/outbox rows
+    by PLAIN UUID (no FK). Deleting the job cascades its outbox rows away
+    but the audit record MUST survive for incident forensics."""
+    from app.ops.enrichment_redrive import redrive_outbox_row
+
+    _clean_outbox(session)
+    _, job_id = _persist_alert_with_job(session, tenant_id, job_status="pending")
+    row = _outbox_row(session, job_id, tenant_id, state="exhausted", attempts=5)
+
+    outcome = redrive_outbox_row(
+        session,
+        requested_by="auditor@example.test",
+        reason="retention probe: audit must outlive the job and its rows",
+        outbox_row_id=row.id,
+    )
+    assert outcome["status"] == "redriven"
+    session.commit()
+
+    job = session.get(EnrichmentJob, job_id)
+    session.delete(job)  # cascades: results + outbox rows
+    session.commit()
+
+    remaining_outbox = session.execute(
+        select(func.count())
+        .select_from(EnrichmentDispatchOutbox)
+        .where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalar_one()
+    assert remaining_outbox == 0
+    log = session.execute(
+        select(EnrichmentOutboxRedriveLog).where(
+            EnrichmentOutboxRedriveLog.job_id == job_id
+        )
+    ).scalars().all()
+    assert len(log) == 1  # survived
+    assert log[0].outbox_row_id == row.id
+    assert log[0].previous_state == "exhausted" and log[0].previous_attempts == 5

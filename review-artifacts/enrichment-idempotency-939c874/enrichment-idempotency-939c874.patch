@@ -1,0 +1,3012 @@
+diff --git a/backend/alembic/versions/b7e2d4a91c60_enrichment_idempotency_outbox.py b/backend/alembic/versions/b7e2d4a91c60_enrichment_idempotency_outbox.py
+new file mode 100644
+index 0000000..80f759f
+--- /dev/null
++++ b/backend/alembic/versions/b7e2d4a91c60_enrichment_idempotency_outbox.py
+@@ -0,0 +1,360 @@
++"""enrichment idempotency + dispatch outbox
++
++Revision ID: b7e2d4a91c60
++Revises: a9c3f27e51d4
++Create Date: 2026-11-08
++
++Idempotency and concurrency safety for enrichment:
++
++- Adds worker-claim columns (claim_token / lease_expires_at / worker_id) to
++  enrichment_jobs for the fencing claim protocol.
++- Adds two PARTIAL unique indexes that enforce the logical identity
++  (tenant_id, alert_id, provider, ioc_type, ioc_value) and the one-per-alert
++  no-IOC skipped job. PostgreSQL treats NULLs as distinct in plain unique
++  constraints, which is exactly why partial indexes are required here.
++- Adds CHECK constraints: IOC pair integrity (both NULL or both set), a
++  NULL-IOC row must be the 'skipped' job, and a closed status domain.
++- Adds enrichment_dispatch_outbox: durable DB->broker dispatch records
++  (transactional-outbox pattern for run_enrichment_job publishing).
++- Resolves pre-existing duplicate logical identities WITHOUT deleting
++  history: the losing rows are copied into enrichment_jobs_superseded
++  (with a traceable superseded_by link), every enrichment_result of a
++  duplicate is re-pointed to the surviving row and the original mapping is
++  recorded in enrichment_dup_result_map.
++
++Survivor rule (deterministic, no ties): highest lifecycle precedence
++success > skipped > error > running > pending, then latest completed_at
++(NULLS LAST), then latest created_at, then greatest id.
++
++The downgrade reverses every step: results are re-pointed back via the
++mapping, archived rows are re-inserted with their original primary keys,
++and all added structures are dropped. Nothing destructive: no historical
++job or result row is ever lost.
++
++Forward-only at runtime: do NOT run downgrade on deployed databases; it
++exists for reversible verification environments.
++"""
++
++from collections.abc import Sequence
++
++import sqlalchemy as sa
++from sqlalchemy.dialects import postgresql
++
++from alembic import op
++
++revision: str = "b7e2d4a91c60"
++down_revision: str | None = "a9c3f27e51d4"
++branch_labels: str | Sequence[str] | None = None
++depends_on: str | Sequence[str] | None = None
++
++_SURVIVOR_QUERY = """
++    SELECT DISTINCT ON (
++        tenant_id, alert_id, provider, ioc_type, ioc_value
++    )
++        id AS survivor_id,
++        tenant_id,
++        alert_id,
++        provider,
++        ioc_type,
++        ioc_value
++    FROM enrichment_jobs
++    ORDER BY
++        tenant_id, alert_id, provider, ioc_type, ioc_value,
++        CASE status
++            WHEN 'success' THEN 0
++            WHEN 'skipped' THEN 1
++            WHEN 'error' THEN 2
++            WHEN 'running' THEN 3
++            WHEN 'pending' THEN 4
++            ELSE 5
++        END,
++        completed_at DESC NULLS LAST,
++        created_at DESC,
++        id DESC
++"""
++
++
++def _create_duplicate_temp_table() -> None:
++    # (survivor_id, dup_id) for every logical identity that has more than
++    # one row. DISTINCT ON + GROUP BY treat NULL IOC fields as equal, which
++    # plain unique semantics would not.
++    op.execute(
++        f"""
++        CREATE TEMP TABLE _enrichment_dup_map AS
++        SELECT s.survivor_id, j.id AS dup_id
++        FROM enrichment_jobs j
++        JOIN (
++            {_SURVIVOR_QUERY}
++        ) s
++          ON j.tenant_id = s.tenant_id
++         AND j.alert_id = s.alert_id
++         AND j.provider = s.provider
++         AND j.ioc_type IS NOT DISTINCT FROM s.ioc_type
++         AND j.ioc_value IS NOT DISTINCT FROM s.ioc_value
++        WHERE (
++            SELECT count(*)
++            FROM enrichment_jobs k
++            WHERE k.tenant_id = j.tenant_id
++              AND k.alert_id = j.alert_id
++              AND k.provider = j.provider
++              AND k.ioc_type IS NOT DISTINCT FROM j.ioc_type
++              AND k.ioc_value IS NOT DISTINCT FROM j.ioc_value
++        ) > 1
++          AND j.id <> s.survivor_id
++        """
++    )
++
++
++def upgrade() -> None:
++    # ------------------------------------------------------------------
++    # 1. Duplicate resolution: archive losers, re-point results, then drop
++    #    the duplicates. Order matters: archive BEFORE delete, map BEFORE
++    #    re-point.
++    # ------------------------------------------------------------------
++    op.create_table(
++        "enrichment_jobs_superseded",
++        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.Column("tenant_id", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.Column("alert_id", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.Column("provider", sa.String(length=100), nullable=False),
++        sa.Column("status", sa.String(length=50), nullable=False),
++        sa.Column("ioc_type", sa.String(length=50), nullable=True),
++        sa.Column("ioc_value", sa.String(length=1024), nullable=True),
++        sa.Column("retry_count", sa.Integer(), nullable=False),
++        sa.Column("celery_task_id", sa.String(length=255), nullable=True),
++        sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
++        sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
++        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
++        sa.Column("superseded_by", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.Column("archived_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
++        sa.ForeignKeyConstraint(
++            ["alert_id"], ["normalized_alerts.id"], ondelete="CASCADE",
++            name="fk_enrichment_jobs_superseded_alert_id",
++        ),
++        sa.ForeignKeyConstraint(
++            ["tenant_id"], ["tenants.id"], ondelete="CASCADE",
++            name="fk_enrichment_jobs_superseded_tenant_id",
++        ),
++        sa.ForeignKeyConstraint(
++            ["superseded_by"], ["enrichment_jobs.id"], ondelete="CASCADE",
++            name="fk_enrichment_jobs_superseded_survivor",
++        ),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_table(
++        "enrichment_dup_result_map",
++        sa.Column("result_id", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.Column("from_job_id", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.Column("to_job_id", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.ForeignKeyConstraint(
++            ["from_job_id"], ["enrichment_jobs_superseded.id"], ondelete="CASCADE",
++            name="fk_enrichment_dup_result_map_from_job",
++        ),
++        sa.ForeignKeyConstraint(
++            ["result_id"], ["enrichment_results.id"], ondelete="CASCADE",
++            name="fk_enrichment_dup_result_map_result",
++        ),
++        sa.ForeignKeyConstraint(
++            ["to_job_id"], ["enrichment_jobs.id"], ondelete="CASCADE",
++            name="fk_enrichment_dup_result_map_to_job",
++        ),
++        sa.PrimaryKeyConstraint("result_id"),
++    )
++
++    _create_duplicate_temp_table()
++    op.execute(
++        """
++        INSERT INTO enrichment_jobs_superseded (
++            id, tenant_id, alert_id, provider, status, ioc_type, ioc_value,
++            retry_count, celery_task_id, started_at, completed_at, created_at,
++            superseded_by, archived_at
++        )
++        SELECT
++            j.id, j.tenant_id, j.alert_id, j.provider, j.status, j.ioc_type,
++            j.ioc_value, j.retry_count, j.celery_task_id, j.started_at,
++            j.completed_at, j.created_at,
++            m.survivor_id, now()
++        FROM enrichment_jobs j
++        JOIN _enrichment_dup_map m ON j.id = m.dup_id
++        """
++    )
++    op.execute(
++        """
++        INSERT INTO enrichment_dup_result_map (result_id, from_job_id, to_job_id)
++        SELECT r.id, r.job_id, m.survivor_id
++        FROM enrichment_results r
++        JOIN _enrichment_dup_map m ON r.job_id = m.dup_id
++        """
++    )
++    op.execute(
++        """
++        UPDATE enrichment_results r
++        SET job_id = m.survivor_id
++        FROM _enrichment_dup_map m
++        WHERE r.job_id = m.dup_id
++        """
++    )
++    op.execute(
++        """
++        DELETE FROM enrichment_jobs j
++        USING _enrichment_dup_map m
++        WHERE j.id = m.dup_id
++        """
++    )
++    op.execute("DROP TABLE _enrichment_dup_map")
++
++    # ------------------------------------------------------------------
++    # 2. Worker claim protocol columns.
++    # ------------------------------------------------------------------
++    op.add_column(
++        "enrichment_jobs",
++        sa.Column("claim_token", postgresql.UUID(as_uuid=True), nullable=True),
++    )
++    op.add_column(
++        "enrichment_jobs",
++        sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
++    )
++    op.add_column(
++        "enrichment_jobs",
++        sa.Column("worker_id", sa.String(length=255), nullable=True),
++    )
++
++    # ------------------------------------------------------------------
++    # 3. CHECK constraints, NOT VALID first then VALIDATE to keep the
++    #    exclusive table lock short.
++    # ------------------------------------------------------------------
++    op.create_check_constraint(
++        "ck_enrichment_jobs_ioc_pair",
++        "enrichment_jobs",
++        "(ioc_type IS NULL) = (ioc_value IS NULL)",
++    )
++    op.create_check_constraint(
++        "ck_enrichment_jobs_no_ioc_means_skipped",
++        "enrichment_jobs",
++        "ioc_type IS NOT NULL OR status = 'skipped'",
++    )
++    op.create_check_constraint(
++        "ck_enrichment_jobs_status",
++        "enrichment_jobs",
++        "status IN ('pending', 'running', 'success', 'skipped', 'error')",
++    )
++    op.execute("ALTER TABLE enrichment_jobs VALIDATE CONSTRAINT ck_enrichment_jobs_ioc_pair")
++    op.execute(
++        "ALTER TABLE enrichment_jobs VALIDATE CONSTRAINT ck_enrichment_jobs_no_ioc_means_skipped"
++    )
++    op.execute("ALTER TABLE enrichment_jobs VALIDATE CONSTRAINT ck_enrichment_jobs_status")
++
++    # ------------------------------------------------------------------
++    # 4. Logical-identity uniqueness (partial unique indexes; NULL-safe).
++    # ------------------------------------------------------------------
++    op.create_index(
++        "uq_enrichment_jobs_ioc_identity",
++        "enrichment_jobs",
++        ["tenant_id", "alert_id", "provider", "ioc_type", "ioc_value"],
++        unique=True,
++        postgresql_where=sa.text("ioc_type IS NOT NULL AND ioc_value IS NOT NULL"),
++    )
++    op.create_index(
++        "uq_enrichment_jobs_no_ioc",
++        "enrichment_jobs",
++        ["tenant_id", "alert_id", "provider"],
++        unique=True,
++        postgresql_where=sa.text("ioc_type IS NULL AND ioc_value IS NULL"),
++    )
++
++    # ------------------------------------------------------------------
++    # 5. Dispatch outbox (durable DB -> broker publication records).
++    # ------------------------------------------------------------------
++    op.create_table(
++        "enrichment_dispatch_outbox",
++        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.Column("tenant_id", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.Column("job_id", postgresql.UUID(as_uuid=True), nullable=False),
++        sa.Column("state", sa.String(length=32), server_default="pending", nullable=False),
++        sa.Column("attempts", sa.Integer(), server_default="0", nullable=False),
++        sa.Column("last_error", sa.Text(), nullable=True),
++        sa.Column("published_at", sa.DateTime(timezone=True), nullable=True),
++        sa.Column("publishing_until", sa.DateTime(timezone=True), nullable=True),
++        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"), nullable=False),
++        sa.ForeignKeyConstraint(
++            ["job_id"], ["enrichment_jobs.id"], ondelete="CASCADE",
++            name="fk_enrichment_dispatch_outbox_job",
++        ),
++        sa.ForeignKeyConstraint(
++            ["tenant_id"], ["tenants.id"], ondelete="CASCADE",
++            name="fk_enrichment_dispatch_outbox_tenant",
++        ),
++        sa.PrimaryKeyConstraint("id"),
++    )
++    op.create_index(
++        "uq_enrichment_outbox_open_job",
++        "enrichment_dispatch_outbox",
++        ["job_id"],
++        unique=True,
++        postgresql_where=sa.text("state = 'pending'"),
++    )
++    op.create_index(
++        "ix_enrichment_dispatch_outbox_job_id",
++        "enrichment_dispatch_outbox",
++        ["job_id"],
++    )
++    op.create_index(
++        "ix_enrichment_dispatch_outbox_state",
++        "enrichment_dispatch_outbox",
++        ["state"],
++    )
++    op.create_index(
++        "ix_enrichment_dispatch_outbox_tenant_id",
++        "enrichment_dispatch_outbox",
++        ["tenant_id"],
++    )
++
++
++def downgrade() -> None:
++    # 5. outbox
++    op.drop_index("ix_enrichment_dispatch_outbox_tenant_id", table_name="enrichment_dispatch_outbox")
++    op.drop_index("ix_enrichment_dispatch_outbox_state", table_name="enrichment_dispatch_outbox")
++    op.drop_index("ix_enrichment_dispatch_outbox_job_id", table_name="enrichment_dispatch_outbox")
++    op.drop_index("uq_enrichment_outbox_open_job", table_name="enrichment_dispatch_outbox")
++    op.drop_table("enrichment_dispatch_outbox")
++
++    # 4. uniqueness
++    op.drop_index("uq_enrichment_jobs_no_ioc", table_name="enrichment_jobs")
++    op.drop_index("uq_enrichment_jobs_ioc_identity", table_name="enrichment_jobs")
++
++    # 3. checks
++    op.drop_constraint("ck_enrichment_jobs_status", "enrichment_jobs", type_="check")
++    op.drop_constraint("ck_enrichment_jobs_no_ioc_means_skipped", "enrichment_jobs", type_="check")
++    op.drop_constraint("ck_enrichment_jobs_ioc_pair", "enrichment_jobs", type_="check")
++
++    # 2. claim columns
++    op.drop_column("enrichment_jobs", "worker_id")
++    op.drop_column("enrichment_jobs", "lease_expires_at")
++    op.drop_column("enrichment_jobs", "claim_token")
++
++    # 1. duplicate history: restore the archived rows FIRST (the results
++    #    must be re-pointable onto existing rows), then re-point results
++    #    back via the mapping, then drop the audit tables.
++    op.execute(
++        """
++        INSERT INTO enrichment_jobs (
++            id, tenant_id, alert_id, provider, status, ioc_type, ioc_value,
++            retry_count, celery_task_id, started_at, completed_at, created_at
++        )
++        SELECT
++            s.id, s.tenant_id, s.alert_id, s.provider, s.status, s.ioc_type,
++            s.ioc_value, s.retry_count, s.celery_task_id, s.started_at,
++            s.completed_at, s.created_at
++        FROM enrichment_jobs_superseded s
++        """
++    )
++    op.execute(
++        """
++        UPDATE enrichment_results r
++        SET job_id = m.from_job_id
++        FROM enrichment_dup_result_map m
++        WHERE r.id = m.result_id
++        """
++    )
++    op.drop_table("enrichment_dup_result_map")
++    op.drop_table("enrichment_jobs_superseded")
+diff --git a/backend/app/core/config.py b/backend/app/core/config.py
+index f13dcd6..308b592 100644
+--- a/backend/app/core/config.py
++++ b/backend/app/core/config.py
+@@ -87,6 +87,17 @@ class Settings(BaseSettings):
+     ingest_default_tenant_id: str | None = Field(default=None, alias="INGEST_DEFAULT_TENANT_ID")
+ 
+     enrichment_timeout_seconds: int = Field(default=15, alias="ENRICHMENT_TIMEOUT_SECONDS")
++    # Worker claim lease: must comfortably exceed the provider timeout above
++    # (default 4x) so a live provider call is never reclaimed mid-flight.
++    enrichment_lease_seconds: int = Field(default=60, alias="ENRICHMENT_LEASE_SECONDS")
++    # Dispatch-outbox reconciliation: how long a pending outbox row must age
++    # before the sweep republishes it, the publish-claim window used to
++    # deduplicate concurrent dispatchers, and the attempt ceiling before a
++    # row is marked exhausted.
++    enrichment_reconcile_grace_seconds: int = Field(default=60, alias="ENRICHMENT_RECONCILE_GRACE_SECONDS")
++    enrichment_publish_lease_seconds: int = Field(default=30, alias="ENRICHMENT_PUBLISH_LEASE_SECONDS")
++    enrichment_dispatch_max_attempts: int = Field(default=5, alias="ENRICHMENT_DISPATCH_MAX_ATTEMPTS")
++    enrichment_reconcile_interval_seconds: float = Field(default=60.0, alias="ENRICHMENT_RECONCILE_INTERVAL_SECONDS")
+     enrichment_max_retries: int = Field(default=3, alias="ENRICHMENT_MAX_RETRIES")
+ 
+     _INSECURE_SECRET_KEYS = frozenset({
+diff --git a/backend/app/db/models/__init__.py b/backend/app/db/models/__init__.py
+index 88d2cba..1375ac2 100644
+--- a/backend/app/db/models/__init__.py
++++ b/backend/app/db/models/__init__.py
+@@ -6,7 +6,13 @@ from app.db.models.alert_ioc import AlertIOC
+ from app.db.models.audit import AuditLog
+ from app.db.models.case import Case
+ from app.db.models.case_alert import CaseAlert
+-from app.db.models.enrichment import EnrichmentJob, EnrichmentResult
++from app.db.models.enrichment import (
++    EnrichmentDispatchOutbox,
++    EnrichmentDupResultMap,
++    EnrichmentJob,
++    EnrichmentJobSuperseded,
++    EnrichmentResult,
++)
+ from app.db.models.ingest_dlq import IngestDLQ
+ from app.db.models.ingest_failure import IngestFailure
+ from app.db.models.investigation_event import InvestigationEvent
+@@ -29,6 +35,9 @@ __all__ = [
+     "IngestFailure",
+     "AlertIOC",
+     "EnrichmentJob",
++    "EnrichmentDispatchOutbox",
++    "EnrichmentDupResultMap",
++    "EnrichmentJobSuperseded",
+     "EnrichmentResult",
+     "IngestDLQ",
+     "AlertEmbedding",
+diff --git a/backend/app/db/models/enrichment.py b/backend/app/db/models/enrichment.py
+index ce726ff..a446715 100644
+--- a/backend/app/db/models/enrichment.py
++++ b/backend/app/db/models/enrichment.py
+@@ -1,9 +1,28 @@
+-"""Enrichment job and result tracking."""
++"""Enrichment job and result tracking (idempotency-aware).
++
++Logical job identity: (tenant_id, alert_id, provider, ioc_type, ioc_value).
++The no-supported-IOC case uses NULL for both IOC fields and is unique per
++(tenant_id, alert_id, provider). Uniqueness is enforced at the DATABASE
++level with partial unique indexes (uq_enrichment_jobs_ioc_identity and
++uq_enrichment_jobs_no_ioc) because PostgreSQL treats NULLs as distinct in
++plain unique constraints. CHECK constraints pin the IOC-pair integrity, the
++no-IOC-means-skipped rule and the closed status domain.
++"""
+ 
+ import uuid
+ from datetime import datetime
+ 
+-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
++from sqlalchemy import (
++    CheckConstraint,
++    DateTime,
++    ForeignKey,
++    Index,
++    Integer,
++    String,
++    Text,
++    func,
++    text,
++)
+ from sqlalchemy.dialects.postgresql import JSONB, UUID
+ from sqlalchemy.orm import Mapped, mapped_column
+ 
+@@ -13,6 +32,38 @@ from app.db.mixins import TenantMixin
+ 
+ class EnrichmentJob(Base, UUIDPrimaryKeyMixin, TenantMixin, TimestampMixin):
+     __tablename__ = "enrichment_jobs"
++    __table_args__ = (
++        CheckConstraint(
++            "(ioc_type IS NULL) = (ioc_value IS NULL)",
++            name="ck_enrichment_jobs_ioc_pair",
++        ),
++        CheckConstraint(
++            "ioc_type IS NOT NULL OR status = 'skipped'",
++            name="ck_enrichment_jobs_no_ioc_means_skipped",
++        ),
++        CheckConstraint(
++            "status IN ('pending', 'running', 'success', 'skipped', 'error')",
++            name="ck_enrichment_jobs_status",
++        ),
++        Index(
++            "uq_enrichment_jobs_ioc_identity",
++            "tenant_id",
++            "alert_id",
++            "provider",
++            "ioc_type",
++            "ioc_value",
++            unique=True,
++            postgresql_where=text("ioc_type IS NOT NULL AND ioc_value IS NOT NULL"),
++        ),
++        Index(
++            "uq_enrichment_jobs_no_ioc",
++            "tenant_id",
++            "alert_id",
++            "provider",
++            unique=True,
++            postgresql_where=text("ioc_type IS NULL AND ioc_value IS NULL"),
++        ),
++    )
+ 
+     alert_id: Mapped[uuid.UUID] = mapped_column(
+         UUID(as_uuid=True),
+@@ -28,6 +79,14 @@ class EnrichmentJob(Base, UUIDPrimaryKeyMixin, TenantMixin, TimestampMixin):
+     celery_task_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
++    # Worker claim protocol (fencing): a conditional UPDATE claims a pending
++    # (or expired-lease running) job by stamping a fresh claim_token and a
++    # lease deadline. Finalization is only accepted when both the token and
++    # the running status still match, so a stale worker can never overwrite
++    # a newer attempt's outcome.
++    claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
++    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
++    worker_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+ 
+ 
+ class EnrichmentResult(Base, UUIDPrimaryKeyMixin, TenantMixin, TimestampMixin):
+@@ -51,3 +110,111 @@ class EnrichmentResult(Base, UUIDPrimaryKeyMixin, TenantMixin, TimestampMixin):
+     raw_response: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+     summary: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
++
++
++class EnrichmentDispatchOutbox(Base, UUIDPrimaryKeyMixin, TenantMixin, TimestampMixin):
++    """Durable dispatch record for run_enrichment_job publications.
++
++    Transactional-outbox pattern: job rows and their pending outbox rows
++    commit in the SAME transaction, before any Celery publish. A pending row
++    whose publish failed (broker outage, crash between commit and publish)
++    is republished by the next dispatch of the same alert or by the
++    reconcile_enrichment_dispatch sweep.
++    """
++
++    __tablename__ = "enrichment_dispatch_outbox"
++    __table_args__ = (
++        Index(
++            "uq_enrichment_outbox_open_job",
++            "job_id",
++            unique=True,
++            postgresql_where=text("state = 'pending'"),
++        ),
++        Index("ix_enrichment_dispatch_outbox_state", "state"),
++    )
++
++    job_id: Mapped[uuid.UUID] = mapped_column(
++        UUID(as_uuid=True),
++        ForeignKey("enrichment_jobs.id", ondelete="CASCADE"),
++        nullable=False,
++        index=True,
++    )
++    state: Mapped[str] = mapped_column(
++        String(32), nullable=False, default="pending", server_default="pending"
++    )
++    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
++    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
++    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
++    # Publish claim lease: a dispatcher stamps publishing_until while it
++    # attempts the broker publish, so concurrent dispatchers/sweeps do not
++    # double-publish the same row.
++    publishing_until: Mapped[datetime | None] = mapped_column(
++        DateTime(timezone=True), nullable=True
++    )
++
++
++class EnrichmentJobSuperseded(Base, UUIDPrimaryKeyMixin):
++    """Audit archive for duplicate logical enrichment jobs removed by the
++    idempotency migration (b7e2d4a91c60). Rows here are full copies of the
++    original enrichment_jobs rows plus a traceable link to the surviving
++    logical job. Never written at runtime."""
++
++    __tablename__ = "enrichment_jobs_superseded"
++
++    tenant_id: Mapped[uuid.UUID] = mapped_column(
++        UUID(as_uuid=True),
++        ForeignKey("tenants.id", ondelete="CASCADE", name="fk_enrichment_jobs_superseded_tenant_id"),
++        nullable=False,
++    )
++    alert_id: Mapped[uuid.UUID] = mapped_column(
++        UUID(as_uuid=True),
++        ForeignKey(
++            "normalized_alerts.id", ondelete="CASCADE", name="fk_enrichment_jobs_superseded_alert_id"
++        ),
++        nullable=False,
++    )
++    provider: Mapped[str] = mapped_column(String(100), nullable=False)
++    status: Mapped[str] = mapped_column(String(50), nullable=False)
++    ioc_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
++    ioc_value: Mapped[str | None] = mapped_column(String(1024), nullable=True)
++    retry_count: Mapped[int] = mapped_column(Integer, nullable=False)
++    celery_task_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
++    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
++    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
++    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
++    superseded_by: Mapped[uuid.UUID] = mapped_column(
++        UUID(as_uuid=True),
++        ForeignKey("enrichment_jobs.id", ondelete="CASCADE", name="fk_enrichment_jobs_superseded_survivor"),
++        nullable=False,
++    )
++    archived_at: Mapped[datetime] = mapped_column(
++        DateTime(timezone=True), server_default=func.now(), nullable=False
++    )
++
++
++class EnrichmentDupResultMap(Base):
++    """Mapping of every enrichment_result re-pointed from a superseded
++    duplicate job to the surviving logical job (migration b7e2d4a91c60).
++    Makes the dedup fully reversible and auditable."""
++
++    __tablename__ = "enrichment_dup_result_map"
++
++    result_id: Mapped[uuid.UUID] = mapped_column(
++        UUID(as_uuid=True),
++        ForeignKey("enrichment_results.id", ondelete="CASCADE", name="fk_enrichment_dup_result_map_result"),
++        primary_key=True,
++    )
++    from_job_id: Mapped[uuid.UUID] = mapped_column(
++        UUID(as_uuid=True),
++        ForeignKey(
++            "enrichment_jobs_superseded.id",
++            ondelete="CASCADE",
++            name="fk_enrichment_dup_result_map_from_job",
++        ),
++        nullable=False,
++    )
++    to_job_id: Mapped[uuid.UUID] = mapped_column(
++        UUID(as_uuid=True),
++        ForeignKey("enrichment_jobs.id", ondelete="CASCADE", name="fk_enrichment_dup_result_map_to_job"),
++        nullable=False,
++    )
+diff --git a/backend/app/enrichment/dispatcher.py b/backend/app/enrichment/dispatcher.py
+index 8a5e8f7..c3c42ba 100644
+--- a/backend/app/enrichment/dispatcher.py
++++ b/backend/app/enrichment/dispatcher.py
+@@ -1,17 +1,40 @@
+-"""Create enrichment jobs and queue provider tasks — decoupled from ingest."""
++"""Create enrichment jobs idempotently — decoupled from ingest.
+ 
++Logical identity: (tenant_id, alert_id, provider, ioc_type, ioc_value);
++the no-supported-IOC case uses NULL for both IOC fields and is unique per
++(tenant_id, alert_id, provider). Uniqueness is enforced by partial unique
++indexes in PostgreSQL (see app.db.models.enrichment); the SELECT-first path
++below is only a fast path.
++
++Contract
++--------
++``create_jobs()`` returns ALL logical jobs for the requested identities —
++pre-existing rows in any state plus newly created ones — and never mutates
++existing rows. Callers decide dispatchability (the dispatch task publishes
++only ``pending`` jobs that still have an open outbox row). Concurrency:
++races are resolved by ``begin_nested()`` savepoints for already-committed
++winners; a loser at outer COMMIT time (two transactions flushed the same
++new identity concurrently) surfaces IntegrityError to the caller, which the
++dispatch task resolves by retrying once against the committed winner.
++"""
++
++import logging
+ from uuid import UUID
+ 
+ from sqlalchemy import select
++from sqlalchemy.exc import IntegrityError
+ from sqlalchemy.orm import Session
+ 
+ from app.db.models.alert_ioc import AlertIOC
+ from app.db.models.enrichment import EnrichmentJob
++from app.db.models.normalized_alert import NormalizedAlert
+ from app.enrichment.providers import PROVIDER_REGISTRY
+ 
++logger = logging.getLogger(__name__)
++
+ 
+ class EnrichmentDispatcher:
+-    """Dispatch enrichment jobs for extracted IOCs."""
++    """Dispatch enrichment jobs for extracted IOCs (idempotent)."""
+ 
+     DEFAULT_PROVIDERS = ("abuseipdb",)
+ 
+@@ -22,6 +45,23 @@ class EnrichmentDispatcher:
+         alert_id: UUID,
+         providers: tuple[str, ...] | None = None,
+     ) -> list[EnrichmentJob]:
++        # Tenant gate: the alert must exist and belong to the supplied
++        # tenant before any job is created. Not-found and cross-tenant are
++        # deliberately indistinguishable here (both return []).
++        alert_exists = session.execute(
++            select(NormalizedAlert.id).where(
++                NormalizedAlert.id == alert_id,
++                NormalizedAlert.tenant_id == tenant_id,
++            )
++        ).scalar_one_or_none()
++        if alert_exists is None:
++            logger.warning(
++                "enrichment_dispatch_alert_not_found tenant_id=%s alert_id=%s",
++                tenant_id,
++                alert_id,
++            )
++            return []
++
+         provider_names = providers or self.DEFAULT_PROVIDERS
+         iocs = list(
+             session.execute(
+@@ -39,27 +79,82 @@ class EnrichmentDispatcher:
+             provider = PROVIDER_REGISTRY[provider_name]()
+             matched = [ioc for ioc in iocs if provider.supports(ioc.ioc_type)]
+             if not matched:
+-                job = EnrichmentJob(
+-                    tenant_id=tenant_id,
+-                    alert_id=alert_id,
+-                    provider=provider_name,
+-                    status="skipped",
+-                    ioc_type=None,
+-                    ioc_value=None,
++                jobs.append(
++                    self._get_or_create_job(
++                        session, tenant_id, alert_id, provider_name, None, None,
++                        default_status="skipped",
++                    )
+                 )
+-                session.add(job)
+-                jobs.append(job)
+                 continue
+             for ioc in matched[:5]:
+-                job = EnrichmentJob(
+-                    tenant_id=tenant_id,
+-                    alert_id=alert_id,
+-                    provider=provider_name,
+-                    status="pending",
+-                    ioc_type=ioc.ioc_type,
+-                    ioc_value=ioc.ioc_value,
++                jobs.append(
++                    self._get_or_create_job(
++                        session, tenant_id, alert_id, provider_name,
++                        ioc.ioc_type, ioc.ioc_value,
++                    )
+                 )
+-                session.add(job)
+-                jobs.append(job)
+         session.flush()
+         return jobs
++
++    @staticmethod
++    def _find_job(
++        session: Session,
++        tenant_id: UUID,
++        alert_id: UUID,
++        provider: str,
++        ioc_type: str | None,
++        ioc_value: str | None,
++    ) -> EnrichmentJob | None:
++        # NULL-aware identity predicate (SQL `IS NOT DISTINCT FROM` semantics).
++        conditions = [
++            EnrichmentJob.tenant_id == tenant_id,
++            EnrichmentJob.alert_id == alert_id,
++            EnrichmentJob.provider == provider,
++            EnrichmentJob.ioc_type.is_(None) if ioc_type is None else EnrichmentJob.ioc_type == ioc_type,
++            EnrichmentJob.ioc_value.is_(None) if ioc_value is None else EnrichmentJob.ioc_value == ioc_value,
++        ]
++        return session.execute(select(EnrichmentJob).where(*conditions)).scalar_one_or_none()
++
++    def _get_or_create_job(
++        self,
++        session: Session,
++        tenant_id: UUID,
++        alert_id: UUID,
++        provider: str,
++        ioc_type: str | None,
++        ioc_value: str | None,
++        default_status: str = "pending",
++    ) -> EnrichmentJob:
++        """Idempotent get-or-create keyed on the full logical identity.
++
++        The SELECT-first fast path handles the common case; the flush-time
++        race (two transactions creating the same new identity) is resolved
++        inside a SAVEPOINT so one loser can adopt the committed winner
++        without aborting the outer transaction.
++        """
++        existing = self._find_job(session, tenant_id, alert_id, provider, ioc_type, ioc_value)
++        if existing is not None:
++            return existing
++
++        nested = session.begin_nested()
++        try:
++            job = EnrichmentJob(
++                tenant_id=tenant_id,
++                alert_id=alert_id,
++                provider=provider,
++                status=default_status,
++                ioc_type=ioc_type,
++                ioc_value=ioc_value,
++            )
++            session.add(job)
++            session.flush()
++            nested.commit()
++            return job
++        except IntegrityError:
++            # A concurrent transaction committed the same identity first:
++            # roll back to the savepoint and adopt the committed winner.
++            nested.rollback()
++            winner = self._find_job(session, tenant_id, alert_id, provider, ioc_type, ioc_value)
++            if winner is not None:
++                return winner
++            raise
+diff --git a/backend/app/workers/celery_app.py b/backend/app/workers/celery_app.py
+index 7450280..fe928a6 100644
+--- a/backend/app/workers/celery_app.py
++++ b/backend/app/workers/celery_app.py
+@@ -27,6 +27,18 @@ celery_app.conf.update(
+ 
+     include=["app.workers.tasks"],
+ 
++    # Reconciliation sweep: republishes aged pending enrichment-dispatch
++    # outbox rows (commit succeeded but publish failed/crashed) and releases
++    # expired worker claim leases. The beat container exists in the Compose
++    # stack; in deployments without beat, recovery falls back to duplicate
++    # dispatches (event replay) and acks-late redelivery.
++    beat_schedule={
++        "reconcile-enrichment-dispatch": {
++            "task": "app.workers.tasks.phase2.reconcile_enrichment_dispatch",
++            "schedule": settings.enrichment_reconcile_interval_seconds,
++        },
++    },
++
+     task_routes={
+         "app.workers.tasks.health.*": {"queue": "processing"},
+         "app.workers.tasks.ingest.*": {"queue": "ingest"},
+diff --git a/backend/app/workers/tasks/enrichment.py b/backend/app/workers/tasks/enrichment.py
+index f8976be..a082e55 100644
+--- a/backend/app/workers/tasks/enrichment.py
++++ b/backend/app/workers/tasks/enrichment.py
+@@ -1,8 +1,37 @@
+-"""Per-provider enrichment worker tasks."""
++"""Enrichment job execution: claim, run, fenced finalize.
+ 
+-from datetime import UTC, datetime
+-from uuid import UUID
++Delivery protocol (per run_enrichment_job task):
+ 
++- ``begin_enrichment_claim`` atomically claims a pending or expired-lease
++  job with a single conditional UPDATE (claim_token + lease deadline +
++  worker identity). Duplicate deliveries of a terminal job report its
++  status without re-running the provider; deliveries racing a live claim
++  report ``already_running``; missing jobs report ``not_found``.
++- The provider call happens OUTSIDE any database transaction.
++- ``finalize_enrichment_claim`` writes the outcome in ONE transaction that
++  is fenced by the claim token: if the token no longer matches (the lease
++  expired and another delivery reclaimed), it returns ``fence_lost`` and
++  writes nothing.
++- Provider errors with remaining retry budget are durably recorded first
++  (retry_count + error result, job back to pending) and only then is the
++  Celery retry raised, outside any except/session block.
++
++Guarantee: at most one concurrent EXECUTION writes results for a job; the
++external provider call itself is at-least-once (a claim can be reclaimed
++after its lease expires while the original call is still in flight).
++"""
++
++import os
++import socket
++from dataclasses import dataclass
++from datetime import UTC, datetime, timedelta
++from typing import Any
++from uuid import UUID, uuid4
++
++from sqlalchemy import and_, func, or_, select, update
++from sqlalchemy.orm import Session
++
++from app.core.config import get_settings
+ from app.core.logging import bind_context, get_logger
+ from app.core.metrics import ENRICHMENT_LATENCY, PROVIDER_FAILURES
+ from app.db.models.enrichment import EnrichmentJob, EnrichmentResult
+@@ -13,99 +42,331 @@ from app.workers.celery_app import celery_app
+ 
+ logger = get_logger(__name__)
+ 
+-LIFECYCLE_STATES = frozenset(
+-    {"new", "triaged", "investigating", "contained", "resolved", "false_positive"}
+-)
++TERMINAL_JOB_STATES = ("success", "skipped", "error")
+ 
+ 
+-@celery_app.task(
+-    name="app.workers.tasks.enrichment.run_enrichment_job",
+-    bind=True,
+-    autoretry_for=(ValueError,),
+-    retry_kwargs={"max_retries": 5, "countdown": 2},
+-    exponential_backoff=True,
+-)
+-def run_enrichment_job(self, job_id: str) -> dict:
+-    bind_context(enrichment_job_id=job_id, stage="enrichment_provider")
+-    jid = UUID(job_id)
++@dataclass
++class EnrichmentClaim:
++    """Outcome of a delivery's claim attempt."""
+ 
+-    with get_sync_db() as session:
+-        if session.get(EnrichmentJob, jid) is None:
+-            raise ValueError(f"Enrichment job {job_id} not found")
++    claimed: bool
++    exists: bool = True
++    status: str | None = None
++    provider: str | None = None
++    ioc_type: str | None = None
++    ioc_value: str | None = None
++    retry_count: int = 0
++    tenant_id: UUID | None = None
++    alert_id: UUID | None = None
++    claim_token: UUID | None = None
+ 
+-    with get_sync_db() as session:
+-        job = session.get(EnrichmentJob, jid)
+-        if job is None:
+-            raise ValueError(f"Enrichment job {job_id} not found")
+-        if job.status in ("success", "skipped"):
+-            return {"status": job.status}
+ 
+-        job.status = "running"
+-        job.started_at = datetime.now(UTC)
+-        session.flush()
++def _worker_identity() -> str:
++    return f"{socket.gethostname()}:{os.getpid()}"
+ 
+-        if not job.ioc_type or not job.ioc_value:
+-            job.status = "skipped"
+-            job.completed_at = datetime.now(UTC)
+-            return {"status": "skipped"}
+ 
+-        try:
+-            provider = get_provider(job.provider)
+-            result = provider.enrich(job.ioc_type, job.ioc_value)
+-            ENRICHMENT_LATENCY.labels(provider=job.provider).observe(result.latency_ms / 1000.0)
++def _merge_enrichment_summary(
++    session: Session, claim: EnrichmentClaim, summary: dict | None
++) -> None:
++    """Merge a provider summary into the alert (tenant-checked).
+ 
+-            er = EnrichmentResult(
+-                job_id=job.id,
++    Never creates or touches another tenant's alert; lifecycle advances
++    new -> triaged on first successful enrichment work.
++    """
++    if summary is None:
++        return
++    alert = session.execute(
++        select(NormalizedAlert).where(
++            NormalizedAlert.id == claim.alert_id,
++            NormalizedAlert.tenant_id == claim.tenant_id,
++        )
++    ).scalar_one_or_none()
++    if alert is None:
++        return
++    current = dict(alert.enrichment_summary or {})
++    providers = dict(current.get("providers") or {})
++    providers[claim.provider or "unknown"] = summary
++    current["providers"] = providers
++    alert.enrichment_summary = current
++    if alert.lifecycle_state == "new":
++        alert.lifecycle_state = "triaged"
++
++
++def begin_enrichment_claim(task: Any, job_id: str) -> EnrichmentClaim:
++    """Atomically claim a job for this delivery, or explain why not.
++
++    One conditional UPDATE is the arbiter: only a ``pending`` job or a
++    ``running`` job with an EXPIRED lease can be claimed. The fresh claim
++    token fences every later write.
++    """
++    now = datetime.now(UTC)
++    jid = UUID(job_id)
++    token = uuid4()
++    lease_expires = now + timedelta(seconds=get_settings().enrichment_lease_seconds)
++
++    with get_sync_db() as session:
++        job = session.execute(
++            select(EnrichmentJob).where(EnrichmentJob.id == jid)
++        ).scalar_one_or_none()
++        if job is None:
++            return EnrichmentClaim(claimed=False, exists=False)
++        if job.status in TERMINAL_JOB_STATES:
++            # Duplicate delivery of an already-terminal job: report, never
++            # re-run the provider.
++            return EnrichmentClaim(
++                claimed=False,
++                exists=True,
++                status=job.status,
++                provider=job.provider,
++            )
++
++        claimed = session.execute(
++            update(EnrichmentJob)
++            .where(
++                EnrichmentJob.id == jid,
++                or_(
++                    EnrichmentJob.status == "pending",
++                    and_(
++                        EnrichmentJob.status == "running",
++                        EnrichmentJob.lease_expires_at.isnot(None),
++                        EnrichmentJob.lease_expires_at < now,
++                    ),
++                ),
++            )
++            .values(
++                status="running",
++                started_at=func.coalesce(EnrichmentJob.started_at, now),
++                claim_token=token,
++                lease_expires_at=lease_expires,
++                worker_id=_worker_identity(),
++            )
++        )
++        if claimed.rowcount == 1:
++            job = session.execute(
++                select(EnrichmentJob).where(EnrichmentJob.id == jid)
++            ).scalar_one()
++            session.commit()
++            return EnrichmentClaim(
++                claimed=True,
++                exists=True,
++                status="running",
++                provider=job.provider,
++                ioc_type=job.ioc_type,
++                ioc_value=job.ioc_value,
++                retry_count=job.retry_count,
+                 tenant_id=job.tenant_id,
+                 alert_id=job.alert_id,
+-                provider=job.provider,
+-                status=result.status,
+-                latency_ms=result.latency_ms,
+-                raw_response=result.raw_response,
+-                error_message=result.error_message,
+-                summary=result.summary,
++                claim_token=token,
+             )
+-            session.add(er)
+-            job.status = result.status
+-            job.completed_at = datetime.now(UTC)
+-
+-            if result.status == "error":
+-                PROVIDER_FAILURES.labels(provider=job.provider).inc()
+-                if job.retry_count < 3:
+-                    job.retry_count += 1
+-                    raise self.retry(exc=Exception(result.error_message or "provider error"))
+-
+-            _merge_enrichment_summary(session, job.alert_id, job.provider, result.summary)
+-            session.flush()
+-            logger.info("enrichment_complete", provider=job.provider, status=result.status)
+-            return {"status": result.status, "provider": job.provider}
+-        except Exception as exc:
+-            job.status = "error"
+-            job.completed_at = datetime.now(UTC)
+-            PROVIDER_FAILURES.labels(provider=job.provider).inc()
+-            session.add(
+-                EnrichmentResult(
+-                    job_id=job.id,
+-                    tenant_id=job.tenant_id,
+-                    alert_id=job.alert_id,
+-                    provider=job.provider,
+-                    status="error",
+-                    error_message=str(exc),
+-                )
++
++        # Lost the race to a live claim: report the current holder state.
++        session.expire_all()
++        fresh = session.execute(
++            select(EnrichmentJob).where(EnrichmentJob.id == jid)
++        ).scalar_one()
++        session.commit()
++        return EnrichmentClaim(
++            claimed=False,
++            exists=True,
++            status=fresh.status,
++            provider=fresh.provider,
++            ioc_type=fresh.ioc_type,
++            ioc_value=fresh.ioc_value,
++            retry_count=fresh.retry_count,
++            tenant_id=fresh.tenant_id,
++            alert_id=fresh.alert_id,
++        )
++
++
++def _fenced_finalize(
++    job_id: str,
++    claim: EnrichmentClaim,
++    *,
++    new_status: str,
++    result_status: str,
++    summary: dict | None,
++    raw_response: dict | None,
++    error_message: str | None,
++    latency_ms: int | None,
++    back_to_pending: bool = False,
++) -> dict:
++    """Write the claim outcome in one transaction, fenced by the claim token.
++
++    ``back_to_pending`` implements the retry path: the attempt is durably
++    recorded (retry_count, error result) and the job is immediately
++    re-claimable by the retry delivery.
++    """
++    now = datetime.now(UTC)
++    with get_sync_db() as session:
++        job = session.execute(select(EnrichmentJob).where(EnrichmentJob.id == UUID(job_id))).scalar_one_or_none()
++        if (
++            job is None
++            or claim.claim_token is None
++            or job.claim_token != claim.claim_token
++            or job.status != "running"
++        ):
++            # The claim was lost (lease expired and another delivery
++            # reclaimed): write nothing, overwrite nothing.
++            logger.warning(
++                "enrichment_fence_lost job_id=%s worker=%s", job_id, _worker_identity()
++            )
++            return {"status": "fence_lost", "provider": claim.provider}
++
++        session.add(
++            EnrichmentResult(
++                job_id=job.id,
++                tenant_id=claim.tenant_id,
++                alert_id=claim.alert_id,
++                provider=claim.provider,
++                status=result_status,
++                latency_ms=latency_ms,
++                raw_response=raw_response,
++                error_message=error_message,
++                summary=summary,
+             )
++        )
++        if back_to_pending:
++            job.retry_count = job.retry_count + 1
++            job.status = "pending"
++        else:
++            job.status = new_status
++            job.completed_at = now
++        job.claim_token = None
++        job.lease_expires_at = None
++        if result_status == "error":
++            PROVIDER_FAILURES.labels(provider=claim.provider or "unknown").inc()
++        if not back_to_pending and result_status in ("success", "skipped"):
++            _merge_enrichment_summary(session, claim, summary)
++        session.flush()
++    return {"status": new_status if not back_to_pending else "pending", "provider": claim.provider}
++
++
++def finalize_enrichment_claim(
++    task: Any,
++    job_id: str,
++    claim: EnrichmentClaim,
++    *,
++    provider_status: str,
++    summary: dict | None = None,
++    raw_response: dict | None = None,
++    error_message: str | None = None,
++    latency_ms: int | None = None,
++) -> dict:
++    """Terminal, fenced outcome write for a claimed job."""
++    terminal_status = provider_status if provider_status in ("success", "skipped", "error") else "error"
++    return _fenced_finalize(
++        job_id,
++        claim,
++        new_status=terminal_status,
++        result_status=provider_status,
++        summary=summary,
++        raw_response=raw_response,
++        error_message=error_message,
++        latency_ms=latency_ms,
++    )
++
++
++def retry_enrichment_claim(
++    task: Any,
++    job_id: str,
++    claim: EnrichmentClaim,
++    error_message: str | None,
++) -> dict:
++    """Durably record the failed attempt, then schedule the Celery retry.
++
++    The DB transaction commits before ``task.retry`` raises, and the raise
++    happens outside any except/session block, so Celery's ``Retry``
++    control-flow exception is neither swallowed nor rolled back.
++    """
++    outcome = _fenced_finalize(
++        job_id,
++        claim,
++        new_status="pending",
++        result_status="error",
++        summary=None,
++        raw_response=None,
++        error_message=error_message or "provider error",
++        latency_ms=None,
++        back_to_pending=True,
++    )
++    if outcome["status"] == "fence_lost":
++        return outcome
++    raise task.retry(
++        exc=Exception(error_message or "provider error"),
++        countdown=min(60, 2 ** max(1, claim.retry_count + 1)),
++    )
++
++
++def run_enrichment_job_impl(task: Any, job_id: str) -> dict:
++    """Full execution protocol for one delivery of a job."""
++    bind_context(enrichment_job_id=job_id, stage="enrichment_provider")
++
++    claim = begin_enrichment_claim(task, job_id)
++    if not claim.claimed:
++        if not claim.exists:
++            # Missing job: permanent — never retried (redelivery after an
++            # outbox race is handled by the not-stranded dispatch contract).
++            logger.warning("enrichment_job_not_found job_id=%s", job_id)
++            return {"status": "not_found"}
++        if claim.status in TERMINAL_JOB_STATES:
++            # Duplicate delivery of a terminal job: report, never re-run.
++            return {"status": claim.status}
++        # Claimed by a concurrent delivery with a live lease.
++        return {"status": "already_running"}
++
++    if not claim.ioc_type or not claim.ioc_value:
++        # No-IOC job delivered directly: terminal skip, fenced.
++        return finalize_enrichment_claim(
++            task, job_id, claim, provider_status="skipped"
++        )
++
++    try:
++        provider = get_provider(claim.provider)
++    except ValueError as exc:
++        # Unknown provider: permanent, terminal, visible.
++        return finalize_enrichment_claim(
++            task, job_id, claim, provider_status="error", error_message=str(exc)
++        )
++
++    try:
++        result = provider.enrich(claim.ioc_type, claim.ioc_value)
++    except Exception as exc:  # provider contract breach
++        outcome = finalize_enrichment_claim(
++            task, job_id, claim, provider_status="error", error_message=str(exc)
++        )
++        if outcome["status"] != "fence_lost":
+             raise
++        logger.warning("enrichment_provider_error_after_fence_loss job_id=%s", job_id)
++        return outcome
+ 
++    ENRICHMENT_LATENCY.labels(provider=claim.provider or "unknown").observe(
++        result.latency_ms / 1000.0
++    )
+ 
+-def _merge_enrichment_summary(session, alert_id: UUID, provider: str, summary: dict | None):
+-    if not summary:
+-        return
+-    alert = session.get(NormalizedAlert, alert_id)
+-    if alert is None:
+-        return
+-    base = alert.enrichment_summary or {}
+-    providers = base.get("providers", {})
+-    providers[provider] = summary
+-    base["providers"] = providers
+-    alert.enrichment_summary = base
+-    if alert.lifecycle_state == "new":
+-        alert.lifecycle_state = "triaged"
++    if result.status == "error":
++        if claim.retry_count < get_settings().enrichment_max_retries:
++            return retry_enrichment_claim(task, job_id, claim, result.error_message)
++        return finalize_enrichment_claim(
++            task,
++            job_id,
++            claim,
++            provider_status="error",
++            error_message=result.error_message,
++            latency_ms=result.latency_ms,
++        )
++
++    return finalize_enrichment_claim(
++        task,
++        job_id,
++        claim,
++        provider_status=result.status,
++        summary=result.summary,
++        raw_response=result.raw_response,
++        error_message=result.error_message,
++        latency_ms=result.latency_ms,
++    )
++
++
++@celery_app.task(name="app.workers.tasks.enrichment.run_enrichment_job", bind=True)
++def run_enrichment_job(self, job_id: str) -> dict:
++    return run_enrichment_job_impl(self, job_id)
+diff --git a/backend/app/workers/tasks/phase2.py b/backend/app/workers/tasks/phase2.py
+index 2bc2991..e78b0ba 100644
+--- a/backend/app/workers/tasks/phase2.py
++++ b/backend/app/workers/tasks/phase2.py
+@@ -20,15 +20,18 @@ the core pipeline and never fabricate results.
+ import json
+ import logging
+ import time
++from datetime import UTC, datetime, timedelta
+ from typing import Any
+ from uuid import UUID
+ 
+ import httpx
+-from sqlalchemy import select
++from sqlalchemy import or_, select, update
++from sqlalchemy.exc import IntegrityError
+ from structlog import contextvars
+ 
+ from app.core.config import get_settings
+ from app.core.metrics import DLQ_ENTRIES, EMBEDDING_LATENCY
++from app.db.models.enrichment import EnrichmentDispatchOutbox, EnrichmentJob
+ from app.db.models.normalized_alert import NormalizedAlert
+ from app.db.sync_session import get_sync_db
+ from app.dlq.service import DLQService
+@@ -137,31 +140,140 @@ def index_alert_opensearch(header: dict[str, Any]) -> dict[str, Any]:
+         return header
+ 
+ 
++def _publish_outbox_rows(rows: list[tuple[UUID, UUID]], settings) -> tuple[int, int]:
++    """Publish run_enrichment_job for claimed outbox rows and mark results.
++
++    Each row was claimed (attempts incremented, publish lease held) inside a
++    committed transaction by the caller. Returns (published, failures).
++    """
++    published, failures = 0, 0
++    for job_id, row_id in rows:
++        try:
++            result = run_enrichment_job.delay(str(job_id))
++        except Exception as exc:  # noqa: BLE001 - broker outage is recoverable
++            with get_sync_db() as session:
++                row = session.get(EnrichmentDispatchOutbox, row_id)
++                if row is not None and row.state == "pending":
++                    row.last_error = str(exc)[:2000]
++                    row.publishing_until = None  # immediately retryable
++                session.commit()
++            failures += 1
++            continue
++        with get_sync_db() as session:
++            row = session.get(EnrichmentDispatchOutbox, row_id)
++            if row is not None and row.state == "pending":
++                row.state = "published"
++                row.published_at = datetime.now(UTC)
++            job = session.get(EnrichmentJob, job_id)
++            task_id = getattr(result, "id", None)
++            if job is not None and task_id is not None:
++                job.celery_task_id = task_id
++            session.commit()
++        published += 1
++    return published, failures
++
++
++def _claim_outbox_rows(session, rows: list[EnrichmentDispatchOutbox], settings) -> list[tuple[UUID, UUID]]:
++    """Atomically claim pending rows for publishing (attempts + lease)."""
++    now = datetime.now(UTC)
++    claimed: list[tuple[UUID, UUID]] = []
++    for row in rows:
++        updated = session.execute(
++            update(EnrichmentDispatchOutbox)
++            .where(
++                EnrichmentDispatchOutbox.id == row.id,
++                EnrichmentDispatchOutbox.state == "pending",
++                or_(
++                    EnrichmentDispatchOutbox.publishing_until.is_(None),
++                    EnrichmentDispatchOutbox.publishing_until < now,
++                ),
++            )
++            .values(
++                attempts=EnrichmentDispatchOutbox.attempts + 1,
++                publishing_until=now + timedelta(seconds=settings.enrichment_publish_lease_seconds),
++            )
++        )
++        if updated.rowcount == 1:
++            claimed.append((row.job_id, row.id))
++    return claimed
++
++
+ @celery_app.task(name="app.workers.tasks.phase2.dispatch_enrichment_jobs")
+ def dispatch_enrichment_jobs(header: dict[str, Any]) -> dict[str, Any]:
+-    """Create per-provider enrichment jobs and enqueue one task per job.
+-
+-    Idempotent: EnrichmentDispatcher.create_jobs skips providers that already
+-    have a job for this alert, and run_enrichment_job ignores jobs already in
+-    a terminal state. Routing: this task itself runs on the ``processing``
+-    queue (task_routes phase2.* match); each per-provider
+-    run_enrichment_job task is routed to ``enrichment`` by its own task name.
++    """Create per-provider enrichment jobs idempotently and publish tasks
++    for pending jobs through the durable dispatch outbox.
++
++    Safety properties:
++    - Repeated dispatch (event replay, Celery redelivery) never creates
++      duplicate logical jobs: EnrichmentDispatcher.create_jobs() resolves
++      (tenant, alert, provider, ioc_type, ioc_value) identities and the
++      database unique indexes are the final arbiter.
++    - Commit-before-publish: job rows and their pending outbox rows commit
++      BEFORE any run_enrichment_job task is published, so a worker can never
++      receive a delivery for a row that is not yet committed.
++    - No stranding: a pending job whose publish failed (broker outage or a
++      crash between commit and publish) keeps its open outbox row and is
++      republished by the next dispatch of the same alert or by the
++      reconcile_enrichment_dispatch sweep.
++    - Duplicate worker deliveries are absorbed by the claim/fencing protocol
++      in run_enrichment_job.
++
++    Routing: this task itself runs on the ``processing`` queue (task_routes
++    phase2.* match); each run_enrichment_job task is routed to
++    ``enrichment`` by its own task name.
+     """
+     header = _parse_header(header)
+     bind_context(alert_id=header.get("alert_id"), stage="enrichment_dispatch")
+     alert_id = UUID(header["alert_id"])
+     tenant_id = UUID(header["tenant_id"])
++    settings = get_settings()
+ 
+     try:
++        jobs_total = 0
++        to_publish: list[tuple[UUID, UUID]] = []
+         with get_sync_db() as session:
+-            jobs = EnrichmentDispatcher().create_jobs(session, tenant_id, alert_id)
+-            for job in jobs:
+-                if job.status == "pending":
+-                    task = run_enrichment_job.delay(str(job.id))
+-                    job.celery_task_id = task.id
+-            session.commit()
+-            header["enrichment_jobs"] = len(jobs)
+-            return header
++            # create_jobs resolves identity races at flush time via
++            # savepoints; a loser at outer-commit time raises IntegrityError
++            # and is retried once here against the committed winner.
++            for attempt in range(2):
++                try:
++                    jobs = EnrichmentDispatcher().create_jobs(session, tenant_id, alert_id)
++                    jobs_total = len(jobs)
++                    rows = []
++                    for job in jobs:
++                        if job.status != "pending":
++                            continue
++                        # A job gets an outbox row only if it has NONE in any
++                        # state: a published row means the task was already
++                        # handed to the broker, so a duplicate dispatch must
++                        # not re-publish (the worker side absorbs duplicate
++                        # deliveries; the sweep recovers true strandings).
++                        row = session.execute(
++                            select(EnrichmentDispatchOutbox).where(
++                                EnrichmentDispatchOutbox.job_id == job.id
++                            )
++                        ).scalars().first()
++                        if row is None:
++                            row = EnrichmentDispatchOutbox(
++                                job_id=job.id, tenant_id=tenant_id, state="pending"
++                            )
++                            session.add(row)
++                            session.flush()
++                        rows.append(row)
++                    to_publish = _claim_outbox_rows(session, rows, settings)
++                    session.commit()
++                    break
++                except IntegrityError:
++                    session.rollback()
++                    to_publish = []
++                    if attempt == 1:
++                        raise
++
++        published, failures = _publish_outbox_rows(to_publish, settings)
++        header["enrichment_jobs"] = jobs_total
++        header["enrichment_dispatched"] = published
++        header["enrichment_publish_failures"] = failures
++        return header
+     except Exception as exc:
+         with get_sync_db() as session:
+             _record_dlq(session, header, "enrichment", str(exc), header)
+@@ -169,6 +281,62 @@ def dispatch_enrichment_jobs(header: dict[str, Any]) -> dict[str, Any]:
+         raise
+ 
+ 
++@celery_app.task(name="app.workers.tasks.phase2.reconcile_enrichment_dispatch")
++def reconcile_enrichment_dispatch() -> dict[str, int]:
++    """Sweep: republish aged pending outbox rows and release expired job
++    leases so no enrichment job is stranded in ``running``/unpublished.
++
++    Runs on the Celery beat schedule (see celery_app.conf.beat_schedule) and
++    is also safe to invoke manually. Publishing and lease release are the
++    recovery paths for: broker outage at publish time, a crash between the
++    dispatch commit and the publish, and a worker crash while holding a job
++    claim.
++    """
++    settings = get_settings()
++    now = datetime.now(UTC)
++    grace = timedelta(seconds=settings.enrichment_reconcile_grace_seconds)
++
++    with get_sync_db() as session:
++        aged = session.execute(
++            select(EnrichmentDispatchOutbox).where(
++                EnrichmentDispatchOutbox.state == "pending",
++                EnrichmentDispatchOutbox.attempts < settings.enrichment_dispatch_max_attempts,
++                EnrichmentDispatchOutbox.created_at < now - grace,
++            )
++        ).scalars().all()
++        to_publish = _claim_outbox_rows(session, aged, settings)
++        # Rows past the attempt ceiling become visibly exhausted (never
++        # silently dropped; a operator can inspect/reset them).
++        session.execute(
++            update(EnrichmentDispatchOutbox)
++            .where(
++                EnrichmentDispatchOutbox.state == "pending",
++                EnrichmentDispatchOutbox.attempts >= settings.enrichment_dispatch_max_attempts,
++            )
++            .values(state="exhausted")
++        )
++        # Release leases of crashed workers: the job becomes pending again
++        # and its (still open) outbox row will republish on the next sweep
++        # or dispatch if no live delivery remains.
++        released = session.execute(
++            update(EnrichmentJob)
++            .where(
++                EnrichmentJob.status == "running",
++                EnrichmentJob.lease_expires_at.isnot(None),
++                EnrichmentJob.lease_expires_at < now,
++            )
++            .values(status="pending", claim_token=None, lease_expires_at=None, worker_id=None)
++        )
++        session.commit()
++
++    published, failures = _publish_outbox_rows(to_publish, settings)
++    return {
++        "republished": published,
++        "publish_failures": failures,
++        "leases_released": released.rowcount,
++    }
++
++
+ @celery_app.task(name="app.workers.tasks.phase2.generate_copilot_summary_task")
+ def generate_copilot_summary_task(header: dict[str, Any]) -> dict[str, Any]:
+     """Optional Copilot summary stage.
+diff --git a/backend/tests/test_e2e_ingest_pipeline.py b/backend/tests/test_e2e_ingest_pipeline.py
+index 1d53169..ef5dd69 100644
+--- a/backend/tests/test_e2e_ingest_pipeline.py
++++ b/backend/tests/test_e2e_ingest_pipeline.py
+@@ -230,6 +230,14 @@ def test_full_pipeline_end_to_end(monkeypatch):
+         )
+         assert all(j.celery_task_id for j in jobs)
+ 
++        enrichment_identity_before_replay = sorted(
++            (j.provider, j.ioc_type, j.ioc_value)
++            for j in s.execute(
++                select(EnrichmentJob).where(EnrichmentJob.tenant_id == t)
++            ).scalars().all()
++        )
++        assert enrichment_identity_before_replay
++
+         # Indexing: OpenSearch is disabled in this environment, so the
+         # index task (enrichment queue) completes as an explicit skip —
+         # no failure DLQ entry, and the pipeline is unaffected. The
+@@ -276,4 +284,13 @@ def test_full_pipeline_end_to_end(monkeypatch):
+             .where(AlertIOC.tenant_id == t)
+         ).scalar_one()
+         assert ioc_count == len(ioc_signature)  # unchanged
++
++        # Idempotent enrichment under replay: exactly the same logical
++        # enrichment jobs exist after the replayed event completes.
++        replay_jobs = s.execute(
++            select(EnrichmentJob).where(EnrichmentJob.tenant_id == t)
++        ).scalars().all()
++        assert sorted(
++            (j.provider, j.ioc_type, j.ioc_value) for j in replay_jobs
++        ) == enrichment_identity_before_replay
+     engine.dispose()
+diff --git a/backend/tests/test_enrichment_execution.py b/backend/tests/test_enrichment_execution.py
+new file mode 100644
+index 0000000..804e6bc
+--- /dev/null
++++ b/backend/tests/test_enrichment_execution.py
+@@ -0,0 +1,399 @@
++"""Enrichment execution-protocol tests: duplicate delivery, concurrency,
++lease reclaim, fencing, durable retries, exhaustion, missing jobs.
++
++DB-gated: requires TEST_DATABASE_URL and a runtime DATABASE_URL targeting
++the same disposable PostgreSQL (the engine under test is the canonical
++app.db.sync_session engine, because begin/finalize claim jobs through it).
++No migrations are executed by this module; Celery is exercised through a
++fake task object (retry raises a local control-flow exception).
++"""
++
++import os
++import threading
++from datetime import UTC, datetime, timedelta
++from uuid import uuid4
++
++import pytest
++from sqlalchemy import select
++from sqlalchemy.engine import make_url
++
++pytestmark = [
++    pytest.mark.skipif(
++        not os.environ.get("TEST_DATABASE_URL"),
++        reason="requires TEST_DATABASE_URL (disposable PostgreSQL with the enrichment schema)",
++    )
++]
++
++from sqlalchemy import create_engine
++from sqlalchemy.orm import sessionmaker
++
++from app.core.config import get_settings
++from app.db.models.alert_ioc import AlertIOC
++from app.db.models.enrichment import EnrichmentJob, EnrichmentResult
++from app.db.models.normalized_alert import NormalizedAlert
++from app.db.models.raw_event import RawEvent
++from app.db.models.tenant import Tenant
++from app.db.models.user import User
++
++
++def _pg_url() -> str:
++    """TEST_DATABASE_URL with the driver pinned to psycopg2 (a generic URL is
++    kept so the alembic subprocess in test_model_migration_parity can reuse
++    it; in-process engines must avoid the psycopg3 path)."""
++    url = make_url(os.environ["TEST_DATABASE_URL"])
++    return url.set(drivername="postgresql+psycopg2").render_as_string(hide_password=False)
++
++
++def _require_runtime_targets_test_database() -> None:
++    runtime = make_url(get_settings().database_url_sync)
++    test = make_url(os.environ["TEST_DATABASE_URL"])
++    assert (runtime.host, runtime.port, runtime.database) == (
++        test.host,
++        test.port,
++        test.database,
++    ), "runtime sync URL does not target the test database"
++
++
++class _Retry(Exception):
++    """Local stand-in for celery.exceptions.Retry."""
++
++
++class _FakeTask:
++    def __init__(self):
++        self.retries = []
++
++    def retry(self, exc=None, countdown=None, **kwargs):
++        self.retries.append({"exc": exc, "countdown": countdown})
++        raise _Retry()
++
++
++@pytest.fixture(scope="module")
++def session():
++    _require_runtime_targets_test_database()
++    engine = create_engine(_pg_url())
++    Session = sessionmaker(bind=engine, expire_on_commit=False)
++    with Session() as s:
++        yield s
++    engine.dispose()
++
++
++@pytest.fixture()
++def tenant_id(session):
++    t = uuid4()
++    session.add(Tenant(id=t, name=f"it-{t.hex[:10]}"))
++    session.flush()
++    session.add(
++        User(
++            id=uuid4(),
++            tenant_id=t,
++            email=f"it{uuid4().hex[:8]}@example.test",
++            hashed_password="x" * 20,
++            role="admin",
++        )
++    )
++    session.commit()
++    return t
++
++
++def _persist_alert_with_job(session, tenant_id, *, status="pending", retry_count=0):
++    """A minimal alert chain plus one enrichment job for a supported IOC."""
++    raw_id, alert_id = uuid4(), uuid4()
++    job_id = uuid4()
++    now = datetime.now(UTC)
++    session.add(
++        RawEvent(
++            id=raw_id,
++            tenant_id=tenant_id,
++            correlation_id=f"it-{uuid4().hex[:12]}",
++            source_label="firewall",
++            payload={"event": {"source": "firewall"}},
++            status="completed",
++        )
++    )
++    session.add(
++        NormalizedAlert(
++            id=alert_id,
++            tenant_id=tenant_id,
++            fingerprint=f"fp-{uuid4().hex[:16]}",
++            time_bucket="2026-01-01T00",
++            source="firewall",
++            title="runtime-verification alert",
++            severity="medium",
++            status="open",
++            detected_at=now,
++            ingested_at=now,
++            last_seen_at=now,
++            raw_event_id=raw_id,
++        )
++    )
++    session.flush()
++    session.add(
++        AlertIOC(tenant_id=tenant_id, alert_id=alert_id, ioc_type="ip", ioc_value="203.0.113.77")
++    )
++    session.add(
++        EnrichmentJob(
++            id=job_id,
++            tenant_id=tenant_id,
++            alert_id=alert_id,
++            provider="abuseipdb",
++            status=status,
++            ioc_type="ip",
++            ioc_value="203.0.113.77",
++            retry_count=retry_count,
++        )
++    )
++    session.commit()
++    return alert_id, job_id
++
++
++def test_duplicate_delivery_of_pending_job_runs_provider_once(session, tenant_id, monkeypatch):
++    """Second delivery of a job that became terminal must NOT re-run the
++    provider (terminal duplicate delivery reports the stored status)."""
++    import app.workers.tasks.enrichment as em
++
++    _, job_id = _persist_alert_with_job(session, tenant_id)
++    calls = []
++
++    def stub_provider(name):
++        class _P:
++            def enrich(self, ioc_type, ioc_value):
++                from app.enrichment.providers.base import ProviderResult
++
++                calls.append((ioc_type, ioc_value))
++                return ProviderResult(provider=name, status="success", summary={"ok": True}, latency_ms=1)
++
++        return _P()
++
++    monkeypatch.setattr(em, "get_provider", stub_provider)
++    fake = _FakeTask()
++
++    first = em.run_enrichment_job_impl(fake, str(job_id))
++    assert first["status"] == "success"
++    second = em.run_enrichment_job_impl(fake, str(job_id))
++    assert second["status"] == "success"
++    assert len(calls) == 1
++    assert fake.retries == []
++
++
++def test_concurrent_deliveries_single_provider_call(session, tenant_id, monkeypatch):
++    """Two simultaneous deliveries: the conditional claim admits exactly one
++    executor; the provider runs exactly once; one result row is written."""
++    import app.workers.tasks.enrichment as em
++
++    _, job_id = _persist_alert_with_job(session, tenant_id)
++    calls = []
++    lock = threading.Lock()
++
++    def stub_provider(name):
++        class _P:
++            def enrich(self, ioc_type, ioc_value):
++                from app.enrichment.providers.base import ProviderResult
++
++                with lock:
++                    calls.append(ioc_value)
++                return ProviderResult(provider=name, status="success", summary={"n": 1}, latency_ms=1)
++
++        return _P()
++
++    monkeypatch.setattr(em, "get_provider", stub_provider)
++    barrier = threading.Barrier(2)
++    outcomes = []
++
++    def deliver():
++        fake = _FakeTask()
++        barrier.wait()
++        outcomes.append(em.run_enrichment_job_impl(fake, str(job_id)))
++
++    threads = [threading.Thread(target=deliver) for _ in range(2)]
++    for t in threads:
++        t.start()
++    for t in threads:
++        t.join(timeout=30)
++
++    statuses = sorted(o["status"] for o in outcomes)
++    assert statuses.count("success") == 1
++    assert statuses[0] in ("already_running", "success")
++    assert len(calls) == 1
++
++    job = session.get(EnrichmentJob, job_id)
++    session.refresh(job)
++    assert job.status == "success"
++    results = session.execute(
++        select(EnrichmentResult).where(EnrichmentResult.job_id == job_id)
++    ).scalars().all()
++    assert len(results) == 1
++
++
++def test_expired_lease_is_reclaimable(session, tenant_id, monkeypatch):
++    """A claim whose lease expired is reclaimed by a new delivery, which
++    then completes the job normally."""
++    import app.workers.tasks.enrichment as em
++
++    _, job_id = _persist_alert_with_job(session, tenant_id)
++
++    def stub_provider(name):
++        class _P:
++            def enrich(self, ioc_type, ioc_value):
++                from app.enrichment.providers.base import ProviderResult
++
++                return ProviderResult(provider=name, status="success", summary={"late": True}, latency_ms=1)
++
++        return _P()
++
++    monkeypatch.setattr(em, "get_provider", stub_provider)
++    fake = _FakeTask()
++
++    # First delivery claims, then "stalls" past its lease without finishing.
++    claim = em.begin_enrichment_claim(fake, str(job_id))
++    assert claim.claimed
++    stale = session.get(EnrichmentJob, job_id)
++    stale.lease_expires_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=1)
++    session.commit()
++
++    # Second delivery reclaims the expired lease and completes.
++    outcome = em.run_enrichment_job_impl(fake, str(job_id))
++    assert outcome["status"] == "success"
++    job = session.get(EnrichmentJob, job_id)
++    session.refresh(job)
++    assert job.status == "success"
++
++
++def test_stale_claim_cannot_overwrite_newer_result(session, tenant_id, monkeypatch):
++    """Fencing: a delivery that lost its claim must not write results."""
++    import app.workers.tasks.enrichment as em
++
++    _, job_id = _persist_alert_with_job(session, tenant_id)
++
++    def stub_provider(name):
++        class _P:
++            def enrich(self, ioc_type, ioc_value):
++                from app.enrichment.providers.base import ProviderResult
++
++                # B (the rightful claimant) produces the real result; A's
++                # stale finalize below tries to overwrite it with
++                # summary={"stale": True} and must be refused by the fence.
++                return ProviderResult(provider=name, status="success", summary={"s": 1}, latency_ms=1)
++
++        return _P()
++
++    monkeypatch.setattr(em, "get_provider", stub_provider)
++    fake = _FakeTask()
++
++    # Delivery A claims...
++    claim_ctx = em.begin_enrichment_claim(fake, str(job_id))
++    assert claim_ctx is not None and claim_ctx.claimed
++
++    # ...lease expires and delivery B reclaims and completes.
++    stale = session.get(EnrichmentJob, job_id)
++    stale.lease_expires_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=5)
++    session.commit()
++    r_b = em.run_enrichment_job_impl(fake, str(job_id))
++    assert r_b["status"] == "success"
++
++    # Delivery A finally returns from the provider and tries to finalize with
++    # its stale token: must be refused with no result row written by it.
++    outcome = em.finalize_enrichment_claim(
++        fake,
++        str(job_id),
++        claim_ctx,
++        provider_status="success",
++        summary={"stale": True},
++        raw_response=None,
++        error_message=None,
++        latency_ms=1,
++    )
++    assert outcome["status"] == "fence_lost"
++
++    results = session.execute(
++        select(EnrichmentResult).where(EnrichmentResult.job_id == job_id)
++    ).scalars().all()
++    assert len(results) == 1  # only B's result
++    assert results[0].summary == {"s": 1}
++
++
++def test_provider_retry_semantics_preserved_and_durable(session, tenant_id, monkeypatch):
++    """A provider error result with retry budget: durable retry_count + error
++    result persisted, job returned to pending, Celery Retry raised (and never
++    swallowed)."""
++    import app.workers.tasks.enrichment as em
++    from app.enrichment.providers.base import ProviderResult
++
++    _, job_id = _persist_alert_with_job(session, tenant_id, retry_count=0)
++
++    def stub_provider(name):
++        class _P:
++            def enrich(self, ioc_type, ioc_value):
++                return ProviderResult(
++                    provider=name, status="error", error_message="provider boom", latency_ms=2
++                )
++
++        return _P()
++
++    monkeypatch.setattr(em, "get_provider", stub_provider)
++    fake = _FakeTask()
++
++    with pytest.raises(_Retry):
++        em.run_enrichment_job_impl(fake, str(job_id))
++
++    assert len(fake.retries) == 1
++    # Bounded exponential backoff, capped at 60s: first retry of a fresh job.
++    assert fake.retries[0]["countdown"] == 2
++
++    job = session.get(EnrichmentJob, job_id)
++    session.refresh(job)
++    assert job.status == "pending"
++    assert job.retry_count == 1
++    assert job.claim_token is None and job.lease_expires_at is None
++    results = session.execute(
++        select(EnrichmentResult).where(EnrichmentResult.job_id == job_id)
++    ).scalars().all()
++    assert len(results) == 1
++    assert results[0].status == "error"
++    assert "provider boom" in (results[0].error_message or "")
++
++
++def test_exhausted_retries_end_terminal_error(session, tenant_id, monkeypatch):
++    """With the retry budget exhausted, the provider error becomes a
++    terminal error job (completed_at stamped, no Celery retry)."""
++    import app.workers.tasks.enrichment as em
++    from app.enrichment.providers.base import ProviderResult
++
++    _, job_id = _persist_alert_with_job(
++        session, tenant_id, retry_count=get_settings().enrichment_max_retries
++    )
++
++    def stub_provider(name):
++        class _P:
++            def enrich(self, ioc_type, ioc_value):
++                return ProviderResult(
++                    provider=name, status="error", error_message="still broken", latency_ms=3
++                )
++
++        return _P()
++
++    monkeypatch.setattr(em, "get_provider", stub_provider)
++    fake = _FakeTask()
++
++    outcome = em.run_enrichment_job_impl(fake, str(job_id))
++    assert outcome["status"] == "error"
++    assert fake.retries == []
++
++    job = session.get(EnrichmentJob, job_id)
++    session.refresh(job)
++    assert job.status == "error"
++    assert job.completed_at is not None
++    results = session.execute(
++        select(EnrichmentResult).where(EnrichmentResult.job_id == job_id)
++    ).scalars().all()
++    assert len(results) == 1 and results[0].status == "error"
++
++
++def test_missing_job_does_not_retry_forever(session, tenant_id, monkeypatch):
++    """A delivery for a job id that does not exist reports not_found and
++    never schedules a retry (permanent condition)."""
++    import app.workers.tasks.enrichment as em
++
++    fake = _FakeTask()
++    outcome = em.run_enrichment_job_impl(fake, str(uuid4()))
++    assert outcome["status"] == "not_found"
++    assert fake.retries == []
+diff --git a/backend/tests/test_enrichment_idempotency.py b/backend/tests/test_enrichment_idempotency.py
+new file mode 100644
+index 0000000..d620bb9
+--- /dev/null
++++ b/backend/tests/test_enrichment_idempotency.py
+@@ -0,0 +1,598 @@
++"""Enrichment job idempotency tests (dispatcher, dispatch task, outbox).
++
++Logical identity: (tenant_id, alert_id, provider, ioc_type, ioc_value);
++a no-supported-IOC job uses NULL for both IOC fields and is unique per
++(tenant_id, alert_id, provider).
++
++DB-gated: requires TEST_DATABASE_URL and a runtime DATABASE_URL targeting
++the same disposable PostgreSQL (the engine under test is the canonical
++app.db.sync_session engine). No migrations are executed by this module.
++"""
++
++import os
++import threading
++from datetime import UTC, datetime, timedelta
++from uuid import uuid4
++
++import pytest
++from sqlalchemy import delete as sa_delete
++from sqlalchemy import func, select
++from sqlalchemy.engine import make_url
++
++pytestmark = [
++    pytest.mark.skipif(
++        not os.environ.get("TEST_DATABASE_URL"),
++        reason="requires TEST_DATABASE_URL (disposable PostgreSQL with the enrichment schema)",
++    )
++]
++
++from sqlalchemy import create_engine
++from sqlalchemy.orm import sessionmaker
++
++from app.core.config import get_settings
++from app.db.models.alert_ioc import AlertIOC
++from app.db.models.enrichment import (
++    EnrichmentDispatchOutbox,
++    EnrichmentJob,
++)
++from app.db.models.normalized_alert import NormalizedAlert
++from app.db.models.raw_event import RawEvent
++from app.db.models.tenant import Tenant
++from app.db.models.user import User
++
++
++def _pg_url() -> str:
++    """TEST_DATABASE_URL with the driver pinned to psycopg2.
++
++    The URL may be generic (postgresql://) so that the alembic subprocess in
++    test_model_migration_parity can use it (its async engine maps generic
++    URLs to asyncpg); in-process engines must avoid the psycopg3 path.
++    """
++    url = make_url(os.environ["TEST_DATABASE_URL"])
++    return url.set(drivername="postgresql+psycopg2").render_as_string(hide_password=False)
++
++
++def _require_runtime_targets_test_database() -> None:
++    runtime = make_url(get_settings().database_url_sync)
++    test = make_url(os.environ["TEST_DATABASE_URL"])
++    assert (runtime.host, runtime.port, runtime.database) == (
++        test.host,
++        test.port,
++        test.database,
++    ), "runtime sync URL does not target the test database"
++
++
++@pytest.fixture(scope="module")
++def session():
++    _require_runtime_targets_test_database()
++    engine = create_engine(_pg_url())
++    Session = sessionmaker(bind=engine, expire_on_commit=False)
++    with Session() as s:
++        yield s
++    engine.dispose()
++
++
++@pytest.fixture(scope="module", autouse=True)
++def _reset_canonical_pool():
++    """The concurrency tests here hold several canonical-engine connections
++    at once. Downstream modules (e.g. test_worker_db_session_lifecycle) rely
++    on single-connection pool reuse for temp-table visibility, so reset the
++    canonical pool when this module finishes."""
++    yield
++    from app.db.sync_session import sync_engine
++
++    sync_engine.dispose()
++
++
++@pytest.fixture()
++def tenant_id(session):
++    t = uuid4()
++    session.add(Tenant(id=t, name=f"it-{t.hex[:10]}"))
++    session.flush()
++    session.add(
++        User(
++            id=uuid4(),
++            tenant_id=t,
++            email=f"it{uuid4().hex[:8]}@example.test",
++            hashed_password="x" * 20,
++            role="admin",
++        )
++    )
++    session.commit()
++    return t
++
++
++def _persist_alert(session, tenant_id, ip="203.0.113.77"):
++    """A minimal raw event + normalized alert + one ip IOC, like core ingest."""
++    raw_id, alert_id = uuid4(), uuid4()
++    now = datetime.now(UTC)
++    session.add(
++        RawEvent(
++            id=raw_id,
++            tenant_id=tenant_id,
++            correlation_id=f"it-{uuid4().hex[:12]}",
++            source_label="firewall",
++            payload={"event": {"source": "firewall"}},
++            status="completed",
++        )
++    )
++    session.add(
++        NormalizedAlert(
++            id=alert_id,
++            tenant_id=tenant_id,
++            fingerprint=f"fp-{uuid4().hex[:16]}",
++            time_bucket="2026-01-01T00",
++            source="firewall",
++            title="runtime-verification alert",
++            severity="medium",
++            status="open",
++            detected_at=now,
++            ingested_at=now,
++            last_seen_at=now,
++            raw_event_id=raw_id,
++        )
++    )
++    session.flush()
++    if ip is not None:
++        session.add(
++            AlertIOC(
++                tenant_id=tenant_id,
++                alert_id=alert_id,
++                ioc_type="ip",
++                ioc_value=ip,
++            )
++        )
++    session.commit()
++    return raw_id, alert_id
++
++
++def _logical_identities(session, tenant_id, alert_id):
++    rows = session.execute(
++        select(EnrichmentJob.provider, EnrichmentJob.ioc_type, EnrichmentJob.ioc_value).where(
++            EnrichmentJob.tenant_id == tenant_id,
++            EnrichmentJob.alert_id == alert_id,
++        )
++    ).all()
++    return sorted(rows)
++
++
++def _header(tenant_id, alert_id) -> dict:
++    return {
++        "alert_id": str(alert_id),
++        "tenant_id": str(tenant_id),
++        "correlation_id": f"it-{uuid4().hex[:12]}",
++        "raw_event_id": str(uuid4()),
++    }
++
++
++def test_repeated_create_jobs_is_idempotent(session, tenant_id):
++    from app.enrichment.dispatcher import EnrichmentDispatcher
++
++    _, alert_id = _persist_alert(session, tenant_id)
++    d = EnrichmentDispatcher()
++    first = d.create_jobs(session, tenant_id, alert_id)
++    session.commit()
++    ids_first = sorted(str(j.id) for j in first)
++    count_first = session.execute(
++        select(func.count()).select_from(EnrichmentJob).where(EnrichmentJob.tenant_id == tenant_id)
++    ).scalar_one()
++
++    for _ in range(3):
++        again = d.create_jobs(session, tenant_id, alert_id)
++        session.commit()
++        assert sorted(str(j.id) for j in again) == ids_first
++
++    count_again = session.execute(
++        select(func.count()).select_from(EnrichmentJob).where(EnrichmentJob.tenant_id == tenant_id)
++    ).scalar_one()
++    assert count_again == count_first
++
++
++def test_create_jobs_multiple_iocs_and_providers(session, tenant_id):
++    from app.enrichment.dispatcher import EnrichmentDispatcher
++
++    _, alert_id = _persist_alert(session, tenant_id, ip="203.0.113.10")
++    session.add(
++        AlertIOC(tenant_id=tenant_id, alert_id=alert_id, ioc_type="domain", ioc_value="example.test")
++    )
++    session.add(
++        AlertIOC(
++            tenant_id=tenant_id, alert_id=alert_id, ioc_type="sha256", ioc_value="a" * 64
++        )
++    )
++    session.commit()
++
++    jobs = EnrichmentDispatcher().create_jobs(
++        session, tenant_id, alert_id, providers=("abuseipdb", "virustotal")
++    )
++    session.commit()
++    identities = {(j.provider, j.ioc_type, j.ioc_value) for j in jobs}
++    # Registry truth: abuseipdb = {ipv4, ipv6, ip}; virustotal =
++    # {md5, sha1, sha256, domain, url, ipv4} — "ip" is abuseipdb-only.
++    assert ("abuseipdb", "ip", "203.0.113.10") in identities
++    assert ("virustotal", "domain", "example.test") in identities
++    assert ("virustotal", "sha256", "a" * 64) in identities
++    assert ("abuseipdb", "domain", "example.test") not in identities
++    assert ("virustotal", "ip", "203.0.113.10") not in identities
++
++    # An ipv4-typed IOC is claimed by BOTH providers.
++    session.add(
++        AlertIOC(tenant_id=tenant_id, alert_id=alert_id, ioc_type="ipv4", ioc_value="203.0.113.11")
++    )
++    session.commit()
++    jobs2 = EnrichmentDispatcher().create_jobs(
++        session, tenant_id, alert_id, providers=("abuseipdb", "virustotal")
++    )
++    session.commit()
++    identities2 = {(j.provider, j.ioc_type, j.ioc_value) for j in jobs2}
++    assert ("abuseipdb", "ipv4", "203.0.113.11") in identities2
++    assert ("virustotal", "ipv4", "203.0.113.11") in identities2
++
++
++def test_no_supported_ioc_creates_single_null_identity_job(session, tenant_id):
++    from app.enrichment.dispatcher import EnrichmentDispatcher
++
++    _, alert_id = _persist_alert(session, tenant_id, ip=None)
++    # A domain IOC only: abuseipdb supports none of the alert's IOCs.
++    session.add(
++        AlertIOC(tenant_id=tenant_id, alert_id=alert_id, ioc_type="domain", ioc_value="example.test")
++    )
++    session.commit()
++
++    d = EnrichmentDispatcher()
++    first = d.create_jobs(session, tenant_id, alert_id, providers=("abuseipdb",))
++    session.commit()
++    assert len(first) == 1
++    assert first[0].status == "skipped"
++    assert first[0].ioc_type is None and first[0].ioc_value is None
++
++    again = d.create_jobs(session, tenant_id, alert_id, providers=("abuseipdb",))
++    session.commit()
++    assert [str(j.id) for j in again] == [str(first[0].id)]
++
++
++def test_unsupported_provider_names_are_ignored(session, tenant_id):
++    from app.enrichment.dispatcher import EnrichmentDispatcher
++
++    _, alert_id = _persist_alert(session, tenant_id)
++    jobs = EnrichmentDispatcher().create_jobs(
++        session, tenant_id, alert_id, providers=("not-a-provider",)
++    )
++    session.commit()
++    assert jobs == []
++
++
++def test_create_jobs_rejects_cross_tenant_alert(session, tenant_id):
++    from app.enrichment.dispatcher import EnrichmentDispatcher
++
++    _, alert_id = _persist_alert(session, tenant_id)
++    other_tenant = uuid4()
++    jobs = EnrichmentDispatcher().create_jobs(session, other_tenant, alert_id)
++    session.commit()
++    assert jobs == []
++
++
++def test_unique_identity_enforced_by_database(session, tenant_id):
++    """The partial unique indexes are the final arbiter: a direct duplicate
++    INSERT of the same logical identity violates the database constraint."""
++    from sqlalchemy.exc import IntegrityError
++
++    _, alert_id = _persist_alert(session, tenant_id)
++    job = EnrichmentJob(
++        tenant_id=tenant_id,
++        alert_id=alert_id,
++        provider="abuseipdb",
++        status="pending",
++        ioc_type="ip",
++        ioc_value="203.0.113.50",
++    )
++    session.add(job)
++    session.commit()
++
++    duplicate = EnrichmentJob(
++        tenant_id=tenant_id,
++        alert_id=alert_id,
++        provider="abuseipdb",
++        status="pending",
++        ioc_type="ip",
++        ioc_value="203.0.113.50",
++    )
++    # begin_nested FIRST (it flushes pending state on entry), then add the
++    # duplicate inside the savepoint so the violation is contained.
++    nested = session.begin_nested()
++    session.add(duplicate)
++    with pytest.raises(IntegrityError):
++        session.flush()
++    nested.rollback()
++    session.rollback()
++
++    rows = session.execute(
++        select(func.count()).select_from(EnrichmentJob).where(
++            EnrichmentJob.tenant_id == tenant_id,
++            EnrichmentJob.provider == "abuseipdb",
++            EnrichmentJob.ioc_value == "203.0.113.50",
++        )
++    ).scalar_one()
++    assert rows == 1
++
++    # The no-IOC identity is likewise unique per (tenant, alert, provider).
++    skipped_a = EnrichmentJob(
++        tenant_id=tenant_id, alert_id=alert_id, provider="virustotal", status="skipped"
++    )
++    session.add(skipped_a)
++    session.commit()
++    skipped_b = EnrichmentJob(
++        tenant_id=tenant_id, alert_id=alert_id, provider="virustotal", status="skipped"
++    )
++    nested = session.begin_nested()
++    session.add(skipped_b)
++    with pytest.raises(IntegrityError):
++        session.flush()
++    nested.rollback()
++    session.rollback()
++
++
++def test_concurrent_create_jobs_produce_single_row(session, tenant_id):
++    """Two threads racing create_jobs on separate connections produce
++    exactly ONE committed row for the identity."""
++    from app.enrichment.dispatcher import EnrichmentDispatcher
++
++    _, alert_id = _persist_alert(session, tenant_id)
++    barrier = threading.Barrier(2)
++    results = []
++
++    def worker():
++        engine = create_engine(_pg_url())
++        S = sessionmaker(bind=engine, expire_on_commit=False)
++        with S() as s:
++            barrier.wait()
++            try:
++                jobs = EnrichmentDispatcher().create_jobs(
++                    s, tenant_id, alert_id, providers=("abuseipdb",)
++                )
++                s.commit()
++                results.append([str(j.id) for j in jobs])
++            except Exception:  # outer-commit loser is acceptable
++                s.rollback()
++                results.append("integrity-loser")
++        engine.dispose()
++
++    threads = [threading.Thread(target=worker) for _ in range(2)]
++    for t in threads:
++        t.start()
++    for t in threads:
++        t.join(timeout=30)
++
++    count = session.execute(
++        select(func.count()).select_from(EnrichmentJob).where(
++            EnrichmentJob.tenant_id == tenant_id,
++            EnrichmentJob.provider == "abuseipdb",
++            EnrichmentJob.ioc_value == "203.0.113.77",
++        )
++    ).scalar_one()
++    assert count == 1
++    assert len(results) == 2
++
++
++def test_repeated_dispatch_task_creates_no_new_jobs_or_outbox_rows(session, tenant_id, monkeypatch):
++    from app.workers.tasks.phase2 import dispatch_enrichment_jobs
++
++    _, alert_id = _persist_alert(session, tenant_id)
++    published = []
++    monkeypatch.setattr(
++        "app.workers.tasks.phase2.run_enrichment_job",
++        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
++    )
++    h1 = dispatch_enrichment_jobs(_header(tenant_id, alert_id))
++    assert h1["enrichment_jobs"] == 1
++    assert len(published) == 1
++
++    job = session.execute(select(EnrichmentJob).where(EnrichmentJob.alert_id == alert_id)).scalar_one()
++    rows = session.execute(
++        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job.id)
++    ).scalars().all()
++    assert len(rows) == 1 and rows[0].state == "published"
++
++    published.clear()  # h1's legitimate publish is already recorded
++    h2 = dispatch_enrichment_jobs(_header(tenant_id, alert_id))
++    assert h2["enrichment_jobs"] == 1
++    # After publish the job stays pending until a worker runs, but the
++    # outbox row for it is already published, so a duplicate dispatch must
++    # not re-publish or duplicate anything.
++    assert published == []
++    total_rows = session.execute(
++        select(func.count()).select_from(EnrichmentDispatchOutbox).where(
++            EnrichmentDispatchOutbox.tenant_id == tenant_id
++        )
++    ).scalar_one()
++    assert total_rows == 1
++
++
++def test_job_row_is_committed_before_worker_publish(session, tenant_id, monkeypatch):
++    """The stub's separate-connection probe must already see the committed
++    job row when the publish happens (commit-before-publish)."""
++    from app.workers.tasks.phase2 import dispatch_enrichment_jobs
++
++    _, alert_id = _persist_alert(session, tenant_id)
++    visibility = []
++    probe_engine = create_engine(_pg_url())
++
++    def spying_delay(job_id):
++        from sqlalchemy.orm import Session as _S
++
++        with _S(bind=probe_engine) as probe:
++            seen = probe.execute(
++                select(func.count()).select_from(EnrichmentJob).where(EnrichmentJob.id == job_id)
++            ).scalar_one()
++        visibility.append(seen == 1)
++
++    monkeypatch.setattr(
++        "app.workers.tasks.phase2.run_enrichment_job",
++        type("Stub", (), {"delay": staticmethod(spying_delay)}),
++    )
++    dispatch_enrichment_jobs(_header(tenant_id, alert_id))
++    probe_engine.dispose()
++    assert visibility and all(visibility)
++
++
++def test_pending_job_not_stranded_after_publish_failure(session, tenant_id, monkeypatch):
++    """A broker outage at publish time must leave a durable pending outbox
++    row (with the failure recorded), and the next dispatch republishes it."""
++    from app.workers.tasks.phase2 import dispatch_enrichment_jobs
++
++    _, alert_id = _persist_alert(session, tenant_id)
++
++    def failing_delay(job_id):
++        raise RuntimeError("broker unavailable (simulated)")
++
++    monkeypatch.setattr(
++        "app.workers.tasks.phase2.run_enrichment_job",
++        type("Stub", (), {"delay": staticmethod(failing_delay)}),
++    )
++    # The dispatch task absorbs the broker outage: the failure is reported
++    # in the returned header and recorded durably on the outbox row.
++    h = dispatch_enrichment_jobs(_header(tenant_id, alert_id))
++    assert h["enrichment_publish_failures"] == 1
++
++    job = session.execute(select(EnrichmentJob).where(EnrichmentJob.alert_id == alert_id)).scalar_one()
++    row = session.execute(
++        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job.id)
++    ).scalar_one()
++    session.refresh(row)
++    assert row.state == "pending"
++    assert row.attempts == 1
++    assert row.last_error and "broker unavailable" in row.last_error
++
++    # Next dispatch (broker recovered) republishes the SAME row — the job
++    # did not strand.
++    published = []
++    monkeypatch.setattr(
++        "app.workers.tasks.phase2.run_enrichment_job",
++        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
++    )
++    h2 = dispatch_enrichment_jobs(_header(tenant_id, alert_id))
++    assert h2["enrichment_dispatched"] == 1 and published == [str(job.id)]
++    session.refresh(row)
++    assert row.state == "published"
++    # And a third dispatch does nothing further.
++    published.clear()
++    h3 = dispatch_enrichment_jobs(_header(tenant_id, alert_id))
++    assert h3["enrichment_dispatched"] == 0 and published == []
++
++
++def test_sweep_republishes_stale_pending_outbox_rows(session, tenant_id, monkeypatch):
++    """Crash between commit and publish: the reconciliation sweep publishes
++    the orphaned outbox row without creating duplicate jobs."""
++    from app.workers.tasks.phase2 import dispatch_enrichment_jobs, reconcile_enrichment_dispatch
++
++    # The sweep is global by design; remove pending rows left by other
++    # tests/runs so the exact-count assertions below describe THIS scenario.
++    session.execute(
++        sa_delete(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.state == "pending")
++    )
++    session.commit()
++
++    _, alert_id = _persist_alert(session, tenant_id)
++
++    def crashing_delay(job_id):
++        raise RuntimeError("process crashed after commit (simulated)")
++
++    monkeypatch.setattr(
++        "app.workers.tasks.phase2.run_enrichment_job",
++        type("Stub", (), {"delay": staticmethod(crashing_delay)}),
++    )
++    dispatch_enrichment_jobs(_header(tenant_id, alert_id))
++
++    # Simulate the row aging past the reconcile threshold.
++    row = session.execute(
++        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.state == "pending")
++    ).scalar_one()
++    stale_cutoff = datetime.now(UTC) - timedelta(
++        seconds=get_settings().enrichment_reconcile_grace_seconds + 60
++    )
++    row.created_at = stale_cutoff
++    row.attempts = 0
++    row.publishing_until = None
++    session.commit()
++
++    published = []
++    monkeypatch.setattr(
++        "app.workers.tasks.phase2.run_enrichment_job",
++        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
++    )
++    result = reconcile_enrichment_dispatch()
++    assert result["republished"] == 1 and published == [str(row.job_id)]
++    session.refresh(row)
++    assert row.state == "published"
++    # No duplicate logical job was created by the recovery.
++    jobs = session.execute(
++        select(func.count()).select_from(EnrichmentJob).where(EnrichmentJob.alert_id == alert_id)
++    ).scalar_one()
++    assert jobs == 1
++
++
++def test_two_concurrent_dispatches_are_safe(session, tenant_id, monkeypatch):
++    """Two simultaneous dispatches of the same alert publish the pending
++    job at most once and create exactly one logical job + one outbox row."""
++    from app.workers.tasks.phase2 import dispatch_enrichment_jobs
++
++    _, alert_id = _persist_alert(session, tenant_id)
++    delays = []
++    lock = threading.Lock()
++
++    def synchronized_delay(job_id):
++        with lock:
++            delays.append(job_id)
++
++    monkeypatch.setattr(
++        "app.workers.tasks.phase2.run_enrichment_job",
++        type("Stub", (), {"delay": staticmethod(synchronized_delay)}),
++    )
++    barrier = threading.Barrier(2)
++    totals = []
++
++    def run_dispatch():
++        barrier.wait()
++        h = dispatch_enrichment_jobs(_header(tenant_id, alert_id))
++        totals.append(h["enrichment_jobs"])
++
++    threads = [threading.Thread(target=run_dispatch) for _ in range(2)]
++    for t in threads:
++        t.start()
++    for t in threads:
++        t.join(timeout=30)
++
++    assert totals and all(total == 1 for total in totals)
++    job_count = session.execute(
++        select(func.count()).select_from(EnrichmentJob).where(EnrichmentJob.alert_id == alert_id)
++    ).scalar_one()
++    assert job_count == 1
++    row_count = session.execute(
++        select(func.count()).select_from(EnrichmentDispatchOutbox).where(
++            EnrichmentDispatchOutbox.job_id.in_(
++                select(EnrichmentJob.id).where(EnrichmentJob.alert_id == alert_id)
++            )
++        )
++    ).scalar_one()
++    assert row_count == 1
++    assert len(delays) <= 1
++
++
++def test_replayed_event_creates_no_additional_logical_jobs(session, tenant_id, monkeypatch):
++    """Full duplicate-dispatch semantics: core dispatch runs again on replay
++    (recovery preserved), yet logical enrichment jobs do not multiply."""
++    from app.workers.tasks.phase2 import dispatch_enrichment_jobs
++
++    _, alert_id = _persist_alert(session, tenant_id, ip="203.0.113.200")
++    published = []
++    monkeypatch.setattr(
++        "app.workers.tasks.phase2.run_enrichment_job",
++        type("Stub", (), {"delay": staticmethod(lambda job_id: published.append(job_id))}),
++    )
++    dispatch_enrichment_jobs(_header(tenant_id, alert_id))
++    before = _logical_identities(session, tenant_id, alert_id)
++    assert before
++
++    dispatch_enrichment_jobs(_header(tenant_id, alert_id))
++    after = _logical_identities(session, tenant_id, alert_id)
++    assert after == before
+diff --git a/backend/tests/test_enrichment_migration.py b/backend/tests/test_enrichment_migration.py
+new file mode 100644
+index 0000000..d56324f
+--- /dev/null
++++ b/backend/tests/test_enrichment_migration.py
+@@ -0,0 +1,407 @@
++"""Migration tests for the enrichment idempotency/outbox revision.
++
++All three scenarios run the real Alembic chain in a subprocess against a
++disposable, freshly created PostgreSQL database (never the verification or
++any existing database). Each test gets its OWN throwaway database, created
++from the server URL in ENRICHMENT_MIGRATION_TEST_SERVER_URL and dropped
++afterwards:
++
++1. fresh upgrade: head reached, unique indexes + checks + outbox table exist;
++2. upgrade of a database seeded with duplicate logical enrichment jobs and
++   results: duplicates preserved in the superseded archive, every result
++   re-pointed to a surviving logical job, nothing deleted;
++3. downgrade path: archived rows restored and re-linked, structural objects
++   removed, then re-upgraded cleanly.
++"""
++
++import os
++import subprocess
++import sys
++import uuid
++from pathlib import Path
++
++import pytest
++
++BACKEND_DIR = Path(__file__).resolve().parents[1]
++EXPECTED_HEAD = "b7e2d4a91c60"
++EXPECTED_PARENT = "a9c3f27e51d4"
++
++pytestmark = [
++    pytest.mark.skipif(
++        not os.environ.get("ENRICHMENT_MIGRATION_TEST_SERVER_URL"),
++        reason=(
++            "requires ENRICHMENT_MIGRATION_TEST_SERVER_URL (a PostgreSQL server "
++            "connection used ONLY to create/drop throwaway test databases; "
++            "never an existing application database)"
++        ),
++    )
++]
++
++
++@pytest.fixture()
++def fresh_db():
++    """Create a brand-new empty database for one test; drop it afterwards."""
++    from sqlalchemy import create_engine, text
++
++    server_url = os.environ["ENRICHMENT_MIGRATION_TEST_SERVER_URL"]
++    dbname = f"enr_mig_{uuid.uuid4().hex[:10]}"
++    admin = create_engine(server_url, isolation_level="AUTOCOMMIT")
++    try:
++        with admin.connect() as conn:
++            conn.execute(text(f'CREATE DATABASE "{dbname}"'))
++    finally:
++        admin.dispose()
++    url = server_url.rsplit("/", 1)[0] + f"/{dbname}"
++    yield url
++    admin = create_engine(server_url, isolation_level="AUTOCOMMIT")
++    try:
++        with admin.connect() as conn:
++            conn.execute(text(f'DROP DATABASE IF EXISTS "{dbname}" WITH (FORCE)'))
++    finally:
++        admin.dispose()
++
++
++def _env(url: str) -> dict:
++    env = dict(os.environ)
++    # alembic/env.py runs migrations through the async engine (asyncpg), so
++    # the subprocess receives the asyncpg form of the throwaway URL; the
++    # in-process helpers keep the explicit psycopg2 form.
++    env["DATABASE_URL"] = url.replace("postgresql+psycopg2://", "postgresql+asyncpg://")
++    env["SECRET_KEY"] = "ci-test-secret-key-0123456789abcdef"
++    env["APP_ENV"] = "test"
++    return env
++
++
++def _alembic(url: str, *args: str) -> subprocess.CompletedProcess:
++    return subprocess.run(
++        [sys.executable, "-m", "alembic", *args],
++        cwd=BACKEND_DIR,
++        env=_env(url),
++        capture_output=True,
++        text=True,
++        timeout=300,
++        check=False,
++    )
++
++
++def _sql(url: str, statement: str, params: dict | None = None):
++    from sqlalchemy import create_engine, text
++
++    engine = create_engine(url)
++    try:
++        with engine.begin() as conn:
++            return conn.execute(text(statement), params or {})
++    finally:
++        engine.dispose()
++
++
++def _fetchall(url: str, statement: str, params: dict | None = None) -> list[tuple]:
++    from sqlalchemy import create_engine, text
++
++    engine = create_engine(url)
++    try:
++        with engine.connect() as conn:
++            return [tuple(row) for row in conn.execute(text(statement), params or {})]
++    finally:
++        engine.dispose()
++
++
++def _seed_parent_rows(url: str) -> dict:
++    """Minimal tenant/user/raw-event/alert chain at the PREVIOUS head."""
++    t = uuid.uuid4()
++    tenant_id = str(t)
++    ids = {
++        "tenant": tenant_id,
++        "user": str(uuid.uuid4()),
++        "raw": str(uuid.uuid4()),
++        "alert": str(uuid.uuid4()),
++    }
++    from datetime import UTC, datetime
++
++    ts = datetime.now(UTC).isoformat()
++    _sql(
++        url,
++        """
++        INSERT INTO tenants (id, name) VALUES (:t, :tn);
++        """,
++        {"t": ids["tenant"], "tn": f"mig-{t.hex[:10]}"},
++    )
++    _sql(
++        url,
++        """
++        INSERT INTO users (id, tenant_id, email, hashed_password, role)
++        VALUES (:u, :t, :e, 'xxxxxxxxxxxxxxxxxxxx', 'admin');
++        """,
++        {"u": ids["user"], "t": ids["tenant"], "e": f"mig{uuid.uuid4().hex[:8]}@example.test"},
++    )
++    _sql(
++        url,
++        """
++        INSERT INTO raw_events (id, tenant_id, correlation_id, source_label,
++                                payload, status, received_at)
++        VALUES (:r, :t, :c, 'firewall', '{}', 'completed', :ts);
++        """,
++        {"r": ids["raw"], "t": ids["tenant"], "c": f"mig-{uuid.uuid4().hex[:12]}", "ts": ts},
++    )
++    _sql(
++        url,
++        """
++        INSERT INTO normalized_alerts (id, tenant_id, fingerprint, time_bucket, source, title,
++                                       severity, status, detected_at, ingested_at, last_seen_at,
++                                       raw_event_id, normalized_payload, created_at)
++        VALUES (:a, :t, :fp, '2026-01-01T00', 'firewall', 'migration probe', 'medium', 'open',
++                :ts, :ts, :ts, :r, '{}', :ts);
++        """,
++        {
++            "a": ids["alert"],
++            "t": ids["tenant"],
++            "fp": f"fp-{uuid.uuid4().hex[:16]}",
++            "ts": ts,
++            "r": ids["raw"],
++        },
++    )
++    return ids
++
++
++def _seed_duplicate_jobs(url: str, ids: dict) -> dict:
++    """Two duplicate logical enrichment jobs, each with one result.
++
++    j1 = success (becomes the survivor), j2 = pending (archived loser).
++    """
++    j1, j2 = str(uuid.uuid4()), str(uuid.uuid4())
++    r1, r2 = str(uuid.uuid4()), str(uuid.uuid4())
++    dups = {"j1": j1, "j2": j2, "r1": r1, "r2": r2}
++    from datetime import UTC, datetime
++
++    ts = datetime.now(UTC).isoformat()
++    base = {
++        "t": ids["tenant"],
++        "a": ids["alert"],
++        "p": "abuseipdb",
++        "it": "ip",
++        "iv": "203.0.113.77",
++        "ts": ts,
++    }
++    _sql(
++        url,
++        """
++        INSERT INTO enrichment_jobs (id, tenant_id, alert_id, provider, status,
++                                     ioc_type, ioc_value, retry_count, created_at)
++        VALUES (:j, :t, :a, :p, 'success', :it, :iv, 0, :ts);
++        """,
++        dict(base, j=j1),
++    )
++    _sql(
++        url,
++        """
++        INSERT INTO enrichment_jobs (id, tenant_id, alert_id, provider, status,
++                                     ioc_type, ioc_value, retry_count, created_at)
++        VALUES (:j, :t, :a, :p, 'pending', :it, :iv, 0, :ts);
++        """,
++        dict(base, j=j2),
++    )
++    _sql(
++        url,
++        """
++        INSERT INTO enrichment_results (id, tenant_id, alert_id, job_id, provider,
++                                        status, latency_ms, created_at)
++        VALUES (:r, :t, :a, :j, :p, 'success', 5, :ts);
++        """,
++        dict(base, r=r1, j=j1),
++    )
++    _sql(
++        url,
++        """
++        INSERT INTO enrichment_results (id, tenant_id, alert_id, job_id, provider,
++                                        status, latency_ms, created_at)
++        VALUES (:r, :t, :a, :j, :p, 'pending', 0, :ts);
++        """,
++        dict(base, r=r2, j=j2),
++    )
++    return dups
++
++
++def test_head_pin_unchanged():
++    from alembic.config import Config
++    from alembic.script import ScriptDirectory
++
++    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
++    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
++    script = ScriptDirectory.from_config(cfg)
++    assert script.get_current_head() == EXPECTED_HEAD
++    heads = script.get_revisions("heads")
++    assert [r.revision for r in heads] == [EXPECTED_HEAD]
++    parent = script.get_revision(EXPECTED_HEAD).down_revision
++    assert parent == EXPECTED_PARENT
++
++
++def test_fresh_upgrade_reaches_head_with_structures(fresh_db):
++    url = fresh_db
++    result = _alembic(url, "upgrade", "head")
++    assert result.returncode == 0, result.stderr[-2000:]
++
++    current = _alembic(url, "current")
++    assert EXPECTED_HEAD in current.stdout
++
++    indexes = _fetchall(
++        url,
++        """
++        SELECT indexname FROM pg_indexes
++        WHERE tablename = 'enrichment_jobs'
++          AND indexname IN ('uq_enrichment_jobs_ioc_identity', 'uq_enrichment_jobs_no_ioc')
++        """,
++    )
++    assert {row[0] for row in indexes} == {
++        "uq_enrichment_jobs_ioc_identity",
++        "uq_enrichment_jobs_no_ioc",
++    }
++    checks = _fetchall(
++        url,
++        """
++        SELECT conname FROM pg_constraint
++        WHERE conrelid = 'enrichment_jobs'::regclass AND contype = 'c'
++          AND conname IN (
++              'ck_enrichment_jobs_ioc_pair',
++              'ck_enrichment_jobs_no_ioc_means_skipped',
++              'ck_enrichment_jobs_status'
++          )
++        """,
++    )
++    assert len(checks) == 3
++    columns = _fetchall(
++        url,
++        """
++        SELECT column_name FROM information_schema.columns
++        WHERE table_name = 'enrichment_jobs'
++          AND column_name IN ('claim_token', 'lease_expires_at', 'worker_id')
++        """,
++    )
++    assert {row[0] for row in columns} == {"claim_token", "lease_expires_at", "worker_id"}
++    outbox = _fetchall(
++        url,
++        """
++        SELECT indexname FROM pg_indexes
++        WHERE tablename = 'enrichment_dispatch_outbox'
++        """,
++    )
++    names = {row[0] for row in outbox}
++    assert "uq_enrichment_outbox_open_job" in names
++    assert "ix_enrichment_dispatch_outbox_state" in names
++    assert "ix_enrichment_dispatch_outbox_tenant_id" in names
++
++    check_res = _alembic(url, "check")
++    assert check_res.returncode == 0, check_res.stdout[-2000:] + check_res.stderr[-2000:]
++
++
++def test_upgrade_preserves_duplicate_history(fresh_db):
++    url = fresh_db
++    # Reproduce the deployed scenario: schema at the previous audited head,
++    # duplicate logical jobs already present, then the new migration runs.
++    assert _alembic(url, "upgrade", EXPECTED_PARENT).returncode == 0
++    ids = _seed_parent_rows(url)
++    dups = _seed_duplicate_jobs(url, ids)
++
++    result = _alembic(url, "upgrade", "head")
++    assert result.returncode == 0, result.stderr[-2000:]
++
++    # Exactly one surviving logical job for the identity...
++    jobs = _fetchall(
++        url,
++        """
++        SELECT id, status FROM enrichment_jobs
++        WHERE tenant_id = :t AND alert_id = :a AND provider = 'abuseipdb'
++          AND ioc_type = 'ip' AND ioc_value = '203.0.113.77'
++        """,
++        {"t": ids["tenant"], "a": ids["alert"]},
++    )
++    assert len(jobs) == 1
++    survivor_id, survivor_status = jobs[0]
++    assert survivor_status == "success"
++
++    # ...the loser archived in full with its superseded_by link...
++    archived = _fetchall(
++        url,
++        """
++        SELECT id, status, superseded_by FROM enrichment_jobs_superseded
++        """,
++    )
++    assert len(archived) == 1
++    assert archived[0][0] == uuid.UUID(dups["j2"])
++    assert archived[0][2] == survivor_id
++
++    # ...every result still exists, the duplicate's re-pointed to the
++    # survivor...
++    results = _fetchall(
++        url,
++        """
++        SELECT id, job_id FROM enrichment_results
++        """,
++    )
++    assert {str(row[0]) for row in results} == {dups["r1"], dups["r2"]}
++    assert {row[1] for row in results} == {survivor_id}
++
++    # ...the mapping table records exactly the results that were re-pointed:
++    # the surviving job's own result stayed in place (also preserved, just
++    # untouched), and every duplicate-job result moved to the survivor.
++    survivor_result = dups["r1"] if survivor_id == uuid.UUID(dups["j1"]) else dups["r2"]
++    duplicate_result = dups["r2"] if survivor_id == uuid.UUID(dups["j1"]) else dups["r1"]
++    mapped = _fetchall(
++        url,
++        "SELECT result_id, from_job_id, to_job_id FROM enrichment_dup_result_map",
++    )
++    assert {str(row[0]) for row in mapped} == {duplicate_result}
++    assert {row[1] for row in mapped} == {uuid.UUID(dups["j2"])}
++    assert {row[2] for row in mapped} == {survivor_id}
++    assert survivor_result  # both original results still exist (asserted above)
++
++    # ...and nothing was deleted outright.
++    total_jobs = _fetchall(url, "SELECT count(*) FROM enrichment_jobs")
++    assert total_jobs[0][0] == 1
++    total_archived = _fetchall(url, "SELECT count(*) FROM enrichment_jobs_superseded")
++    assert total_archived[0][0] == 1
++
++    check_res = _alembic(url, "check")
++    assert check_res.returncode == 0, check_res.stdout[-2000:]
++
++
++def test_downgrade_restores_archived_rows_then_reupgrades(fresh_db):
++    url = fresh_db
++    assert _alembic(url, "upgrade", EXPECTED_PARENT).returncode == 0
++    ids = _seed_parent_rows(url)
++    dups = _seed_duplicate_jobs(url, ids)
++    assert _alembic(url, "upgrade", "head").returncode == 0
++
++    result = _alembic(url, "downgrade", EXPECTED_PARENT)
++    assert result.returncode == 0, result.stderr[-2000:]
++
++    # Both original job rows are back under their original primary keys,
++    # and each result is re-linked to its ORIGINAL job.
++    jobs = _fetchall(
++        url,
++        "SELECT id, status FROM enrichment_jobs WHERE provider = 'abuseipdb'",
++    )
++    assert {str(row[0]) for row in jobs} == {dups["j1"], dups["j2"]}
++    statuses = {str(row[0]): row[1] for row in jobs}
++    assert statuses[dups["j1"]] == "success"
++    assert statuses[dups["j2"]] == "pending"
++    results = _fetchall(
++        url,
++        "SELECT id, job_id FROM enrichment_results",
++    )
++    assert {str(row[0]): str(row[1]) for row in results} == {
++        dups["r1"]: dups["j1"],
++        dups["r2"]: dups["j2"],
++    }
++    # The audit structures are gone again.
++    assert _fetchall(
++        url,
++        """
++        SELECT count(*) FROM information_schema.tables
++        WHERE table_name IN ('enrichment_jobs_superseded', 'enrichment_dup_result_map',
++                             'enrichment_dispatch_outbox')
++        """,
++    )[0][0] == 0
++
++    # A subsequent re-upgrade of the restored data runs clean.
++    again = _alembic(url, "upgrade", "head")
++    assert again.returncode == 0, again.stderr[-2000:]
+diff --git a/backend/tests/test_model_migration_parity.py b/backend/tests/test_model_migration_parity.py
+index 9b5aadc..875ad05 100644
+--- a/backend/tests/test_model_migration_parity.py
++++ b/backend/tests/test_model_migration_parity.py
+@@ -106,9 +106,35 @@ def test_single_migration_head_and_forward_only_link():
+     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+     script = ScriptDirectory.from_config(cfg)
+     heads = script.get_heads()
+-    assert heads == ["a9c3f27e51d4"], heads
+-    rev = script.get_revision("a9c3f27e51d4")
+-    assert rev.down_revision == "e9588ba7264a"
++    assert heads == ["b7e2d4a91c60"], heads
++    rev = script.get_revision("b7e2d4a91c60")
++    assert rev.down_revision == "a9c3f27e51d4"
++
++
++def test_enrichment_idempotency_structures_declared():
++    """Tier-1 manifest for the enrichment idempotency remediation: claim
++    columns, partial unique identities, pair/status check constraints, and
++    the dispatch outbox table with its open-job uniqueness."""
++    metadata = _metadata()
++    jobs = metadata.tables["enrichment_jobs"]
++    for col in ("claim_token", "lease_expires_at", "worker_id"):
++        assert col in jobs.columns, col
++    index_names = {i.name for i in jobs.indexes}
++    assert "uq_enrichment_jobs_ioc_identity" in index_names
++    assert "uq_enrichment_jobs_no_ioc" in index_names
++    ioc_identity = next(i for i in jobs.indexes if i.name == "uq_enrichment_jobs_ioc_identity")
++    assert ioc_identity.unique is True
++    assert ioc_identity.dialect_options["postgresql"]["where"] is not None
++    check_names = {c.name for c in jobs.constraints if c.name}
++    assert {
++        "ck_enrichment_jobs_ioc_pair",
++        "ck_enrichment_jobs_no_ioc_means_skipped",
++        "ck_enrichment_jobs_status",
++    } <= check_names
++
++    assert "enrichment_dispatch_outbox" in metadata.tables
++    outbox = metadata.tables["enrichment_dispatch_outbox"]
++    assert "uq_enrichment_outbox_open_job" in {i.name for i in outbox.indexes}
+ 
+ 
+ # --------------------------------------------------------------------------

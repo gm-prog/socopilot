@@ -27,6 +27,18 @@ celery_app.conf.update(
 
     include=["app.workers.tasks"],
 
+    # Reconciliation sweep: republishes aged pending enrichment-dispatch
+    # outbox rows (commit succeeded but publish failed/crashed) and releases
+    # expired worker claim leases. The beat container exists in the Compose
+    # stack; in deployments without beat, recovery falls back to duplicate
+    # dispatches (event replay) and acks-late redelivery.
+    beat_schedule={
+        "reconcile-enrichment-dispatch": {
+            "task": "app.workers.tasks.phase2.reconcile_enrichment_dispatch",
+            "schedule": settings.enrichment_reconcile_interval_seconds,
+        },
+    },
+
     task_routes={
         "app.workers.tasks.health.*": {"queue": "processing"},
         "app.workers.tasks.ingest.*": {"queue": "ingest"},

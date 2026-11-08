@@ -87,6 +87,17 @@ class Settings(BaseSettings):
     ingest_default_tenant_id: str | None = Field(default=None, alias="INGEST_DEFAULT_TENANT_ID")
 
     enrichment_timeout_seconds: int = Field(default=15, alias="ENRICHMENT_TIMEOUT_SECONDS")
+    # Worker claim lease: must comfortably exceed the provider timeout above
+    # (default 4x) so a live provider call is never reclaimed mid-flight.
+    enrichment_lease_seconds: int = Field(default=60, alias="ENRICHMENT_LEASE_SECONDS")
+    # Dispatch-outbox reconciliation: how long a pending outbox row must age
+    # before the sweep republishes it, the publish-claim window used to
+    # deduplicate concurrent dispatchers, and the attempt ceiling before a
+    # row is marked exhausted.
+    enrichment_reconcile_grace_seconds: int = Field(default=60, alias="ENRICHMENT_RECONCILE_GRACE_SECONDS")
+    enrichment_publish_lease_seconds: int = Field(default=30, alias="ENRICHMENT_PUBLISH_LEASE_SECONDS")
+    enrichment_dispatch_max_attempts: int = Field(default=5, alias="ENRICHMENT_DISPATCH_MAX_ATTEMPTS")
+    enrichment_reconcile_interval_seconds: float = Field(default=60.0, alias="ENRICHMENT_RECONCILE_INTERVAL_SECONDS")
     enrichment_max_retries: int = Field(default=3, alias="ENRICHMENT_MAX_RETRIES")
 
     _INSECURE_SECRET_KEYS = frozenset({

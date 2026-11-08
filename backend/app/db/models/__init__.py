@@ -6,7 +6,13 @@ from app.db.models.alert_ioc import AlertIOC
 from app.db.models.audit import AuditLog
 from app.db.models.case import Case
 from app.db.models.case_alert import CaseAlert
-from app.db.models.enrichment import EnrichmentJob, EnrichmentResult
+from app.db.models.enrichment import (
+    EnrichmentDispatchOutbox,
+    EnrichmentDupResultMap,
+    EnrichmentJob,
+    EnrichmentJobSuperseded,
+    EnrichmentResult,
+)
 from app.db.models.ingest_dlq import IngestDLQ
 from app.db.models.ingest_failure import IngestFailure
 from app.db.models.investigation_event import InvestigationEvent
@@ -29,6 +35,9 @@ __all__ = [
     "IngestFailure",
     "AlertIOC",
     "EnrichmentJob",
+    "EnrichmentDispatchOutbox",
+    "EnrichmentDupResultMap",
+    "EnrichmentJobSuperseded",
     "EnrichmentResult",
     "IngestDLQ",
     "AlertEmbedding",

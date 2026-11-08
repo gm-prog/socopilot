@@ -20,15 +20,18 @@ the core pipeline and never fabricate results.
 import json
 import logging
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
 from structlog import contextvars
 
 from app.core.config import get_settings
 from app.core.metrics import DLQ_ENTRIES, EMBEDDING_LATENCY
+from app.db.models.enrichment import EnrichmentDispatchOutbox, EnrichmentJob
 from app.db.models.normalized_alert import NormalizedAlert
 from app.db.sync_session import get_sync_db
 from app.dlq.service import DLQService
@@ -137,36 +140,201 @@ def index_alert_opensearch(header: dict[str, Any]) -> dict[str, Any]:
         return header
 
 
+def _publish_outbox_rows(rows: list[tuple[UUID, UUID]], settings) -> tuple[int, int]:
+    """Publish run_enrichment_job for claimed outbox rows and mark results.
+
+    Each row was claimed (attempts incremented, publish lease held) inside a
+    committed transaction by the caller. Returns (published, failures).
+    """
+    published, failures = 0, 0
+    for job_id, row_id in rows:
+        try:
+            result = run_enrichment_job.delay(str(job_id))
+        except Exception as exc:  # noqa: BLE001 - broker outage is recoverable
+            with get_sync_db() as session:
+                row = session.get(EnrichmentDispatchOutbox, row_id)
+                if row is not None and row.state == "pending":
+                    row.last_error = str(exc)[:2000]
+                    row.publishing_until = None  # immediately retryable
+                session.commit()
+            failures += 1
+            continue
+        with get_sync_db() as session:
+            row = session.get(EnrichmentDispatchOutbox, row_id)
+            if row is not None and row.state == "pending":
+                row.state = "published"
+                row.published_at = datetime.now(UTC)
+            job = session.get(EnrichmentJob, job_id)
+            task_id = getattr(result, "id", None)
+            if job is not None and task_id is not None:
+                job.celery_task_id = task_id
+            session.commit()
+        published += 1
+    return published, failures
+
+
+def _claim_outbox_rows(session, rows: list[EnrichmentDispatchOutbox], settings) -> list[tuple[UUID, UUID]]:
+    """Atomically claim pending rows for publishing (attempts + lease)."""
+    now = datetime.now(UTC)
+    claimed: list[tuple[UUID, UUID]] = []
+    for row in rows:
+        updated = session.execute(
+            update(EnrichmentDispatchOutbox)
+            .where(
+                EnrichmentDispatchOutbox.id == row.id,
+                EnrichmentDispatchOutbox.state == "pending",
+                or_(
+                    EnrichmentDispatchOutbox.publishing_until.is_(None),
+                    EnrichmentDispatchOutbox.publishing_until < now,
+                ),
+            )
+            .values(
+                attempts=EnrichmentDispatchOutbox.attempts + 1,
+                publishing_until=now + timedelta(seconds=settings.enrichment_publish_lease_seconds),
+            )
+        )
+        if updated.rowcount == 1:
+            claimed.append((row.job_id, row.id))
+    return claimed
+
+
 @celery_app.task(name="app.workers.tasks.phase2.dispatch_enrichment_jobs")
 def dispatch_enrichment_jobs(header: dict[str, Any]) -> dict[str, Any]:
-    """Create per-provider enrichment jobs and enqueue one task per job.
+    """Create per-provider enrichment jobs idempotently and publish tasks
+    for pending jobs through the durable dispatch outbox.
 
-    Idempotent: EnrichmentDispatcher.create_jobs skips providers that already
-    have a job for this alert, and run_enrichment_job ignores jobs already in
-    a terminal state. Routing: this task itself runs on the ``processing``
-    queue (task_routes phase2.* match); each per-provider
-    run_enrichment_job task is routed to ``enrichment`` by its own task name.
+    Safety properties:
+    - Repeated dispatch (event replay, Celery redelivery) never creates
+      duplicate logical jobs: EnrichmentDispatcher.create_jobs() resolves
+      (tenant, alert, provider, ioc_type, ioc_value) identities and the
+      database unique indexes are the final arbiter.
+    - Commit-before-publish: job rows and their pending outbox rows commit
+      BEFORE any run_enrichment_job task is published, so a worker can never
+      receive a delivery for a row that is not yet committed.
+    - No stranding: a pending job whose publish failed (broker outage or a
+      crash between commit and publish) keeps its open outbox row and is
+      republished by the next dispatch of the same alert or by the
+      reconcile_enrichment_dispatch sweep.
+    - Duplicate worker deliveries are absorbed by the claim/fencing protocol
+      in run_enrichment_job.
+
+    Routing: this task itself runs on the ``processing`` queue (task_routes
+    phase2.* match); each run_enrichment_job task is routed to
+    ``enrichment`` by its own task name.
     """
     header = _parse_header(header)
     bind_context(alert_id=header.get("alert_id"), stage="enrichment_dispatch")
     alert_id = UUID(header["alert_id"])
     tenant_id = UUID(header["tenant_id"])
+    settings = get_settings()
 
     try:
+        jobs_total = 0
+        to_publish: list[tuple[UUID, UUID]] = []
         with get_sync_db() as session:
-            jobs = EnrichmentDispatcher().create_jobs(session, tenant_id, alert_id)
-            for job in jobs:
-                if job.status == "pending":
-                    task = run_enrichment_job.delay(str(job.id))
-                    job.celery_task_id = task.id
-            session.commit()
-            header["enrichment_jobs"] = len(jobs)
-            return header
+            # create_jobs resolves identity races at flush time via
+            # savepoints; a loser at outer-commit time raises IntegrityError
+            # and is retried once here against the committed winner.
+            for attempt in range(2):
+                try:
+                    jobs = EnrichmentDispatcher().create_jobs(session, tenant_id, alert_id)
+                    jobs_total = len(jobs)
+                    rows = []
+                    for job in jobs:
+                        if job.status != "pending":
+                            continue
+                        # A job gets an outbox row only if it has NONE in any
+                        # state: a published row means the task was already
+                        # handed to the broker, so a duplicate dispatch must
+                        # not re-publish (the worker side absorbs duplicate
+                        # deliveries; the sweep recovers true strandings).
+                        row = session.execute(
+                            select(EnrichmentDispatchOutbox).where(
+                                EnrichmentDispatchOutbox.job_id == job.id
+                            )
+                        ).scalars().first()
+                        if row is None:
+                            row = EnrichmentDispatchOutbox(
+                                job_id=job.id, tenant_id=tenant_id, state="pending"
+                            )
+                            session.add(row)
+                            session.flush()
+                        rows.append(row)
+                    to_publish = _claim_outbox_rows(session, rows, settings)
+                    session.commit()
+                    break
+                except IntegrityError:
+                    session.rollback()
+                    to_publish = []
+                    if attempt == 1:
+                        raise
+
+        published, failures = _publish_outbox_rows(to_publish, settings)
+        header["enrichment_jobs"] = jobs_total
+        header["enrichment_dispatched"] = published
+        header["enrichment_publish_failures"] = failures
+        return header
     except Exception as exc:
         with get_sync_db() as session:
             _record_dlq(session, header, "enrichment", str(exc), header)
             session.commit()
         raise
+
+
+@celery_app.task(name="app.workers.tasks.phase2.reconcile_enrichment_dispatch")
+def reconcile_enrichment_dispatch() -> dict[str, int]:
+    """Sweep: republish aged pending outbox rows and release expired job
+    leases so no enrichment job is stranded in ``running``/unpublished.
+
+    Runs on the Celery beat schedule (see celery_app.conf.beat_schedule) and
+    is also safe to invoke manually. Publishing and lease release are the
+    recovery paths for: broker outage at publish time, a crash between the
+    dispatch commit and the publish, and a worker crash while holding a job
+    claim.
+    """
+    settings = get_settings()
+    now = datetime.now(UTC)
+    grace = timedelta(seconds=settings.enrichment_reconcile_grace_seconds)
+
+    with get_sync_db() as session:
+        aged = session.execute(
+            select(EnrichmentDispatchOutbox).where(
+                EnrichmentDispatchOutbox.state == "pending",
+                EnrichmentDispatchOutbox.attempts < settings.enrichment_dispatch_max_attempts,
+                EnrichmentDispatchOutbox.created_at < now - grace,
+            )
+        ).scalars().all()
+        to_publish = _claim_outbox_rows(session, aged, settings)
+        # Rows past the attempt ceiling become visibly exhausted (never
+        # silently dropped; a operator can inspect/reset them).
+        session.execute(
+            update(EnrichmentDispatchOutbox)
+            .where(
+                EnrichmentDispatchOutbox.state == "pending",
+                EnrichmentDispatchOutbox.attempts >= settings.enrichment_dispatch_max_attempts,
+            )
+            .values(state="exhausted")
+        )
+        # Release leases of crashed workers: the job becomes pending again
+        # and its (still open) outbox row will republish on the next sweep
+        # or dispatch if no live delivery remains.
+        released = session.execute(
+            update(EnrichmentJob)
+            .where(
+                EnrichmentJob.status == "running",
+                EnrichmentJob.lease_expires_at.isnot(None),
+                EnrichmentJob.lease_expires_at < now,
+            )
+            .values(status="pending", claim_token=None, lease_expires_at=None, worker_id=None)
+        )
+        session.commit()
+
+    published, failures = _publish_outbox_rows(to_publish, settings)
+    return {
+        "republished": published,
+        "publish_failures": failures,
+        "leases_released": released.rowcount,
+    }
 
 
 @celery_app.task(name="app.workers.tasks.phase2.generate_copilot_summary_task")

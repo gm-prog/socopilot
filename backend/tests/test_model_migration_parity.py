@@ -106,9 +106,35 @@ def test_single_migration_head_and_forward_only_link():
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["a9c3f27e51d4"], heads
-    rev = script.get_revision("a9c3f27e51d4")
-    assert rev.down_revision == "e9588ba7264a"
+    assert heads == ["b7e2d4a91c60"], heads
+    rev = script.get_revision("b7e2d4a91c60")
+    assert rev.down_revision == "a9c3f27e51d4"
+
+
+def test_enrichment_idempotency_structures_declared():
+    """Tier-1 manifest for the enrichment idempotency remediation: claim
+    columns, partial unique identities, pair/status check constraints, and
+    the dispatch outbox table with its open-job uniqueness."""
+    metadata = _metadata()
+    jobs = metadata.tables["enrichment_jobs"]
+    for col in ("claim_token", "lease_expires_at", "worker_id"):
+        assert col in jobs.columns, col
+    index_names = {i.name for i in jobs.indexes}
+    assert "uq_enrichment_jobs_ioc_identity" in index_names
+    assert "uq_enrichment_jobs_no_ioc" in index_names
+    ioc_identity = next(i for i in jobs.indexes if i.name == "uq_enrichment_jobs_ioc_identity")
+    assert ioc_identity.unique is True
+    assert ioc_identity.dialect_options["postgresql"]["where"] is not None
+    check_names = {c.name for c in jobs.constraints if c.name}
+    assert {
+        "ck_enrichment_jobs_ioc_pair",
+        "ck_enrichment_jobs_no_ioc_means_skipped",
+        "ck_enrichment_jobs_status",
+    } <= check_names
+
+    assert "enrichment_dispatch_outbox" in metadata.tables
+    outbox = metadata.tables["enrichment_dispatch_outbox"]
+    assert "uq_enrichment_outbox_open_job" in {i.name for i in outbox.indexes}
 
 
 # --------------------------------------------------------------------------

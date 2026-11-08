@@ -230,6 +230,14 @@ def test_full_pipeline_end_to_end(monkeypatch):
         )
         assert all(j.celery_task_id for j in jobs)
 
+        enrichment_identity_before_replay = sorted(
+            (j.provider, j.ioc_type, j.ioc_value)
+            for j in s.execute(
+                select(EnrichmentJob).where(EnrichmentJob.tenant_id == t)
+            ).scalars().all()
+        )
+        assert enrichment_identity_before_replay
+
         # Indexing: OpenSearch is disabled in this environment, so the
         # index task (enrichment queue) completes as an explicit skip —
         # no failure DLQ entry, and the pipeline is unaffected. The
@@ -276,4 +284,13 @@ def test_full_pipeline_end_to_end(monkeypatch):
             .where(AlertIOC.tenant_id == t)
         ).scalar_one()
         assert ioc_count == len(ioc_signature)  # unchanged
+
+        # Idempotent enrichment under replay: exactly the same logical
+        # enrichment jobs exist after the replayed event completes.
+        replay_jobs = s.execute(
+            select(EnrichmentJob).where(EnrichmentJob.tenant_id == t)
+        ).scalars().all()
+        assert sorted(
+            (j.provider, j.ioc_type, j.ioc_value) for j in replay_jobs
+        ) == enrichment_identity_before_replay
     engine.dispose()

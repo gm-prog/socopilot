@@ -1678,3 +1678,427 @@ def test_worker_retry_takes_over_in_flight_publisher_row(session, tenant_id, mon
     assert published == [str(job_id)]
     session.refresh(row)
     assert row.state == "published" and row.attempts == 2
+
+
+# ---------------------------------------------------------------------------
+# M3.1.1: candidate fairness — newest-published filter BEFORE the batch
+# limit, deterministic oldest-first ordering with a unique tie-breaker
+# ---------------------------------------------------------------------------
+
+
+def _bulk_pending_jobs_with_published(session, tenant_id, specs):
+    """Bulk-create pending jobs, each with exactly one published outbox row.
+
+    specs: iterable of (job_id, newest_published_age_seconds). One flush/
+    commit for the whole batch (raw events skipped: raw_event_id nullable).
+    """
+    now = datetime.now(UTC)
+    alerts, jobs, rows = [], [], []
+    for job_id, age_seconds in specs:
+        alert_id = uuid4()
+        alerts.append(
+            NormalizedAlert(
+                id=alert_id,
+                tenant_id=tenant_id,
+                fingerprint=f"fp-{job_id.hex[:24]}",
+                time_bucket="2026-01-01T00",
+                source="firewall",
+                title="fairness probe",
+                severity="medium",
+                status="open",
+                detected_at=now,
+                ingested_at=now,
+                last_seen_at=now,
+            )
+        )
+        jobs.append(
+            EnrichmentJob(
+                id=job_id,
+                tenant_id=tenant_id,
+                alert_id=alert_id,
+                provider="abuseipdb",
+                status="pending",
+                ioc_type="ip",
+                ioc_value="203.0.113.80",
+                retry_count=0,
+                stale_delivery_count=0,
+            )
+        )
+        rows.append(
+            EnrichmentDispatchOutbox(
+                job_id=job_id,
+                tenant_id=tenant_id,
+                state="published",
+                attempts=1,
+                published_at=(now - timedelta(seconds=age_seconds)).replace(tzinfo=None),
+            )
+        )
+    # Explicit ordered flushes: parent rows (alerts -> jobs) must exist
+    # before the outbox rows referencing them.
+    session.add_all(alerts)
+    session.flush()
+    session.add_all(jobs)
+    session.flush()
+    session.add_all(rows)
+    session.commit()
+
+
+def _terminalize_fairness_residue(session, job_ids):
+    """Remove ALL traces of a fairness test's jobs so later sweeps in the
+    shared disposable DB can never redispatch this residue."""
+    ids = list(job_ids)
+    if not ids:
+        return
+    session.execute(
+        sa_delete(EnrichmentDispatchOutbox).where(
+            EnrichmentDispatchOutbox.job_id.in_(ids)
+        )
+    )
+    session.execute(
+        sa_update_alias(EnrichmentJob)
+        .where(EnrichmentJob.id.in_(ids))
+        .values(status="success")
+    )
+    session.commit()
+
+
+def _hard_park_all_pending_jobs(session):
+    """Terminalize EVERY pending job + drop open outbox rows.
+
+    Stronger than _terminalize_fairness_residue: rows whose newest recovery
+    row is still inside the grace window cannot be parked by the stale
+    predicate, but they BECOME stale candidates mid-test when the clock
+    crosses the boundary. A shared long-lived DB therefore needs an
+    unconditional park before fairness tests seed fresh jobs.
+    """
+    from sqlalchemy import text as _sa_text
+
+    session.execute(
+        _sa_text("DELETE FROM enrichment_dispatch_outbox WHERE state IN ('pending', 'exhausted')")
+    )
+    session.execute(
+        _sa_text("UPDATE enrichment_jobs SET status = 'success' WHERE status = 'pending'")
+    )
+    session.commit()
+
+
+def _recovered_job_ids(session, job_ids):
+    """Job ids (from job_ids) that have MORE than one outbox row, i.e. that
+    received a recovery delivery."""
+    from sqlalchemy import func as _func
+
+    counts = session.execute(
+        select(EnrichmentDispatchOutbox.job_id, _func.count())
+        .where(EnrichmentDispatchOutbox.job_id.in_(list(job_ids)))
+        .group_by(EnrichmentDispatchOutbox.job_id)
+    ).all()
+    return {job_id for job_id, n in counts if n > 1}
+
+
+def _stub_delay(monkeypatch, sink):
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: sink.append(job_id))}),
+    )
+
+
+def test_fresh_candidates_cannot_crowd_out_stale_job(session, tenant_id, monkeypatch):
+    """M3.1.1 Test A: 501 pending jobs whose newest published delivery is
+    RECENT plus one genuinely stale job. The grace predicate must be part
+    of the candidate query BEFORE the 500-row limit, so the stale job is
+    considered and recovered in the SAME sweep; fresh jobs get nothing.
+    Under the M3.1 prefilter (limit over 'has any published row', no
+    ordering) the stale job is generally outside the unspecified page and
+    recovery is delayed to a later pass."""
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    grace = get_settings().enrichment_stale_delivery_grace_seconds
+    fresh_ids = [uuid4() for _ in range(501)]
+    stale_id = uuid4()
+    # Insert fresh jobs first, the stale one last: under the old unordered
+    # LIMIT this arrangement is exactly the starvation case. The corrected
+    # query passes regardless of insertion arrangement because it filters
+    # and orders by newest-published in SQL.
+    _bulk_pending_jobs_with_published(
+        session, tenant_id, [(jid, 10) for jid in fresh_ids] + [(stale_id, grace + 120)]
+    )
+
+    published = []
+    _stub_delay(monkeypatch, published)
+    result = reconcile_enrichment_dispatch()
+
+    assert result["stale_redispatched"] == 1
+    assert published == [str(stale_id)]
+    job = session.get(EnrichmentJob, stale_id)
+    session.refresh(job)
+    assert job.stale_delivery_count == 1
+    recovered = _recovered_job_ids(session, fresh_ids + [stale_id])
+    assert recovered == {stale_id}  # exactly the stale job, no fresh one
+    fresh_with_budget = session.execute(
+        select(func.count())
+        .select_from(EnrichmentJob)
+        .where(
+            EnrichmentJob.id.in_(fresh_ids),
+            EnrichmentJob.stale_delivery_count > 0,
+        )
+    ).scalar_one()
+    assert fresh_with_budget == 0
+    total_rows = session.execute(
+        select(func.count())
+        .select_from(EnrichmentDispatchOutbox)
+        .where(EnrichmentDispatchOutbox.job_id.in_(fresh_ids + [stale_id]))
+    ).scalar_one()
+    assert total_rows == 502 + 1  # seed rows + exactly one recovery row
+    _terminalize_fairness_residue(session, fresh_ids + [stale_id])
+
+
+def test_bounded_batches_process_oldest_stale_first(session, tenant_id, monkeypatch):
+    """M3.1.1 Test B: 505 genuinely stale jobs with DISTINCT, well
+    separated newest-published timestamps. The first sweep must handle
+    exactly the 500 OLDEST newest-delivery jobs (bounded page, ordered
+    oldest-first); a follow-up sweep then recovers the remaining 5 — the
+    first batch's fresh recovery deliveries must not block them."""
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    # ages 7200, 7260, ..., 7200+504*60 — distinct and unambiguous.
+    ids = [uuid4() for _ in range(505)]
+    _bulk_pending_jobs_with_published(
+        session, tenant_id, [(jid, 7200 + i * 60) for i, jid in enumerate(ids)]
+    )
+    # Age grows with the index: ids[504] carries the OLDEST newest-published
+    # timestamp, ids[0] the newest (still outside the grace). The sweep must
+    # recover the 500 OLDEST first, i.e. indices 504 down to 5.
+    oldest_500 = set(ids[5:])
+    newest_5 = set(ids[:5])
+
+    published = []
+    _stub_delay(monkeypatch, published)
+    result = reconcile_enrichment_dispatch()
+
+    assert result["stale_redispatched"] == 500
+    assert len(published) == 500
+    recovered_first = _recovered_job_ids(session, ids)
+    assert recovered_first == oldest_500  # exactly the oldest 500, by timestamp
+    # every recovered job: exactly one budget unit, no duplicate open rows
+    counts = dict(
+        session.execute(
+            select(EnrichmentDispatchOutbox.job_id, func.count())
+            .where(EnrichmentDispatchOutbox.job_id.in_(ids))
+            .group_by(EnrichmentDispatchOutbox.job_id)
+        ).all()
+    )
+    assert all(counts[j] == 2 for j in oldest_500)
+    assert all(counts[j] == 1 for j in newest_5)
+    budgeted = dict(
+        session.execute(
+            select(EnrichmentJob.id, EnrichmentJob.stale_delivery_count).where(
+                EnrichmentJob.id.in_(ids)
+            )
+        ).all()
+    )
+    assert all(budgeted[j] == 1 for j in oldest_500)
+    assert all(budgeted[j] == 0 for j in newest_5)
+
+    # Second pass: the first batch's recovery deliveries are now recent,
+    # so the remaining 5 genuinely stale jobs are processed (oldest-first
+    # again, though with 5 candidates the whole set fits one page).
+    result2 = reconcile_enrichment_dispatch()
+    assert result2["stale_redispatched"] == 5
+    recovered_second = _recovered_job_ids(session, ids)
+    assert newest_5 <= recovered_second  # the skipped newest 5 caught up
+    assert recovered_second == set(ids)  # all 505 eventually recovered
+    counts2 = dict(
+        session.execute(
+            select(EnrichmentDispatchOutbox.job_id, func.count())
+            .where(EnrichmentDispatchOutbox.job_id.in_(ids))
+            .group_by(EnrichmentDispatchOutbox.job_id)
+        ).all()
+    )
+    assert all(counts2[j] == 2 for j in ids)  # never more than one recovery row
+    budgeted2 = dict(
+        session.execute(
+            select(EnrichmentJob.id, EnrichmentJob.stale_delivery_count).where(
+                EnrichmentJob.id.in_(ids)
+            )
+        ).all()
+    )
+    assert all(budgeted2[j] == 1 for j in ids)
+    # no pending/exhausted row anywhere in the dataset
+    open_left = session.execute(
+        select(func.count())
+        .select_from(EnrichmentDispatchOutbox)
+        .where(
+            EnrichmentDispatchOutbox.job_id.in_(ids),
+            EnrichmentDispatchOutbox.state.in_(["pending", "exhausted"]),
+        )
+    ).scalar_one()
+    assert open_left == 0
+    _terminalize_fairness_residue(session, ids)
+
+
+def test_tie_breaker_is_unique_job_id_ascending(session, tenant_id, monkeypatch):
+    """M3.1.1 Test C: many stale jobs sharing an IDENTICAL newest-published
+    timestamp. The batch must be the 500 smallest job ids (the documented
+    unique tie-breaker), independent of insertion or heap order."""
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    ids = [uuid4() for _ in range(503)]
+    _bulk_pending_jobs_with_published(
+        session, tenant_id, [(jid, 600) for jid in ids]  # identical timestamps
+    )
+
+    published = []
+    _stub_delay(monkeypatch, published)
+    result = reconcile_enrichment_dispatch()
+
+    assert result["stale_redispatched"] == 500
+    expected = set(sorted(ids)[:500])  # unique tie-breaker: id ASC
+    recovered = _recovered_job_ids(session, ids)
+    assert recovered == expected
+    leftovers = set(ids) - expected
+    for jid in leftovers:
+        job = session.get(EnrichmentJob, jid)
+        session.refresh(job)
+        assert job.stale_delivery_count == 0
+    _terminalize_fairness_residue(session, ids)
+
+
+# ---------------------------------------------------------------------------
+# M3.1.1: two COMPLETE sweep executions competing on one stale job
+# ---------------------------------------------------------------------------
+
+
+def test_two_full_sweeps_exactly_one_recovery(session, tenant_id, monkeypatch):
+    """M3.1.1 concurrency strengthening: TWO complete, real
+    reconcile_enrichment_dispatch() executions (independent threads, each
+    with its own session/connection) compete for one stale job. The first
+    sweep to reach the target's recovery-row creation is paused by a test
+    gate at that point — a point it can only reach while holding the
+    job's FOR UPDATE row lock — and the other sweep must run the real
+    prefilter and then provably block on that row lock. The blocking is
+    observed from PostgreSQL itself (pg_stat_activity rows lock-waiting
+    with a non-empty pg_blocking_pids set, wait_event = transactionid),
+    not from sleeps or thread states. After both sweeps finish: exactly
+    one recovery row, exactly one budget unit, aggregate
+    stale_redispatched == 1 with no manual winner designated.
+    """
+    import threading
+    import time as _time
+
+    from sqlalchemy import text as _text
+
+    from app.workers.tasks import phase2 as phase2_mod
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    # Shared long-lived test DBs can hold pending jobs whose newest
+    # recovery row is still inside the stale-delivery grace window; those
+    # cannot be parked by the stale predicate but BECOME candidates
+    # mid-test when the clock crosses the boundary. Park every pending
+    # job unconditionally before seeding the single intended target.
+    _hard_park_all_pending_jobs(session)
+    job_id, _row = _stale_published_job(session, tenant_id)
+
+    published = []
+    _stub_delay(monkeypatch, published)
+
+    sweep_paused = threading.Event()
+    release_sweep = threading.Event()
+    original_create = phase2_mod._create_row_guarded
+
+    def gated_create(sess, jid, tid, state):
+        # Reached ONLY by the stale-recovery path after the job lock is
+        # held: pause the first sweep to arrive so the other sweep must
+        # queue on the job's row lock.
+        if jid == job_id:
+            sweep_paused.set()
+            if not release_sweep.wait(timeout=60):
+                raise AssertionError("test gate: release_sweep never set")
+        return original_create(sess, jid, tid, state)
+
+    monkeypatch.setattr(phase2_mod, "_create_row_guarded", gated_create)
+
+    summaries: dict = {}
+    errors: list = []
+
+    def _run(tag):
+        try:
+            summaries[tag] = reconcile_enrichment_dispatch()
+        except BaseException as exc:  # noqa: BLE001 - surfaced via errors
+            errors.append(f"{tag}: {exc!r}")
+
+    thread_a = threading.Thread(target=_run, args=("A",), daemon=True)
+    thread_a.start()
+    assert sweep_paused.wait(timeout=60), "first sweep never reached the recovery gate"
+
+    thread_b = threading.Thread(target=_run, args=("B",), daemon=True)
+    thread_b.start()
+
+    blocked_rows: list = []
+    try:
+        # Deterministic, database-observed synchronization proof: poll
+        # pg_stat_activity from a standalone connection until some
+        # backend is lock-waiting with a non-empty pg_blocking_pids
+        # set. A job-row FOR UPDATE wait surfaces as a transactionid
+        # wait with the paused sweep's backend among the blockers, so
+        # this is a row-lock wait, not a relation-level one.
+        deadline = _time.monotonic() + 30
+        while _time.monotonic() < deadline:
+            if not thread_b.is_alive():
+                break  # finished without blocking; surfaced below
+            probe = create_engine(_pg_url())
+            try:
+                blocked_rows = probe.connect().execute(
+                    _text(
+                        "SELECT pid, wait_event_type, wait_event, "
+                        "pg_blocking_pids(pid) AS blockers "
+                        "FROM pg_stat_activity "
+                        "WHERE wait_event_type = 'Lock' "
+                        "AND cardinality(pg_blocking_pids(pid)) > 0"
+                    )
+                ).all()
+            finally:
+                probe.dispose()
+            if blocked_rows:
+                break
+            _time.sleep(0.05)
+        assert blocked_rows, (
+            "second sweep never blocked on the job lock (pg_blocking_pids "
+            "saw no lock waiter); "
+            f"B summary={summaries.get('B')!r} errors={errors!r}"
+        )
+        assert any(
+            row.wait_event_type == "Lock"
+            and row.wait_event == "transactionid"
+            and row.blockers
+            for row in blocked_rows
+        ), f"expected a transactionid row-lock wait, got {blocked_rows!r}"
+    finally:
+        # Always release the gate so a failing assertion cannot hang the
+        # suite; both threads are reaped with finite timeouts and their
+        # exceptions propagate via errors.
+        release_sweep.set()
+        thread_a.join(timeout=180)
+        thread_b.join(timeout=180)
+    assert not thread_a.is_alive() and not thread_b.is_alive()
+    assert errors == [], errors
+
+    aggregate = sum(
+        summaries.get(tag, {}).get("stale_redispatched", 0) for tag in ("A", "B")
+    )
+    assert aggregate == 1, summaries
+    assert {summaries["A"].get("stale_redispatched"), summaries["B"].get("stale_redispatched")} == {0, 1}
+    job = session.get(EnrichmentJob, job_id)
+    session.refresh(job)
+    assert job.status == "pending"  # stub delivery is inert; still pending
+    assert job.stale_delivery_count == 1  # exactly one budget unit consumed
+    rows = session.execute(
+        select(EnrichmentDispatchOutbox).where(EnrichmentDispatchOutbox.job_id == job_id)
+    ).scalars().all()
+    assert len(rows) == 2  # original published row + exactly ONE recovery row
+    assert all(r.state == "published" for r in rows)  # recovery delivered once
+    # cleanup: no residue for later sweeps in the shared DB
+    _terminalize_fairness_residue(session, [job_id])

@@ -542,8 +542,43 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
         #        finalize path only running jobs, this path only pending
         #        jobs — disjoint status sets.
         stale_grace = timedelta(seconds=settings.enrichment_stale_delivery_grace_seconds)
-        stale_candidate_ids = session.execute(
-            select(EnrichmentJob.id)
+        stale_cutoff = now - stale_grace  # the sweep's single captured now()
+        # One latest-published timestamp per job, computed in SQL (no N+1).
+        # The aggregate intentionally does NOT filter by time: the semantic
+        # is "newest delivery over ALL published rows"; pushing the grace
+        # cutoff into the subquery would wrongly qualify jobs that also
+        # have a recent published row.
+        latest_published = (
+            select(
+                EnrichmentDispatchOutbox.job_id.label("job_id"),
+                func.max(EnrichmentDispatchOutbox.published_at).label("latest_published_at"),
+            )
+            .where(
+                EnrichmentDispatchOutbox.state == "published",
+                EnrichmentDispatchOutbox.published_at.isnot(None),
+            )
+            .group_by(EnrichmentDispatchOutbox.job_id)
+            .subquery()
+        )
+        # Candidate prefilter. The grace predicate MUST be applied here,
+        # BEFORE the batch limit: a LIMIT over "has any published row"
+        # could fill the whole page with jobs whose newest delivery is
+        # recent (each skipped only after taking the lock), starving the
+        # genuinely stale ones for that pass. Without ORDER BY, which rows
+        # a LIMIT returns is unspecified (PostgreSQL returns whatever the
+        # planner finds fastest), so selection must also be deterministic:
+        # oldest newest-delivery first (most urgent), then the unique job
+        # id as a total-order tie-breaker so repeated pages are stable.
+        # This is a fairness/optimization prefilter ONLY — the per-job
+        # FOR UPDATE and the full revalidation below remain the authority
+        # for the state transition (concurrent state can change between
+        # prefilter and lock acquisition). SKIP LOCKED is deliberately not
+        # used: it intentionally returns an inconsistent view, which the
+        # locked revalidation is what makes safe; the plain wait preserves
+        # exactly-once-decision semantics per job per pass.
+        stale_candidates = session.execute(
+            select(EnrichmentJob.id, latest_published.c.latest_published_at)
+            .join(latest_published, latest_published.c.job_id == EnrichmentJob.id)
             .where(
                 EnrichmentJob.status == "pending",
                 EnrichmentJob.stale_delivery_count
@@ -554,20 +589,19 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
                         EnrichmentDispatchOutbox.state.in_(["pending", "exhausted"]),
                     )
                 ),
-                exists(
-                    select(EnrichmentDispatchOutbox.id).where(
-                        EnrichmentDispatchOutbox.job_id == EnrichmentJob.id,
-                        EnrichmentDispatchOutbox.state == "published",
-                        EnrichmentDispatchOutbox.published_at.isnot(None),
-                    )
-                ),
+                # True staleness of the NEWEST delivery, enforced pre-limit.
+                latest_published.c.latest_published_at < stale_cutoff,
             )
-            .limit(500)  # bounded work per sweep pass
-        ).scalars().all()
+            .order_by(
+                latest_published.c.latest_published_at.asc(),
+                EnrichmentJob.id.asc(),  # unique, deterministic tie-breaker
+            )
+            .limit(500)  # bounded work per sweep pass, after filter+order
+        ).all()
         stale_redispatched = 0
         stale_ceiling_hits = 0
         stale_recovered_job_ids: list[UUID] = []
-        for job_id in stale_candidate_ids:
+        for job_id, _candidate_latest in stale_candidates:
             # Serialize per job against concurrent sweeps and against the
             # worker finalize / redrive transitions of the same job.
             locked_job = session.execute(

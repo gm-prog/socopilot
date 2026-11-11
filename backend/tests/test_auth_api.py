@@ -68,7 +68,7 @@ async def test_auth_register_login_refresh():
                 "email": user.email,
                 "password": "Password123!",
                 "tenant_name": "smoke-test-tenant",
-                "role": "admin",
+                "role": "analyst",
             },
         )
         assert register_resp.status_code == 201

@@ -15,7 +15,13 @@ from app.core.security import (
 from app.core.config import get_settings
 from app.db.models.tenant import Tenant
 from app.db.models.user import User
-from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse, UserResponse
+from app.schemas.auth import (
+    PUBLIC_REGISTRATION_ROLE,
+    LoginRequest,
+    RegisterRequest,
+    TokenResponse,
+    UserResponse,
+)
 
 settings = get_settings()
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -37,7 +43,7 @@ async def register(body: RegisterRequest, db: DbSession) -> TokenResponse:
         tenant_id=tenant.id,
         email=body.email,
         hashed_password=get_password_hash(body.password),
-        role=body.role,
+        role=PUBLIC_REGISTRATION_ROLE,
     )
     db.add(user)
     await db.flush()

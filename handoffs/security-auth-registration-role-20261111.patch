@@ -1,0 +1,263 @@
+diff --git a/backend/app/api/v1/auth.py b/backend/app/api/v1/auth.py
+index f9fc71a..9e8896c 100644
+--- a/backend/app/api/v1/auth.py
++++ b/backend/app/api/v1/auth.py
+@@ -15,7 +15,13 @@ from app.core.security import (
+ from app.core.config import get_settings
+ from app.db.models.tenant import Tenant
+ from app.db.models.user import User
+-from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse, UserResponse
++from app.schemas.auth import (
++    PUBLIC_REGISTRATION_ROLE,
++    LoginRequest,
++    RegisterRequest,
++    TokenResponse,
++    UserResponse,
++)
+ 
+ settings = get_settings()
+ router = APIRouter(prefix="/auth", tags=["auth"])
+@@ -37,7 +43,7 @@ async def register(body: RegisterRequest, db: DbSession) -> TokenResponse:
+         tenant_id=tenant.id,
+         email=body.email,
+         hashed_password=get_password_hash(body.password),
+-        role=body.role,
++        role=PUBLIC_REGISTRATION_ROLE,
+     )
+     db.add(user)
+     await db.flush()
+diff --git a/backend/app/schemas/auth.py b/backend/app/schemas/auth.py
+index cc8c28d..83ac1e9 100644
+--- a/backend/app/schemas/auth.py
++++ b/backend/app/schemas/auth.py
+@@ -1,5 +1,11 @@
+ """Authentication schemas."""
+ 
++# Public self-service registration creates a tenant and its first user, so the
++# only role a caller may register with is the least-privileged one. Privileged
++# accounts are provisioned by an existing admin (backend/scripts/seed_admin.py).
++PUBLIC_REGISTRATION_ROLE = "analyst"
++
++from typing import Literal
+ from uuid import UUID
+ 
+ from pydantic import BaseModel, EmailStr, Field
+@@ -19,7 +25,7 @@ class RegisterRequest(BaseModel):
+     email: EmailStr
+     password: str = Field(min_length=8, max_length=128)
+     tenant_name: str = Field(min_length=2, max_length=255)
+-    role: str = Field(default="admin", pattern="^(analyst|lead|admin|readonly)$")
++    role: Literal["analyst"] = PUBLIC_REGISTRATION_ROLE
+ 
+ 
+ class UserResponse(BaseModel):
+diff --git a/backend/tests/test_auth_api.py b/backend/tests/test_auth_api.py
+index 800b4f7..5dc31a7 100644
+--- a/backend/tests/test_auth_api.py
++++ b/backend/tests/test_auth_api.py
+@@ -68,7 +68,7 @@ async def test_auth_register_login_refresh():
+                 "email": user.email,
+                 "password": "Password123!",
+                 "tenant_name": "smoke-test-tenant",
+-                "role": "admin",
++                "role": "analyst",
+             },
+         )
+         assert register_resp.status_code == 201
+diff --git a/backend/tests/test_auth_registration_role.py b/backend/tests/test_auth_registration_role.py
+new file mode 100644
+index 0000000..83a8124
+--- /dev/null
++++ b/backend/tests/test_auth_registration_role.py
+@@ -0,0 +1,191 @@
++"""Public self-service registration must not let a caller choose its role.
++
++These are endpoint-level tests: they drive the real POST /api/v1/auth/register
++route and assert the role that was actually persisted on the User row, not
++merely what the response echoed back.
++
++Background: /auth/register creates a brand-new tenant and makes the caller its
++first user, so accepting a client-supplied `lead` / `admin` value was a
++self-service privilege escalation — anyone could mint a privileged account.
++"""
++
++from types import SimpleNamespace
++from typing import get_args
++from unittest.mock import AsyncMock
++
++import pytest
++from httpx import ASGITransport, AsyncClient
++from jose import jwt
++
++from app.core.dependencies import get_db
++from app.main import app
++from app.schemas.auth import PUBLIC_REGISTRATION_ROLE, RegisterRequest
++
++REGISTER_URL = "/api/v1/auth/register"
++
++
++class FakeResult:
++    def __init__(self, obj):
++        self._obj = obj
++
++    def scalar_one_or_none(self):
++        return self._obj
++
++
++class RecordingSession(SimpleNamespace):
++    """Minimal async session that records what register() tried to persist."""
++
++    def __init__(self):
++        super().__init__()
++        self.users: list = []
++        self.tenants: list = []
++        self.tenant = None
++        self.execute = AsyncMock(side_effect=self._execute)
++        self.flush = AsyncMock()
++        self.commit = AsyncMock()
++        self.rollback = AsyncMock()
++
++    def add(self, obj):
++        # A User carries hashed_password; a Tenant carries name.
++        if hasattr(obj, "hashed_password"):
++            self.users.append(obj)
++        elif hasattr(obj, "name"):
++            self.tenants.append(obj)
++            self.tenant = obj
++
++    async def _execute(self, statement):
++        sql = str(statement)
++        if "FROM tenants" in sql:
++            # No tenant exists until register() adds one, so the
++            # "tenant name already exists" guard never fires here.
++            return FakeResult(self.tenant)
++        return FakeResult(None)
++
++
++@pytest.fixture
++async def client():
++    session = RecordingSession()
++
++    async def override_get_db():
++        yield session
++
++    app.dependency_overrides[get_db] = override_get_db
++    try:
++        async with AsyncClient(
++            transport=ASGITransport(app=app), base_url="http://test"
++        ) as c:
++            c.session = session
++            yield c
++    finally:
++        app.dependency_overrides.pop(get_db, None)
++
++
++def payload(**overrides):
++    body = {
++        "email": "new-user@example.com",
++        "password": "Password123!",
++        "tenant_name": "role-test-tenant",
++    }
++    body.update(overrides)
++    return body
++
++
++@pytest.mark.asyncio
++async def test_registration_without_a_role_persists_the_public_role(client):
++    resp = await client.post(REGISTER_URL, json=payload())
++
++    assert resp.status_code == 201
++    assert resp.json().get("access_token")
++    assert len(client.session.users) == 1
++    assert client.session.users[0].role == PUBLIC_REGISTRATION_ROLE
++    assert PUBLIC_REGISTRATION_ROLE == "analyst"
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("privileged_role", ["lead", "admin", "readonly", "superuser"])
++async def test_privileged_roles_are_rejected_and_nothing_is_persisted(
++    client, privileged_role
++):
++    resp = await client.post(REGISTER_URL, json=payload(role=privileged_role))
++
++    assert resp.status_code == 422, (
++        f"role={privileged_role!r} was accepted by public registration"
++    )
++    assert client.session.users == [], "a user row was persisted for a rejected role"
++    assert client.session.tenants == [], "a tenant row was persisted for a rejected role"
++
++
++@pytest.mark.asyncio
++async def test_an_ordinary_permitted_registration_still_succeeds(client):
++    resp = await client.post(REGISTER_URL, json=payload(role="analyst"))
++
++    assert resp.status_code == 201
++    assert resp.json().get("access_token")
++    assert client.session.users[0].role == "analyst"
++
++
++@pytest.mark.asyncio
++async def test_tenant_owner_starts_at_the_least_privileged_role(client):
++    """Registering creates a new tenant; its first user must not be privileged."""
++    resp = await client.post(REGISTER_URL, json=payload())
++
++    assert resp.status_code == 201
++    # A brand-new tenant plus its first user, both created by this one request.
++    assert len(client.session.tenants) == 1
++    assert len(client.session.users) == 1
++
++    user = client.session.users[0]
++    # The role authorisation actually reads is the persisted one.
++    assert user.role == "analyst"
++    assert user.role not in {"lead", "admin", "readonly"}
++
++
++def test_schema_guard_and_persistence_constant_agree():
++    """The schema-level Literal and the value the endpoint writes must match.
++
++    If these drift apart, a request could validate as one role while a
++    different one is written, so the pair is asserted together.
++    """
++    field = RegisterRequest.model_fields["role"]
++
++    assert get_args(field.annotation) == (PUBLIC_REGISTRATION_ROLE,)
++    assert field.default == PUBLIC_REGISTRATION_ROLE
++
++
++def _decode_access_token(token: str) -> dict:
++    """Decode a registration token exactly the way the target branch does.
++
++    Mirrors app.core.security.validate_access_token at 22d345fb: signature and
++    expiry are verified with the application's own settings; that baseline has
++    no issuer/audience claims, so none are asserted here. The token is only
++    decoded and asserted on in-process; it is never printed or logged (a token
++    is a credential, even a test one).
++    """
++    from app.core.config import get_settings
++
++    settings = get_settings()
++    return jwt.decode(
++        token,
++        settings.secret_key,
++        algorithms=[settings.algorithm],
++    )
++
++
++@pytest.mark.asyncio
++async def test_registration_token_claims_carry_the_persisted_role(client):
++    """The access token's role claim must match the role that was persisted.
++
++    The endpoint mints the token from user.role — the value written to the
++    User row — so token claims and persisted role must agree. A drift would
++    hand the caller a bearer token whose role differs from the stored one.
++    """
++    resp = await client.post(REGISTER_URL, json=payload(role="analyst"))
++
++    assert resp.status_code == 201
++    token = resp.json()["access_token"]
++    claims = _decode_access_token(token)
++
++    assert claims["role"] == PUBLIC_REGISTRATION_ROLE == "analyst"
++    assert claims["type"] == "access"
++    # Bind the token claim to the role value that register() persisted.
++    assert client.session.users[0].role == claims["role"]

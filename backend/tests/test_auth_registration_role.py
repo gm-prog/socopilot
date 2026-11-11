@@ -15,9 +15,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from jose import jwt
 
 from app.core.dependencies import get_db
 from app.core.rate_limit import limiter
+from app.core.security import AUDIENCE, ISSUER
 from app.main import app
 from app.schemas.auth import PUBLIC_REGISTRATION_ROLE, RegisterRequest
 
@@ -158,3 +160,41 @@ def test_schema_guard_and_persistence_constant_agree():
 
     assert get_args(field.annotation) == (PUBLIC_REGISTRATION_ROLE,)
     assert field.default == PUBLIC_REGISTRATION_ROLE
+
+
+def _decode_access_token(token: str) -> dict:
+    """Decode a registration token with the application's own settings.
+
+    The token is only decoded and asserted on in-process; it is never
+    printed or logged (a token is a credential, even a test one).
+    """
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    return jwt.decode(
+        token,
+        settings.secret_key,
+        algorithms=[settings.algorithm],
+        audience=AUDIENCE,
+        issuer=ISSUER,
+    )
+
+
+@pytest.mark.asyncio
+async def test_registration_token_claims_carry_the_persisted_role(client):
+    """The access token's role claim must match the role that was persisted.
+
+    The endpoint mints the token from user.role — the value written to the
+    User row — so token claims and persisted role must agree. A drift would
+    hand the caller a bearer token whose role differs from the stored one.
+    """
+    resp = await client.post(REGISTER_URL, json=payload(role="analyst"))
+
+    assert resp.status_code == 201
+    token = resp.json()["access_token"]
+    claims = _decode_access_token(token)
+
+    assert claims["role"] == PUBLIC_REGISTRATION_ROLE == "analyst"
+    assert claims["type"] == "access"
+    # Bind the token claim to the role value that register() persisted.
+    assert client.session.users[0].role == claims["role"]

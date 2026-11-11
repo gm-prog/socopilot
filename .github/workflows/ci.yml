@@ -15,6 +15,7 @@ on:
       - master
       - develop
       - alerts-page-store-migration
+      - "fix/**"
 
 jobs:
   frontend:
@@ -103,6 +104,7 @@ jobs:
           pytest -q tests/test_enrichment_recovery.py tests/test_enrichment_migration.py tests/test_model_migration_parity.py
         env:
           APP_ENV: test
+          SOCOPILOT_ALLOW_GLOBAL_ENRICHMENT_TEST_CLEANUP: "1"
           SECRET_KEY: ci-test-secret-key-0123456789abcdef
           TEST_DATABASE_URL: postgresql://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
           DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci

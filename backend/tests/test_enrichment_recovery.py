@@ -16,10 +16,14 @@ phase2 boundary here; real broker/worker verification lives in
 test_enrichment_real_broker.py.
 
 DB-gated: requires TEST_DATABASE_URL and a runtime DATABASE_URL targeting
-the same disposable PostgreSQL (the engine under test is the canonical
-app.db.sync_session engine). No migrations are executed by this module;
-broker publishes are stubbed at the phase2 boundary (mocked tests — real
-broker/worker verification lives in test_enrichment_real_broker.py).
+the same dedicated disposable PostgreSQL database (the engine under test is
+the canonical app.db.sync_session engine). This module's sweep-isolation
+fixtures perform GLOBAL cleanup and refuse to run unless APP_ENV=test and
+SOCOPILOT_ALLOW_GLOBAL_ENRICHMENT_TEST_CLEANUP=1 are explicitly set. Never
+point these tests at a shared development or production database. No
+migrations are executed by this module; broker publishes are stubbed at the
+phase2 boundary (mocked tests — real broker/worker verification lives in
+test_enrichment_real_broker.py).
 """
 
 import os
@@ -61,7 +65,13 @@ def _pg_url() -> str:
 
 
 def _require_runtime_targets_test_database() -> None:
-    runtime = make_url(get_settings().database_url_sync)
+    settings = get_settings()
+    assert settings.app_env == "test", "enrichment recovery tests require APP_ENV=test"
+    assert os.environ.get("SOCOPILOT_ALLOW_GLOBAL_ENRICHMENT_TEST_CLEANUP") == "1", (
+        "global enrichment sweep cleanup is destructive; explicitly opt in only "
+        "for a dedicated disposable PostgreSQL database"
+    )
+    runtime = make_url(settings.database_url_sync)
     test = make_url(os.environ["TEST_DATABASE_URL"])
     assert (runtime.host, runtime.port, runtime.database) == (
         test.host,
@@ -2102,3 +2112,483 @@ def test_two_full_sweeps_exactly_one_recovery(session, tenant_id, monkeypatch):
     assert all(r.state == "published" for r in rows)  # recovery delivered once
     # cleanup: no residue for later sweeps in the shared DB
     _terminalize_fairness_residue(session, [job_id])
+
+
+# ---------------------------------------------------------------------------
+# Sweep determinism + true-concurrent PostgreSQL sweep (2026-11-11 task,
+# revised per independent review: direct Section-1/Section-5 ordering tests,
+# barrier inside the claim path, deterministic rollback victim, real token
+# rotation evidence)
+# ---------------------------------------------------------------------------
+
+
+def _seed_aged_pending_rows(session, tenant_id, ages_seconds):
+    """Seed aged pending outbox rows (owners are terminal 'success' jobs so
+    only Section 1 considers them). ``ages_seconds`` drives created_at; equal
+    values exercise the unique-id tie-breaker. Rows are made fully eligible:
+    state pending, attempts 0, available_at <= now, created_at beyond grace.
+    Returns the rows in seed order."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    rows = []
+    for age in ages_seconds:
+        _alert_id, owner_job_id = _persist_alert_with_job(session, tenant_id, job_status="success")
+        row = _outbox_row(session, owner_job_id, tenant_id, state="pending", attempts=0)
+        row.created_at = now - timedelta(seconds=age)
+        row.available_at = now - timedelta(seconds=age)
+        session.commit()
+        rows.append(row)
+    return rows
+
+
+def _park_residue(session):
+    """Park RUNNING jobs whose claim lease already expired: sweep section 3
+    would otherwise release and re-arm them during THIS test, adding claims
+    beyond the scenario under test. (Pending-row residue is handled by
+    _clean_outbox; stale-pending residue by the autouse fixture above.)
+    Keeps the tests deterministic against a REUSED database, not only a
+    fresh one."""
+    from sqlalchemy import update as _sa_update
+
+    session.execute(
+        _sa_update(EnrichmentJob)
+        .where(
+            EnrichmentJob.status == "running",
+            EnrichmentJob.lease_expires_at.isnot(None),
+            EnrichmentJob.lease_expires_at
+            < datetime.now(UTC).replace(tzinfo=None),
+        )
+        .values(status="success", claim_token=None, lease_expires_at=None, worker_id=None)
+    )
+    session.commit()
+
+
+def _bulk_stale_published_jobs(session, tenant_id, ages_seconds):
+    """Bulk-insert one stale-published pending job per entry in
+    ``ages_seconds`` — the age in seconds of the job's NEWEST published
+    delivery. Identical ages produce byte-identical timestamps so the
+    database-side ordering must fall back to the primary-key tie-breaker.
+    Returns {job_id: newest_published_at}."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    raws, alerts, jobs, rows = [], [], [], []
+    for age in ages_seconds:
+        raw_id, alert_id, job_id = uuid4(), uuid4(), uuid4()
+        raws.append(
+            RawEvent(
+                id=raw_id,
+                tenant_id=tenant_id,
+                correlation_id=f"it-{uuid4().hex[:12]}",
+                source_label="firewall",
+                payload={"event": {"source": "firewall"}},
+                status="completed",
+            )
+        )
+        alerts.append(
+            NormalizedAlert(
+                id=alert_id,
+                tenant_id=tenant_id,
+                fingerprint=f"fp-{uuid4().hex[:16]}",
+                time_bucket="2026-01-01T00",
+                source="firewall",
+                title="sweep determinism probe",
+                severity="medium",
+                status="open",
+                detected_at=now,
+                ingested_at=now,
+                last_seen_at=now,
+                raw_event_id=raw_id,
+            )
+        )
+        jobs.append(
+            EnrichmentJob(
+                id=job_id,
+                tenant_id=tenant_id,
+                alert_id=alert_id,
+                provider="abuseipdb",
+                status="pending",
+                ioc_type="ip",
+                ioc_value="203.0.113.90",
+            )
+        )
+        rows.append(
+            EnrichmentDispatchOutbox(
+                job_id=job_id,
+                tenant_id=tenant_id,
+                state="published",
+                attempts=1,
+                published_at=now - timedelta(seconds=age),
+            )
+        )
+    for batch in (raws, alerts, jobs, rows):
+        session.add_all(batch)
+        session.commit()
+    return {row.job_id: row.published_at for row in rows}
+
+
+def _outbox_row_counts_by_job(session, job_ids):
+    rows = session.execute(
+        select(EnrichmentDispatchOutbox).where(
+            EnrichmentDispatchOutbox.job_id.in_(job_ids)
+        )
+    ).scalars().all()
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(row.job_id, []).append(row)
+    return grouped
+
+
+def test_aged_pending_rows_are_claimed_oldest_first_with_id_tie_break(session, tenant_id, monkeypatch):
+    """Section 1 (aged pending republish) must hand rows to the claim/publish
+    path in (created_at ASC, id ASC) order — the exact ordering of the newly
+    modified production query. Equal created_at values must be resolved by
+    the unique row id. This test fails if the Section-1 ORDER BY is removed
+    (an unordered selection returns rows in arbitrary planner order)."""
+    from app.workers.tasks import phase2
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    _park_residue(session)
+    # Global-sweep isolation (base convention): hard-park every pending
+    # job and drop open outbox rows so unrelated records cannot become
+    # sweep candidates mid-test; only the seeded scenario remains.
+    _hard_park_all_pending_jobs(session)
+    # Two equal-timestamp pairs among six eligible rows.
+    rows = _seed_aged_pending_rows(session, tenant_id, [600, 500, 500, 400, 400, 300])
+    expected_order = [
+        row.id for row in sorted(rows, key=lambda r: (r.created_at, r.id))
+    ]
+
+    claimed_order = []
+    real_claim = phase2._claim_outbox_rows
+
+    def _recording_claim(session_, rows_, settings_):
+        got = real_claim(session_, rows_, settings_)
+        claimed_order.extend(row_id for _job, row_id, _token in got)
+        return got
+
+    monkeypatch.setattr(phase2, "_claim_outbox_rows", _recording_claim)
+    deliveries = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: deliveries.append(job_id))}),
+    )
+
+    result = reconcile_enrichment_dispatch()
+
+    assert result["republished"] == 6
+    # The FIRST claim invocation is Section 1 and receives ALL six rows in
+    # exact (created_at ASC, id ASC) order.
+    assert claimed_order == expected_order
+    assert len(deliveries) == 6 and len(set(deliveries)) == 6
+    for row in rows:
+        session.refresh(row)
+        assert row.state == "published"
+        assert row.attempts == 1
+
+
+def test_legacy_backfill_creates_rows_oldest_first_with_id_tie_break(session, tenant_id, monkeypatch):
+    """Section 5 (legacy backfill) must visit rowless pending jobs in
+    (created_at ASC, id ASC) order — the exact ordering of the newly modified
+    production query, with equal created_at resolved by the unique job id.
+    This test fails if the Section-5 ORDER BY is removed."""
+    from app.workers.tasks import phase2
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    _park_residue(session)
+    # Global-sweep isolation (base convention): hard-park every pending
+    # job and drop open outbox rows so unrelated records cannot become
+    # sweep candidates mid-test; only the seeded scenario remains.
+    _hard_park_all_pending_jobs(session)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    jobs = []
+    for age in [600, 500, 500, 400, 400, 300]:
+        _alert_id, job_id = _persist_alert_with_job(session, tenant_id, job_status="pending")
+        job = session.get(EnrichmentJob, job_id)
+        job.created_at = now - timedelta(seconds=age)
+        session.commit()
+        jobs.append(job)
+    expected_order = [
+        job.id for job in sorted(jobs, key=lambda j: (j.created_at, j.id))
+    ]
+
+    creation_order = []
+    real_guard = phase2._create_row_guarded
+
+    def _recording_guard(session_, job_id_, tenant_id_, state_):
+        created = real_guard(session_, job_id_, tenant_id_, state_)
+        if created:
+            creation_order.append(job_id_)
+        return created
+
+    monkeypatch.setattr(phase2, "_create_row_guarded", _recording_guard)
+    deliveries = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: deliveries.append(job_id))}),
+    )
+
+    result = reconcile_enrichment_dispatch()
+
+    assert result["backfilled"] == 6
+    # The guarded creation calls happen in the sweep's selection order.
+    assert creation_order == expected_order
+    assert len(deliveries) == 6 and len(set(deliveries)) == 6
+    for job in jobs:
+        rows = session.execute(
+            select(EnrichmentDispatchOutbox).where(
+                EnrichmentDispatchOutbox.job_id == job.id
+            )
+        ).scalars().all()
+        assert len(rows) == 1 and rows[0].state == "published"
+
+
+def test_concurrent_sweeps_claim_disjoint_records_and_account_for_all(session, tenant_id, monkeypatch):
+    """Two sweeps on two independent PostgreSQL connections synchronize
+    INSIDE the claim path: both transactions first select the same aged
+    pending candidates, meet at a barrier BEFORE either runs the conditional
+    UPDATE claim, and only then compete. Verifies identical initial candidate
+    sets, disjoint claims, no row claimed/processed twice, and full
+    accounting. One sweep may legitimately win more claims than the other."""
+    import threading
+
+    from app.workers.tasks import phase2
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    _park_residue(session)
+    # Global-sweep isolation (base convention): hard-park every pending
+    # job and drop open outbox rows so unrelated records cannot become
+    # sweep candidates mid-test; only the seeded scenario remains.
+    _hard_park_all_pending_jobs(session)
+    published_at_by_job = _bulk_stale_published_jobs(session, tenant_id, list(range(400, 412)))
+    stale_job_ids = set(published_at_by_job)
+
+    # Three aged pending rows (owners are terminal jobs): BOTH sweeps select
+    # them in section 1 before the barrier, then race the atomic claim —
+    # conditional UPDATE on the publish lease.
+    aged_row_ids = []
+    for _ in range(3):
+        _alert_id, owner_job_id = _persist_alert_with_job(session, tenant_id, job_status="success")
+        now = datetime.now(UTC).replace(tzinfo=None)
+        row = _outbox_row(session, owner_job_id, tenant_id, state="pending", attempts=0)
+        row.created_at = now - timedelta(seconds=600)
+        row.available_at = now - timedelta(seconds=600)
+        session.commit()
+        aged_row_ids.append(row.id)
+
+    barrier = threading.Barrier(2)
+    synced_threads = set()
+    candidates_seen = {}
+    claims = {}
+    claims_lock = threading.Lock()
+    real_claim = phase2._claim_outbox_rows
+
+    def _synced_claim(session_, rows_, settings_):
+        tid = threading.get_ident()
+        if tid not in synced_threads:
+            # First claim invocation of this sweep == its Section-1 selection.
+            # Hold BOTH transactions here so each has selected its candidates
+            # before either claims — the barrier runs once per thread, so
+            # later sweep phases (rearm/stale/legacy pickups) never deadlock.
+            synced_threads.add(tid)
+            candidates_seen[tid] = sorted(row.id for row in rows_)
+            barrier.wait(timeout=60)
+        got = real_claim(session_, rows_, settings_)
+        with claims_lock:
+            claims.setdefault(tid, []).extend(
+                (row_id, token) for _job, row_id, token in got
+            )
+        return got
+
+    monkeypatch.setattr(phase2, "_claim_outbox_rows", _synced_claim)
+
+    deliveries = []
+    delivery_lock = threading.Lock()
+
+    class _Stub:
+        @staticmethod
+        def delay(job_id):
+            with delivery_lock:
+                deliveries.append(job_id)
+
+    monkeypatch.setattr("app.workers.tasks.phase2.run_enrichment_job", _Stub)
+
+    errors = []
+    results = {}
+
+    def _sweep():
+        try:
+            results[threading.get_ident()] = reconcile_enrichment_dispatch()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(repr(exc))
+
+    threads = [
+        threading.Thread(target=_sweep, name="enrichment-sweep-A", daemon=True),
+        threading.Thread(target=_sweep, name="enrichment-sweep-B", daemon=True),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=180)
+    still_alive = [t.name for t in threads if t.is_alive()]
+    assert not still_alive, f"sweep worker threads failed to terminate: {still_alive}"
+    assert errors == [], errors
+    assert len(results) == 2
+
+    # Both sweeps observed the SAME initial Section-1 candidate set: exactly
+    # the three aged rows, selected before either transaction claimed.
+    assert len(synced_threads) == 2 and len(candidates_seen) == 2
+    candidate_sets = list(candidates_seen.values())
+    assert candidate_sets[0] == candidate_sets[1]
+    assert candidate_sets[0] == sorted(aged_row_ids)
+
+    # Claim-level disjointness: no row appears twice, and the two sweeps'
+    # claim sets do not intersect (the publish-lease CAS decides a single
+    # winner per row under the race).
+    all_claimed_rows = [row_id for claims_ in claims.values() for row_id, _tok in claims_]
+    assert len(all_claimed_rows) == len(set(all_claimed_rows))
+    per_sweep_sets = [{row_id for row_id, _tok in v} for v in claims.values()]
+    assert len(per_sweep_sets) == 2
+    assert per_sweep_sets[0].isdisjoint(per_sweep_sets[1])
+
+    # Accounting: 12 stale recoveries + 3 aged claims, each exactly once.
+    total_claimed = sum(result["claimed"] for result in results.values())
+    assert total_claimed == 15
+    assert len(all_claimed_rows) == 15
+    assert len(deliveries) == 15 and len(set(deliveries)) == 15
+
+    # Every stale job: exactly one new delivery, budget billed exactly once.
+    grouped = _outbox_row_counts_by_job(session, stale_job_ids)
+    for job_id in stale_job_ids:
+        rws = grouped[job_id]
+        assert len(rws) == 2 and {r.state for r in rws} == {"published"}
+        job = session.get(EnrichmentJob, job_id)
+        session.refresh(job)
+        assert job.stale_delivery_count == 1
+
+    # Every aged row: claimed at most once (here: exactly once), published
+    # once, attempts bumped once — regardless of which sweep won it.
+    for row_id in aged_row_ids:
+        row = session.get(EnrichmentDispatchOutbox, row_id)
+        session.refresh(row)
+        assert row.state == "published"
+        assert row.attempts == 1
+
+
+def test_sweep_rollback_leaves_no_partial_state_and_next_pass_recovers(session, tenant_id, monkeypatch):
+    """A crash mid-sweep (inside the sweep's transaction) rolls back with no
+    partial rows, no burned budget and no claims; the next pass recovers
+    every job exactly once. The victim is the FINAL candidate in the known
+    (newest_published ASC, id ASC) stale ordering, so earlier recovery-row
+    insertions have provably been attempted before the simulated exception."""
+    from app.workers.tasks import phase2
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    _park_residue(session)
+    # Global-sweep isolation (base convention): hard-park every pending
+    # job and drop open outbox rows so unrelated records cannot become
+    # sweep candidates mid-test; only the seeded scenario remains.
+    _hard_park_all_pending_jobs(session)
+    published_at_by_job = _bulk_stale_published_jobs(session, tenant_id, [400, 410, 420])
+    # Final stale candidate = largest (published_at, id) — the sweep visits
+    # candidates oldest-newest-published first, so the crash fires last.
+    victim_job = max(published_at_by_job, key=lambda j: (published_at_by_job[j], j))
+    successful_creations = []
+    real_guard = phase2._create_row_guarded
+
+    def _exploding_guard(session_, job_id_, tenant_id_, state_):
+        if job_id_ == victim_job:
+            raise RuntimeError("simulated sweep crash mid-transaction")
+        created = real_guard(session_, job_id_, tenant_id_, state_)
+        if created:
+            successful_creations.append(job_id_)
+        return created
+
+    monkeypatch.setattr(phase2, "_create_row_guarded", _exploding_guard)
+    with pytest.raises(RuntimeError, match="simulated sweep crash"):
+        reconcile_enrichment_dispatch()
+
+    # The deterministic victim guarantees earlier candidates were processed:
+    # at least one recovery-row creation succeeded before the exception.
+    assert len(successful_creations) >= 1
+
+    # Nothing from the failed pass survived the rollback.
+    grouped = _outbox_row_counts_by_job(session, set(published_at_by_job))
+    assert all(len(rws) == 1 and rws[0].state == "published" for rws in grouped.values())
+    for job_id in published_at_by_job:
+        job = session.get(EnrichmentJob, job_id)
+        session.refresh(job)
+        assert job.stale_delivery_count == 0
+
+    # The next pass (crash removed) recovers all three exactly once.
+    monkeypatch.setattr(phase2, "_create_row_guarded", real_guard)
+    deliveries = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: deliveries.append(job_id))}),
+    )
+    result = reconcile_enrichment_dispatch()
+    assert result["stale_redispatched"] == 3
+    assert sorted(deliveries) == sorted(str(j) for j in published_at_by_job)
+    grouped = _outbox_row_counts_by_job(session, set(published_at_by_job))
+    assert all(len(rws) == 2 and {r.state for r in rws} == {"published"} for rws in grouped.values())
+    for job_id in published_at_by_job:
+        job = session.get(EnrichmentJob, job_id)
+        session.refresh(job)
+        assert job.stale_delivery_count == 1
+
+
+def test_expired_publish_lease_is_reclaimed_rotated_and_published_once(session, tenant_id, monkeypatch):
+    """A pending row whose publisher died holding the lease is reclaimed once
+    the lease lapses: the sweep generates a NEW ownership token (captured
+    from the publish path BEFORE the fenced success write clears it), the
+    attempt counter increments exactly once, and the row ends published with
+    its token cleared."""
+    from app.workers.tasks import phase2
+    from app.workers.tasks.phase2 import reconcile_enrichment_dispatch
+
+    _clean_outbox(session)
+    _park_residue(session)
+    # Global-sweep isolation (base convention): hard-park every pending
+    # job and drop open outbox rows so unrelated records cannot become
+    # sweep candidates mid-test; only the seeded scenario remains.
+    _hard_park_all_pending_jobs(session)
+    _alert_id, job_id = _persist_alert_with_job(session, tenant_id, job_status="pending")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    row = _outbox_row(session, job_id, tenant_id, state="pending", attempts=1, lease_expired=True)
+    row.created_at = now - timedelta(seconds=600)
+    row.available_at = now - timedelta(seconds=600)
+    session.commit()
+    stale_token = row.publish_claim_token
+    assert stale_token is not None
+
+    # Capture the newly claimed token BEFORE _mark_outbox_published clears
+    # it: the publish path receives (job_id, row_id, token) claim triples.
+    captured_tokens = {}
+    real_publish = phase2._publish_outbox_rows
+
+    def _recording_publish(rows_, settings_):
+        for _job_id_, row_id_, token_ in rows_:
+            captured_tokens[row_id_] = token_
+        return real_publish(rows_, settings_)
+
+    monkeypatch.setattr(phase2, "_publish_outbox_rows", _recording_publish)
+    deliveries = []
+    monkeypatch.setattr(
+        "app.workers.tasks.phase2.run_enrichment_job",
+        type("Stub", (), {"delay": staticmethod(lambda job_id: deliveries.append(job_id))}),
+    )
+    result = reconcile_enrichment_dispatch()
+
+    assert result["republished"] == 1
+    assert deliveries == [str(job_id)]
+    # A NEW token was generated for the reclaiming claim (not the dead
+    # publisher's token, not absent).
+    assert captured_tokens[row.id] is not None
+    assert captured_tokens[row.id] != stale_token
+    session.refresh(row)
+    assert row.state == "published"
+    assert row.attempts == 2  # exactly one additional attempt
+    # The fenced success write cleared the consumed claim token.
+    assert row.publish_claim_token is None

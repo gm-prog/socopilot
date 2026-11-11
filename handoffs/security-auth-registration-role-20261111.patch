@@ -27,21 +27,25 @@ index f9fc71a..9e8896c 100644
      db.add(user)
      await db.flush()
 diff --git a/backend/app/schemas/auth.py b/backend/app/schemas/auth.py
-index cc8c28d..83ac1e9 100644
+index cc8c28d..c5258e4 100644
 --- a/backend/app/schemas/auth.py
 +++ b/backend/app/schemas/auth.py
-@@ -1,5 +1,11 @@
+@@ -1,9 +1,15 @@
  """Authentication schemas."""
+ 
++from typing import Literal
+ from uuid import UUID
+ 
+ from pydantic import BaseModel, EmailStr, Field
  
 +# Public self-service registration creates a tenant and its first user, so the
 +# only role a caller may register with is the least-privileged one. Privileged
 +# accounts are provisioned by an existing admin (backend/scripts/seed_admin.py).
 +PUBLIC_REGISTRATION_ROLE = "analyst"
 +
-+from typing import Literal
- from uuid import UUID
  
- from pydantic import BaseModel, EmailStr, Field
+ class TokenResponse(BaseModel):
+     access_token: str
 @@ -19,7 +25,7 @@ class RegisterRequest(BaseModel):
      email: EmailStr
      password: str = Field(min_length=8, max_length=128)
@@ -66,10 +70,10 @@ index 800b4f7..5dc31a7 100644
          assert register_resp.status_code == 201
 diff --git a/backend/tests/test_auth_registration_role.py b/backend/tests/test_auth_registration_role.py
 new file mode 100644
-index 0000000..83a8124
+index 0000000..a2d9c6a
 --- /dev/null
 +++ b/backend/tests/test_auth_registration_role.py
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,208 @@
 +"""Public self-service registration must not let a caller choose its role.
 +
 +These are endpoint-level tests: they drive the real POST /api/v1/auth/register
@@ -84,6 +88,7 @@ index 0000000..83a8124
 +from types import SimpleNamespace
 +from typing import get_args
 +from unittest.mock import AsyncMock
++from uuid import uuid4
 +
 +import pytest
 +from httpx import ASGITransport, AsyncClient
@@ -118,6 +123,11 @@ index 0000000..83a8124
 +        self.rollback = AsyncMock()
 +
 +    def add(self, obj):
++        # The mocked flush() below never runs SQLAlchemy's UUID column defaults,
++        # so assign ids here exactly once, the way a real INSERT would. Without
++        # this, the minted JWT would carry sub="None" and tenant_id="None".
++        if getattr(obj, "id", None) is None:
++            obj.id = uuid4()
 +        # A User carries hashed_password; a Tenant carries name.
 +        if hasattr(obj, "hashed_password"):
 +            self.users.append(obj)
@@ -245,11 +255,12 @@ index 0000000..83a8124
 +
 +@pytest.mark.asyncio
 +async def test_registration_token_claims_carry_the_persisted_role(client):
-+    """The access token's role claim must match the role that was persisted.
++    """The access token's claims must match what register() persisted.
 +
-+    The endpoint mints the token from user.role — the value written to the
-+    User row — so token claims and persisted role must agree. A drift would
-+    hand the caller a bearer token whose role differs from the stored one.
++    The endpoint mints the token from user.role, user.id and tenant.id — the
++    values written to the rows — so token claims and persisted state must
++    agree. A drift in role, subject, or tenant binding would hand the caller
++    a bearer token that does not match the stored account.
 +    """
 +    resp = await client.post(REGISTER_URL, json=payload(role="analyst"))
 +
@@ -259,5 +270,15 @@ index 0000000..83a8124
 +
 +    assert claims["role"] == PUBLIC_REGISTRATION_ROLE == "analyst"
 +    assert claims["type"] == "access"
++
++    # Bind the identity claims to the persisted rows: sub must be the user id
++    # and tenant_id the tenant id — not the string "None", which is what the
++    # JWT would carry if the ids were never assigned before minting.
++    user = client.session.users[0]
++    tenant = client.session.tenants[0]
++    assert user.id is not None and tenant.id is not None
++    assert claims["sub"] == str(user.id)
++    assert claims["tenant_id"] == str(tenant.id)
++
 +    # Bind the token claim to the role value that register() persisted.
-+    assert client.session.users[0].role == claims["role"]
++    assert user.role == claims["role"]

@@ -2236,7 +2236,9 @@ def _outbox_row_counts_by_job(session, job_ids):
     return grouped
 
 
-def test_aged_pending_rows_are_claimed_oldest_first_with_id_tie_break(session, tenant_id, monkeypatch):
+def test_aged_pending_rows_are_claimed_oldest_first_with_id_tie_break(
+    session, tenant_id, monkeypatch
+):
     """Section 1 (aged pending republish) must hand rows to the claim/publish
     path in (created_at ASC, id ASC) order — the exact ordering of the newly
     modified production query. Equal created_at values must be resolved by
@@ -2285,7 +2287,9 @@ def test_aged_pending_rows_are_claimed_oldest_first_with_id_tie_break(session, t
         assert row.attempts == 1
 
 
-def test_legacy_backfill_creates_rows_oldest_first_with_id_tie_break(session, tenant_id, monkeypatch):
+def test_legacy_backfill_creates_rows_oldest_first_with_id_tie_break(
+    session, tenant_id, monkeypatch
+):
     """Section 5 (legacy backfill) must visit rowless pending jobs in
     (created_at ASC, id ASC) order — the exact ordering of the newly modified
     production query, with equal created_at resolved by the unique job id.
@@ -2342,7 +2346,9 @@ def test_legacy_backfill_creates_rows_oldest_first_with_id_tie_break(session, te
         assert len(rows) == 1 and rows[0].state == "published"
 
 
-def test_concurrent_sweeps_claim_disjoint_records_and_account_for_all(session, tenant_id, monkeypatch):
+def test_concurrent_sweeps_claim_disjoint_records_and_account_for_all(
+    session, tenant_id, monkeypatch
+):
     """Two sweeps on two independent PostgreSQL connections synchronize
     INSIDE the claim path: both transactions first select the same aged
     pending candidates, meet at a barrier BEFORE either runs the conditional
@@ -2475,7 +2481,9 @@ def test_concurrent_sweeps_claim_disjoint_records_and_account_for_all(session, t
         assert row.attempts == 1
 
 
-def test_sweep_rollback_leaves_no_partial_state_and_next_pass_recovers(session, tenant_id, monkeypatch):
+def test_sweep_rollback_leaves_no_partial_state_and_next_pass_recovers(
+    session, tenant_id, monkeypatch
+):
     """A crash mid-sweep (inside the sweep's transaction) rolls back with no
     partial rows, no burned budget and no claims; the next pass recovers
     every job exactly once. The victim is the FINAL candidate in the known
@@ -2532,14 +2540,19 @@ def test_sweep_rollback_leaves_no_partial_state_and_next_pass_recovers(session, 
     assert result["stale_redispatched"] == 3
     assert sorted(deliveries) == sorted(str(j) for j in published_at_by_job)
     grouped = _outbox_row_counts_by_job(session, set(published_at_by_job))
-    assert all(len(rws) == 2 and {r.state for r in rws} == {"published"} for rws in grouped.values())
+    assert all(
+        len(rws) == 2 and {r.state for r in rws} == {"published"}
+        for rws in grouped.values()
+    )
     for job_id in published_at_by_job:
         job = session.get(EnrichmentJob, job_id)
         session.refresh(job)
         assert job.stale_delivery_count == 1
 
 
-def test_expired_publish_lease_is_reclaimed_rotated_and_published_once(session, tenant_id, monkeypatch):
+def test_expired_publish_lease_is_reclaimed_rotated_and_published_once(
+    session, tenant_id, monkeypatch
+):
     """A pending row whose publisher died holding the lease is reclaimed once
     the lease lapses: the sweep generates a NEW ownership token (captured
     from the publish path BEFORE the fenced success write clears it), the

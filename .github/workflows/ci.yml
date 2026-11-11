@@ -9,12 +9,14 @@ on:
       - "stabilization/**"
       - "hardening/**"
       - "fix/**"
+      - "security/**"
   pull_request:
     branches:
       - main
       - master
       - develop
       - alerts-page-store-migration
+      - "fix/**"
 
 jobs:
   frontend:

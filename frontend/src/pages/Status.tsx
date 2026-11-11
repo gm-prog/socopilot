@@ -57,7 +57,7 @@ export default function Status() {
             </tr>
           </thead>
           <tbody>
-            {Object.entries(ready?.checks || {}).map(([name, status]) => (
+            {Object.entries(ready?.checks ?? {}).map(([name, status]) => (
               <tr key={name} className="border-b border-heritage-goldBorder/10 last:border-0">
                 <td className="px-6 py-3 font-mono text-heritage-text">{name}</td>
                 <td className="px-6 py-3">

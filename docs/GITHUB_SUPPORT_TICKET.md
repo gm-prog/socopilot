@@ -163,6 +163,15 @@ exp        1779978242  ->  2026-05-28T14:24:02Z   (EXPIRED ~4 months ago)
   offline attack on the HS256 signing key using the signature. Rotating the JWT
   signing key on the real deployment is still recommended
   (`docs/SECURITY_RUNBOOK.md`), but this is **not** an active-credential incident.
+  > **[2026-10-22 note]** "Cannot be replayed" above is inference from the `exp`
+  > claim, not a verified behaviour of the deployed verifier; deployed rejection
+  > remains to be confirmed. The same caveat applies to the paste-ready draft
+  > below ("no active-credential risk"). And rotating the JWT signing key does
+  > NOT purge historical refs, stop anonymous reads, or retract data already
+  > downloaded — those need GitHub Support cleanup and the access-control fix
+  > respectively. See *Blast radius (recomputed 2026-10-22)* below for the
+  > current, bounded wording. The 2026-09-29 observation is preserved as
+  > written.
 
 ### Paste-ready reply to ticket #4784750
 
@@ -208,18 +217,167 @@ The repo was switched to private at ~09:52 UTC. Measured behaviour since:
 Control for the last row: `git ls-remote https://github.com/github/private-www.git`
 (known private) is correctly refused with "Repository not found", so the
 socopilot result is genuine public access, not a leaked credential on the test
-machine. Conclusion: **flipping the repo private stops new exposure on the web
-UI within minutes, but the git and REST read paths kept serving the old public
-data for at least 20 minutes afterwards.** Re-run
-`./scripts/verify-github-purge.sh` and watch section 4 — it distinguishes
-"public" from "reachable with your credentials", which is exactly the
-distinction that matters now that the repo is private.
+machine. Conclusion (2026-09-29): flipping the repo private stops new exposure on the
+web UI within minutes, but the git and REST read paths kept serving the old
+public data for at least 20 minutes afterwards.
+
+> **Correction 2026-10-22 — this conclusion did not hold.** The lag was not
+> transient. Re-measured 23 days later, every row above is unchanged: the
+> anonymous git read still succeeds and the blob still returns HTTP 200 with
+> no credentials. See the 2026-10-22 section at the end of this file. Do not
+> treat "we made it private" as having contained this.
 
 ### Interim mitigation (owner, browser)
 
-GitHub cannot be made to drop PR refs from the API, but public access to them can
-be cut immediately: **Settings → General → Danger Zone → Change repository
-visibility → Make private**. This stops anonymous fetches of `refs/pull/*` while
-Support works the ticket, and is fully reversible afterwards. The sandbox token
-here is a bot integration with `metadata=read` only, so it cannot change
-visibility — the owner must do this in the browser.
+GitHub cannot be made to drop PR refs from the API. Making the repository
+private (**Settings → General → Danger Zone → Change repository visibility →
+Make private**) is still worth doing and is fully reversible, but it must not
+be relied on as containment:
+
+- It is already done — the repo reports `"private": true`.
+- It did **not** stop anonymous access. Measured 2026-10-22, 23 days after the
+  flip, the anonymous git read and the unauthenticated REST blob fetch both
+  still succeed (details in the next section).
+
+The only credential-side action available to the owner without GitHub Support
+is **rotating `SECRET_KEY`** (`docs/SECURITY_RUNBOOK.md` §1). It invalidates
+the leaked token at every verifier that actually loads the new key — and does
+nothing to the downloadable artifact, the surviving refs, or data already
+fetched. Treat the visibility flag as hygiene, not as a fix.
+
+The sandbox token here is a bot integration with `metadata=read` only, so it
+cannot change visibility or read the Support ticket — the owner must do both.
+
+---
+
+## Re-verified 2026-10-22 — purge VERIFIED INCOMPLETE; anonymous access VERIFIED EXPOSED
+
+**Purge status: VERIFIED INCOMPLETE.** Branch refs are clean; `refs/pull/*` is not,
+and the leaked blobs remain retrievable with no credentials at all.
+
+**Anonymous exposure: VERIFIED EXPOSED at 2026-10-22T09:55Z, re-confirmed
+unchanged at 2026-10-22T10:24Z**, in a stripped environment (`env -i`, no
+tokens, no Git config, no credential helpers) so the result cannot be an
+accidental authenticated fetch. Controls: known-public
+repo answered 200, known-private repo answered 404, nonexistent repo answered
+404, and anonymous `git ls-remote` of both controls returned
+"Repository not found". Against this repository the same probes returned 200
+for repo metadata (twice), 200 with a 690-byte transfer for the leaked blob
+(length recorded, contents never read), and a successful anonymous
+`git ls-remote` listing `refs/pull/1/head` as `620c671` — while authenticated
+metadata separately reports `"private": true`. Full sanitized log:
+`security-ci-logs/23-anonymous-exposure-recheck.txt` (working-notes copy; the
+durable copy lives in this document).
+
+**Ticket #4784750 status: UNABLE TO VERIFY.** GitHub Support has no REST or
+GraphQL API. The token available here is an integration token with `metadata=read`
+only, so it can neither read the ticket nor change repository settings. Only a
+repository owner can confirm the ticket state. Nothing below should be read as
+confirming that Support has acted.
+
+### What was run
+
+```bash
+./scripts/verify-github-purge.sh          # exit 1 = branch refs clean, PR refs still exposing
+```
+
+The anonymous probes were additionally run with credential sources removed
+(`env -i PATH=... HOME=<empty dir>`, `GIT_CONFIG_GLOBAL=/dev/null`,
+`GIT_CONFIG_SYSTEM=/dev/null`, `credential.helper=` disabled), and the blob
+was requested with status code and byte length recorded only — its contents
+were not printed, stored, or opened during these 2026-10-22 runs. (Earlier
+incident work in 2026-09 had retrieved and displayed the token; that
+retrieval is part of the dated 2026-09-29 record above and was not repeated.)
+
+### Results
+
+| Check | Result |
+|---|---|
+| Branch refs (`main`, `alerts-page-store-migration`, `arena/01a0ccea-socopilot`, `arena/01a0cd1d-socopilot`, `ci/frontend-typecheck-build-gate`) | ✅ all 5 CLEAN — no leaked blob reachable from any branch |
+| `refs/pull/1..8/head` | ❌ all 8 present: `620c671`, `2f23782`, `785085a`, `68ff070`, `353faef`, `2897045`, `d45d538`, `ce68c90` — byte-identical to the pre-ticket listing |
+| Blobs reachable from those refs | ❌ all four (`b848f4c`, `37e1584`, `810cb38`, `bee9402`) from every one of refs/pull/1..8 |
+| `GET /repos/gm-prog/socopilot/git/blobs/b848f4c…` unauthenticated | ❌ HTTP 200, `size: 276`, content returned |
+| `GET /repos/gm-prog/socopilot` unauthenticated | ❌ HTTP 200 |
+| Anonymous `git ls-remote https://github.com/gm-prog/socopilot.git` | ❌ succeeds; `refs/pull/1/head` = `620c67196df0e8a16783fd858ad1a0d9d6c7fad4` |
+| Authenticated repo metadata | `"private": true`, `"visibility": "private"`, `forks: 0` |
+
+### Control — the method does discriminate
+
+| Target | Anonymous git | Unauthenticated REST |
+|---|---|---|
+| `github/private-www` (known private) | `Repository not found` | `404` |
+| `gm-prog/definitely-not-a-real-repo-xyz123` (nonexistent) | `Repository not found` | `404` |
+| `gm-prog/socopilot` | **succeeds** | **200** |
+
+Because the two controls are correctly refused, the socopilot result is genuine
+anonymous access and not a leaked credential on the machine running the check.
+
+### What changed since 2026-09-29
+
+Nothing. The eight cached heads are byte-for-byte the same, and the four blobs
+are served by the same two paths. The repository was flipped to private in
+between; that did not change any of it.
+
+### Blast radius (recomputed 2026-10-22)
+
+The only secret in those blobs is one JWT. Decoded claims:
+
+```
+alg  HS256
+sub        5c4a1098-509b-4197-abc8-5b9df03d3f17
+tenant_id  c7144923-151b-48c7-a800-6d4d4f2f2d13
+role       admin
+type       access
+exp        1779978242  ->  2026-05-28T14:24:02Z   (expired ~5 months ago)
+```
+
+The `exp` timestamp is in the past, so a verifier that correctly enforces
+expiry should reject the token — that is inference from the claim, not a
+verified property of the deployed system; deployed rejection remains to be
+confirmed, and the token must not be retrieved or printed to test it.
+Regardless of expiry, what remains is: disclosure of `sub` / `tenant_id` /
+`role`; an offline attack surface on the HS256 signing key; and the fact
+that the artefact is **anonymously downloadable right now**. Rotating the
+JWT signing key invalidates old-key tokens only where every verifier loads
+the new key; it does not purge `refs/pull/*`, stop anonymous reads, or
+retract bytes already downloaded — those need GitHub Support and the
+access-control fix respectively.
+
+### Paste-ready reply to ticket #4784750 (2026-10-22 update)
+
+> **Subject:** Re: History rewrite completed (second purge) — please purge cached
+> `refs/pull/*` and closed-PR views for `gm-prog/socopilot` (#4784750)
+>
+> Following up again. I re-verified today (2026-10-22, 23 days after my last
+> check) — twice, the second time from a stripped environment with no
+> credentials, Git config, or credential helpers, against control
+> repositories (a known-private repo and a nonexistent repo both correctly
+> refused) — and nothing has changed. I also found a second problem.
+>
+> 1. **The refs are still there.** `git ls-remote origin 'refs/pull/*'` returns the
+>    same eight heads (`620c671`, `2f23782`, `785085a`, `68ff070`, `353faef`,
+>    `2897045`, `d45d538`, `ce68c90`), identical to my original request. All four
+>    blobs (`b848f4c`, `37e1584`, `810cb38`, `bee9402`) remain reachable from every
+>    one of refs/pull/1..8.
+>
+> 2. **The repository is private but is still served anonymously.** It reports
+>    `"private": true` in the API, yet:
+>    - `curl https://api.github.com/repos/gm-prog/socopilot` returns **200** with
+>      no Authorization header;
+>    - `curl https://api.github.com/repos/gm-prog/socopilot/git/blobs/b848f4c67b2635dcfd23b0107072eba560b7aeb4`
+>      returns **200** with the full blob;
+>    - `git ls-remote https://github.com/gm-prog/socopilot.git` succeeds
+>      anonymously.
+>    I controlled for my own test method: the same commands against
+>    `github/private-www` (known private) correctly return 404 / "Repository not
+>    found", so this is genuine anonymous access to socopilot.
+>
+> Could you please (a) purge `refs/pull/1/head` … `refs/pull/8/head` and the cached
+> views/diffs/patches for PRs #1–#8, and (b) tell me why a repository flagged
+> private is still readable over the anonymous git and REST read paths? The second
+> point may be the more urgent of the two.
+>
+> The exposed credential is a JWT whose exp timestamp passed on 2026-05-28, so
+> a verifier enforcing expiry should already reject it — we have not confirmed
+> deployed rejection, and will rotate the signing key on our side regardless.
+> I would like both issues resolved.

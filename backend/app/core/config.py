@@ -31,6 +31,13 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     api_host: str = Field(default="0.0.0.0", alias="API_HOST")
     api_port: int = Field(default=8000, alias="API_PORT")
+    # Comma-separated IPs / CIDRs permitted to declare the original client via
+    # X-Forwarded-For or X-Real-IP. Empty (the default) means "trust no proxy",
+    # so auth rate limiting keys on the direct peer address and a client cannot
+    # mint a fresh identity per request simply by rotating a header. Populate
+    # this only with the address of a reverse proxy you control that is the
+    # sole ingress to the API container (see app.core.rate_limit.get_client_key).
+    trusted_proxy_ips: str = Field(default="", alias="TRUSTED_PROXY_IPS")
     build_version: str = Field(default="0.2.0", alias="BUILD_VERSION")
 
     # NOTE: a default exists so the app (and the test suite) can boot without

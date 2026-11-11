@@ -18,7 +18,13 @@ from app.core.security import (
 from app.core.config import get_settings
 from app.db.models.tenant import Tenant
 from app.db.models.user import User
-from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse, UserResponse
+from app.schemas.auth import (
+    PUBLIC_REGISTRATION_ROLE,
+    LoginRequest,
+    RegisterRequest,
+    TokenResponse,
+    UserResponse,
+)
 
 settings = get_settings()
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -27,7 +33,14 @@ logger = get_logger(__name__)
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit(AUTH_LIMITS["register"])
-async def register(request: Request, body: RegisterRequest, db: DbSession) -> TokenResponse:
+async def register(
+    request: Request,
+    body: RegisterRequest,
+    # Unused directly: slowapi needs a Response parameter to attach the
+    # Retry-After / X-RateLimit-* headers to when headers_enabled is on.
+    response: Response,
+    db: DbSession,
+) -> TokenResponse:
     existing = await db.execute(select(Tenant).where(Tenant.name == body.tenant_name))
     if existing.scalar_one_or_none():
         logger.info("auth_register_failed", reason="tenant_exists")
@@ -37,24 +50,35 @@ async def register(request: Request, body: RegisterRequest, db: DbSession) -> To
     db.add(tenant)
     await db.flush()
 
-    # Enforce standard non-admin role for public self-registration
-    assigned_role = "analyst" if body.role == "admin" else body.role
+    # Public self-service registration always produces the least-privileged
+    # role. RegisterRequest.role is already pinned to this same value at the
+    # schema layer, so privileged values are rejected with a 422 before we get
+    # here; persisting the constant rather than body.role means a later schema
+    # change cannot silently reintroduce the escalation.
     user = User(
         tenant_id=tenant.id,
         email=body.email,
         hashed_password=get_password_hash(body.password),
-        role=assigned_role,
+        role=PUBLIC_REGISTRATION_ROLE,
     )
     db.add(user)
     await db.flush()
 
     token = create_access_token(subject=user.id, tenant_id=tenant.id, role=user.role)
-    logger.info("auth_register_succeeded", tenant_id=str(tenant.id), user_id=str(user.id))
+    logger.info(
+        "auth_register_succeeded",
+        tenant_id=str(tenant.id),
+        user_id=str(user.id),
+        role=user.role,
+    )
     return TokenResponse(access_token=token)
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(body: LoginRequest, response: Response, db: DbSession) -> TokenResponse:
+@limiter.limit(AUTH_LIMITS["login"])
+async def login(
+    request: Request, body: LoginRequest, response: Response, db: DbSession
+) -> TokenResponse:
     result = await db.execute(select(User).where(User.email == body.email))
     user = result.scalar_one_or_none()
     if user is None or not verify_password(body.password, user.hashed_password):
@@ -81,6 +105,7 @@ async def login(body: LoginRequest, response: Response, db: DbSession) -> TokenR
 
 
 @router.post("/refresh", response_model=TokenResponse)
+@limiter.limit(AUTH_LIMITS["refresh"])
 async def refresh_access_token(request: Request, response: Response, db: DbSession) -> TokenResponse:
     refresh_token = request.cookies.get("soc_refresh_token")
     if not refresh_token:

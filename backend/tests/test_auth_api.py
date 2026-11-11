@@ -68,7 +68,10 @@ async def test_auth_register_login_refresh():
                 "email": user.email,
                 "password": "Password123!",
                 "tenant_name": "smoke-test-tenant",
-                "role": "admin",
+                # No "role": public registration only ever creates the
+                # least-privileged role, and an explicit privileged value
+                # is now rejected with 422 (see
+                # tests/test_auth_registration_role.py).
             },
         )
         assert register_resp.status_code == 201

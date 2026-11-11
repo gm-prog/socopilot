@@ -20,18 +20,29 @@ interface NotificationStoreState {
 
 const MAX_NOTIFICATIONS = 10;
 
+/**
+ * Build a single notification. The explicit return type keeps `level` as
+ * NotificationLevel rather than letting the array literal widen it to string.
+ */
+function makeNotification(
+  level: NotificationLevel,
+  message: string
+): AppNotification {
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    level,
+    message,
+    timestamp: new Date().toISOString(),
+  };
+}
+
 export const useNotificationStore = create<NotificationStoreState>((set) => ({
   notifications: [],
 
   push: (level, message) =>
     set((state) => ({
       notifications: [
-        {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          level,
-          message,
-          timestamp: new Date().toISOString(),
-        },
+        makeNotification(level, message),
         ...state.notifications,
       ].slice(0, MAX_NOTIFICATIONS),
     })),
@@ -39,12 +50,7 @@ export const useNotificationStore = create<NotificationStoreState>((set) => ({
   pushError: (message) =>
     set((state) => ({
       notifications: [
-        {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          level: "error",
-          message,
-          timestamp: new Date().toISOString(),
-        },
+        makeNotification("error", message),
         ...state.notifications,
       ].slice(0, MAX_NOTIFICATIONS),
     })),
@@ -52,12 +58,7 @@ export const useNotificationStore = create<NotificationStoreState>((set) => ({
   pushWarning: (message) =>
     set((state) => ({
       notifications: [
-        {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          level: "warning",
-          message,
-          timestamp: new Date().toISOString(),
-        },
+        makeNotification("warning", message),
         ...state.notifications,
       ].slice(0, MAX_NOTIFICATIONS),
     })),

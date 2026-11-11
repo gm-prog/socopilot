@@ -1,3 +1,5 @@
+import { vi } from "vitest";
+
 export function createJwt(payload: Record<string, unknown>): string {
     const encode = (value: string) => window.btoa(value).replace(/=+$/, "");
     const header = encode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
@@ -15,8 +17,15 @@ export interface FetchRouteDefinition {
 }
 
 export function createFetchMock(routes: FetchRouteDefinition[]) {
-    return vi.fn(async (input: RequestInfo, init?: RequestInit) => {
-        const url = typeof input === "string" ? input : input.url;
+    // Signature matches window.fetch so callers can assign the mock to
+    // globalThis.fetch directly, which accepts URL as well as RequestInfo.
+    return vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
+        const url =
+            typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
         const route = routes.find((routeDef) => routeDef.matcher(url, init));
         if (!route) {
             throw new Error(`Unexpected fetch call to ${url}`);

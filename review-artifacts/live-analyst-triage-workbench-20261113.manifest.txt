@@ -1,23 +1,39 @@
 SOCopilot — Live Analyst Alert Triage Workbench: review artifact manifest
 =========================================================================
 
-CORRECTED CANDIDATE (revision 2). This revision supersedes the previous
-artifact on this branch. Corrections applied on top of revision 1:
-tenant/auth-context invalidation with deliberate tenant-state reset, the
-/ops queue cap honored during snapshot merging, a direct test for the
-raw-event tenant predicate, and the filtered-pagination/live-event
-page-coordination fix. Full gate results are recorded below.
+ADVERSARIAL CORRECTION PASS (revision 3). This revision supersedes the
+previous artifact on this branch. Corrections applied on top of revision 2
+(four adversarial findings, no scope broadening): (1A) the authentication
+lifecycle itself now resets tenant-owned alert state on any identity
+change — logout, invalid-session restoration and cross-tab auth events —
+including when the last stream consumer already unmounted, while a
+token-only refresh for the same identity keeps the analyst's data;
+(1B) the Alerts page's queue/detail state is identity-scoped: rows are
+hidden synchronously during render on identity change, in-flight
+responses from a previous identity are discarded, and a fresh fetch is
+issued for the new identity; (2) the live-arrival merge contract is
+rewritten as mergeAlertSnapshot(snapshot, arrivals, maxQueueSize) — the
+snapshot is the base, only exact captured live arrivals overlay it
+(arrivals win on matching ids), pending arrivals accumulate solely while
+a matching-generation fetch is active and are cleared on every
+success/failure/supersession/teardown path; (3) subscribeToAlertEvents
+has a stable module-level identity so debounced live refresh survives
+unrelated rerenders without lost events or duplicate subscriptions;
+(4) an observable token refresh with multiple mounted consumers restarts
+exactly one socket using the NEW token and refreshes history without
+touching tenant data, while a different identity invalidates and resets.
+Full gate results are recorded below.
 
 Repository:                gm-prog/socopilot (private)
 Base commit:               22d345fb2901ced7b424430ed910f2529be7522b
 Base tree:                 6c8628e42a9da929aa0225f61398654f90adc3c6
-Candidate final tree:      07db8bfb6b451a6a247ad2cb08dabdc56ba66ab2
-Patch SHA-256:             5a3bd6f0cfff55964510a7dafa5cec79f840f3fa8e2e2dde7adfba255e3b483e
-Patch byte count:          203376
-Patch line count:          5038
-Base64 character count:    271168
+Candidate final tree:      86419b9d5aae94acf1d4d261553c0be6f3497fb9
+Patch SHA-256:             0c4876ba4be5b79ced2dc66aaf68f9d0e6877bda83491db4167995815d71ae8c
+Patch byte count:          230712
+Patch line count:          5651
+Base64 character count:    307616
 Base64 wrapping:           exactly 120 characters per line, except the final
-                           line (88 characters). 2260 lines total. Concatenate
+                           line (56 characters). 2564 lines total. Concatenate
                            all lines with line breaks removed, then Base64-
                            decode to obtain the exact patch bytes.
 
@@ -28,6 +44,8 @@ M  backend/app/db/repositories/ingest.py
 M  backend/tests/test_alerts_api.py
 A  backend/tests/test_alerts_workbench_db.py
 M  frontend/src/api/alerts.ts
+M  frontend/src/auth-context.websocket.test.tsx
+M  frontend/src/context/AuthContext.tsx
 A  frontend/src/hooks/useAlertsStream.race.test.tsx
 M  frontend/src/hooks/useAlertsStream.ts
 A  frontend/src/pages/Alerts.test.tsx
@@ -37,23 +55,25 @@ A  frontend/src/store/alertStore.race.test.ts
 M  frontend/src/store/alertStore.ts
 
 Diffstat:
- .github/workflows/ci.yml                         |  26 +-
- backend/app/api/v1/alerts.py                     |  17 +-
- backend/app/db/repositories/ingest.py            |  95 +-
- backend/tests/test_alerts_api.py                 | 150 +-
- backend/tests/test_alerts_workbench_db.py        | 669 ++++++++++
- frontend/src/api/alerts.ts                       | 180 +--
- frontend/src/hooks/useAlertsStream.race.test.tsx | 369 ++++
- frontend/src/hooks/useAlertsStream.ts            | 181 +-
- frontend/src/pages/Alerts.test.tsx               | 593 ++++++
- frontend/src/pages/Alerts.tsx                    | 1346 +++++-----
- frontend/src/schemas/alert.ts                    | 198 +--
- frontend/src/store/alertStore.race.test.ts       | 303 ++++
- frontend/src/store/alertStore.ts                 | 176 ++-
- 13 files changed, 3646 insertions(+), 952 deletions(-)
+ .github/workflows/ci.yml                         |   23 +-
+ backend/app/api/v1/alerts.py                     |   17 +-
+ backend/app/db/repositories/ingest.py            |   95 +-
+ backend/tests/test_alerts_api.py                 |  150 +-
+ backend/tests/test_alerts_workbench_db.py        |  678 ++++++++++
+ frontend/src/api/alerts.ts                       |  180 +--
+ frontend/src/auth-context.websocket.test.tsx     |   92 +
+ frontend/src/context/AuthContext.tsx             |   16 +
+ frontend/src/hooks/useAlertsStream.race.test.tsx |  664 ++++
+ frontend/src/hooks/useAlertsStream.ts            |  217 +-
+ frontend/src/pages/Alerts.test.tsx               |  859 ++++++++++
+ frontend/src/pages/Alerts.tsx                    | 1454 +++++-----
+ frontend/src/schemas/alert.ts                    |  198 +--
+ frontend/src/store/alertStore.race.test.ts       |  335 ++++
+ frontend/src/store/alertStore.ts                 |  184 +-
+ 15 files changed, 4210 insertions(+), 952 deletions(-)
 
-Delivery chunk checksums (46 x 6000 characters; they partition the
-UNWRAPPED 271168-character Base64 string; the final chunk is 1168 characters):
+Delivery chunk checksums (52 x 6000 characters; they partition the
+UNWRAPPED 307616-character Base64 string; the final chunk is 1616 characters):
   chunk 01:  6000 chars  sha256 a82d8180a6ab366036a1f3280f8cffe1686f5c13ad0531387dce4dae00890e85
   chunk 02:  6000 chars  sha256 e690f3490bf7e3f73c437de0cdfafee33d80beaeab2f65c8b3fa93bfc1ced46c
   chunk 03:  6000 chars  sha256 b0dd9924acd58a6b7393ed4cb54ba554eb59e3d7660475faebc5036ddec8032c
@@ -64,67 +84,76 @@ UNWRAPPED 271168-character Base64 string; the final chunk is 1168 characters):
   chunk 08:  6000 chars  sha256 4f62c1a62ce866e4dbfe0356baf746dd1da5b1ca8eed0dc53187597d35450b9f
   chunk 09:  6000 chars  sha256 eb460f5be7634a2110758372bac10d9036d3817aff8e50f100a67312cc26699b
   chunk 10:  6000 chars  sha256 3b2923f911ca9b54eb4621a6dff2c7c46361618d37af946ee39ced19d3a2fb32
-  chunk 11:  6000 chars  sha256 b3d453f9d916003621d6942741f08847a2ee0ceb8ef42ee5da06ab0cca8211e5
-  chunk 12:  6000 chars  sha256 a4aac45ffb9f4e754ad96b3408c14b73620b264a40ddec3727b8ee203038bba4
-  chunk 13:  6000 chars  sha256 30b2c6240314167f611f6e16d38066c85509fb799aecaef33d1e454477106d0c
-  chunk 14:  6000 chars  sha256 c90e68976dba5e72ae38b86ec8e5129382fa0e2bdf5756a7da9d0c8e6d4a291b
-  chunk 15:  6000 chars  sha256 833ecaaf5976f840f507e4fd686a80828de8c3b9a758c4c42758a0122ab9f9db
-  chunk 16:  6000 chars  sha256 410967fae42b4a00e4f2ba2ea58625251214d1a70604000a85014ea8e05eb18a
-  chunk 17:  6000 chars  sha256 3c02e1e169c5e53b73e760df0875284f981d648a3c72e9311d8cbbcd05bc3cfa
-  chunk 18:  6000 chars  sha256 4731d615a1ff5599c41e8eeacf486dce5b7f83e86ae0939e296375ff876a622f
-  chunk 19:  6000 chars  sha256 a0f1cade306559518194d2e9c13bb25c93a8afa4bc6e553ee6b0fc7b19f11617
-  chunk 20:  6000 chars  sha256 61ceff3d421e70c38ebeefe875b2ffe97ca6261358f1b52de1760d079086d11c
-  chunk 21:  6000 chars  sha256 fcdc19c0956e0fe81cb08ddc9f8eb453d8f1c01f45eba3e31198f53329e25c07
-  chunk 22:  6000 chars  sha256 a374b7ceb6388fca810c4cacef4c200334e80b84b3bb9194623e725c82e4bbcf
-  chunk 23:  6000 chars  sha256 68a166d4696fd158b3fd85ce700b28ef8c3ba554190f8fde19a7feb531371ae5
-  chunk 24:  6000 chars  sha256 1996fb2535f2074c6d3792c6891f338978a2c65fc04e285926b57bd144d7540c
-  chunk 25:  6000 chars  sha256 bb0f63d88c27019f7c649fe237234d339e16a90fe9505394ab1211ab98f90179
-  chunk 26:  6000 chars  sha256 0bad53857d6ad53a28da294d5a356db7b0abe8058cc98b52f98369a668a43e94
-  chunk 27:  6000 chars  sha256 dd91f90e18c5449b9b6566e034c70cc67599473af193ed2f6c812b3fcbf21d8a
-  chunk 28:  6000 chars  sha256 b9ff72cf3e0e953745f03b291ecb217d97cd0587b479bc3901235858be964039
-  chunk 29:  6000 chars  sha256 76421a358d202f843b7c1ae4dbd47824db6c6e621b6db110991ee0c288fa2c96
-  chunk 30:  6000 chars  sha256 52d5dd88c0c7049b5657cd2d6461af2fe4a6946f8e097efb7db017dc26321826
-  chunk 31:  6000 chars  sha256 2bc8539d3025574d9fae5331b8e9c0ad73101c507ae1f9726520c96c695d4d5f
-  chunk 32:  6000 chars  sha256 6877c77640077e2c44caf606a689a69a943b83a960539ffecc9603114ec934aa
-  chunk 33:  6000 chars  sha256 d003c79e2edd46ad5519b8e04efa05289dc2a80c4aea39436ca9b1e4c87e31e5
-  chunk 34:  6000 chars  sha256 fd396371d559bcd6eae50e8b61525ca69644a25b2c8c5b50125255b1e54ceaa9
-  chunk 35:  6000 chars  sha256 94ddfc385f78c77d05964c632a5f9330de52b0d4a2e16845892b32da29b4ad51
-  chunk 36:  6000 chars  sha256 6c940ced8759b955bdfb055b59654c7b043a58a5b8b0269c8ad605276cef1597
-  chunk 37:  6000 chars  sha256 91b36b70231ede1fc36892243616a13adf0df9beebfbb54637d6e2196d28b78e
-  chunk 38:  6000 chars  sha256 ece0607d634db3f6d9b8467863902094e3e7b768a6c8a4d73b254ae73e580fbc
-  chunk 39:  6000 chars  sha256 bf39d15783bc19839d5f13fea38b8c014d7b16c7e8ac5d0f3ea986e704721baa
-  chunk 40:  6000 chars  sha256 a230b6aff6a8b9398a2c9d80aa52336b656c8932d2241de52f458698b6a6fe3d
-  chunk 41:  6000 chars  sha256 6dec8ba3b897d7b518ef29f951db69c5719af87e6a7f62944b59472804cbf1d2
-  chunk 42:  6000 chars  sha256 12f6a91cb9172f2eafe0e52077b824a2cb3f21c541f89976836098c74c35f22a
-  chunk 43:  6000 chars  sha256 f39c97b542ca2bf918fa629112604f2772d779c9ef79c5e42dd8c0089f1a60e6
-  chunk 44:  6000 chars  sha256 a8c11eb7198efe2cbbc7293ad7ff38147d908d76f37cf0313b6be7ae9fbae059
-  chunk 45:  6000 chars  sha256 b631cb06623b9c0dcd4ff8d564a979ccc6f4b25cb5e24b76ad31b0a7d8bf4169
-  chunk 46:  1168 chars  sha256 ce2e3bfa89990f9fc8c86f0eaf5a2e1a583bdf60031488b5a509c094864a236d
+  chunk 11:  6000 chars  sha256 983759dad41948a9a00b37f70266f94287ed7718c9c761655db77839028c40b8
+  chunk 12:  6000 chars  sha256 be623148a59d2b55b69133e9deb4cebdd4da1a6caf242a6a4223b33882563e5b
+  chunk 13:  6000 chars  sha256 ee7b6e8406ebb012138267380a86c8a32fd4b69a1e76392b3aac6e93123b26c3
+  chunk 14:  6000 chars  sha256 b19a2d83b3d767c8370512ea71e9a2d859fe0502c9310c1da4ef84eae843ed64
+  chunk 15:  6000 chars  sha256 dcfabde40af94a8009a551c5a327169d60c2abf236d5ca387d3272e32ca87767
+  chunk 16:  6000 chars  sha256 a5644e227d221805f7ba03a7d918fb30898958600ffed47f93b9ec84b923a27b
+  chunk 17:  6000 chars  sha256 e9643cac092267009f866ec0ecfc317d340945f6d14f91381bc65c7ab825b7e6
+  chunk 18:  6000 chars  sha256 39da04fb6679a4ab3a5f94365910e98c7ba322714f38c674137e8cdb085a3144
+  chunk 19:  6000 chars  sha256 46de2ea86e1f170b6940db35a601194f474e2ab1123700cd5a07189c1b1be066
+  chunk 20:  6000 chars  sha256 b4013dbc1252a56df4ed67969d2a4a734324b99f8dafbbc4670acedd198dc6f7
+  chunk 21:  6000 chars  sha256 0f343ad8fcf501e8a0e8844f0b756ee45a1aa30d5c570348f6b840f0349ef0a6
+  chunk 22:  6000 chars  sha256 18e19eb1946ab3ffb837199b998d1c8624ea8e5c7509a5d721a9f4a85eb71c3c
+  chunk 23:  6000 chars  sha256 faff0ce65157805cc2e65898117fb9e619be98c6140d3e9433bbd40a0abe11a5
+  chunk 24:  6000 chars  sha256 308bd7ce15bfff6e630fb5da2749701bc5a228fad494df7e0cff4f97b2df049a
+  chunk 25:  6000 chars  sha256 b6f38ddcc4371c661aaffac7b8bb495bfb31415e39fe77d7601ac82659fe83e5
+  chunk 26:  6000 chars  sha256 07dde9e620ac33dbac3f1fcb8bc69eb9f8e95d0cbc92c1ed0a6a00f511cebb31
+  chunk 27:  6000 chars  sha256 dedf49f1a810d8840d784a4441872c304ea6563a99bc9905ace3e10660dbf032
+  chunk 28:  6000 chars  sha256 c1ffd22858868d042c73ca5f621bd86974de9d08eb8d35c0da97b8c8e027158f
+  chunk 29:  6000 chars  sha256 9d1a73de4d3416308c646b5b2ed20600987c38f09353152c22e553987e78be85
+  chunk 30:  6000 chars  sha256 bb5740125f7f4373bf8816bca55aa02875a68c5841fc6ca423ab0e11bb6180cf
+  chunk 31:  6000 chars  sha256 a114c1b0aad3aff53734eb2a0cb7b5038675fbb97169a0cbf908777748d98002
+  chunk 32:  6000 chars  sha256 08d2f8e11ba429d7574139f1d4879bfbec7c940d71893ce360b1e632cc8964e4
+  chunk 33:  6000 chars  sha256 3bcf555294c565c43c9e22ec127b0df23e31e50c3129aef878f58a3f8ed5e4c4
+  chunk 34:  6000 chars  sha256 fad27a7b4a43f718da4bfc8189ead8b9b973472cd8a883905a109e082981c5cc
+  chunk 35:  6000 chars  sha256 a80b03026c17d3af22866d254a2d843b7a76edd915604f4dee5d5fc4cd8645a5
+  chunk 36:  6000 chars  sha256 bdc5eaefe7493a4c61b8ecc252c6eea869b6c95d6fdba984802f9173d3fd1e2c
+  chunk 37:  6000 chars  sha256 0f84ac819f7f7d823b2131e8a28bfc6e87f8a2917af514ed93d71aab18a05fb7
+  chunk 38:  6000 chars  sha256 cd10d4bf5176e7086fe96354e34d79bb123641604eea3d58447ef7a2a29a391e
+  chunk 39:  6000 chars  sha256 05ffeddbfca7f7e674e4fa82b68c610c2357dd5cd7c68b6da25f82482bacba82
+  chunk 40:  6000 chars  sha256 f3182f9b92518e0e4f33b612e535bdd3617d09e930e2b95c60c16ed1c062c189
+  chunk 41:  6000 chars  sha256 528d2b6319d0c0dd4c66fe0972bf68d05e778088d7f797e44942e1cec26160f3
+  chunk 42:  6000 chars  sha256 ff015d9128f223aaa8d1d46d5c6b62c5e78542029581cd7c70c77219c8d61d56
+  chunk 43:  6000 chars  sha256 7571b92569d54cf0fa855dc434682edfc253b2bb9b796d90a24fc8a0db08201a
+  chunk 44:  6000 chars  sha256 ddd264437aefd16df1288b7cf225cbac95f3bc5a1cbf7fce7d873ec07b830a78
+  chunk 45:  6000 chars  sha256 fc2c856e98ed118e8c3779d19676491e7ccf2d46ed06b11c6e51a16c4496a398
+  chunk 46:  6000 chars  sha256 65f43d7d685ac957b82d47a9a77e329e2ec479d3affbbcbc3dae032ff3170ff1
+  chunk 47:  6000 chars  sha256 4a94865051cfc00b9781dc55609a6bb01747bb0cd513b0a84656a097f8196382
+  chunk 48:  6000 chars  sha256 06159e0cdf1f7e2a277311dbc5ff445b99b76bdab1ddf503a3db86ffa66637a3
+  chunk 49:  6000 chars  sha256 4b5481effb23c024e9ef89189c9810e357c67cfd6dd24f633404b35c959dc6da
+  chunk 50:  6000 chars  sha256 14d9cb22ab9ec2a379d816ab7e6b860dc04d4be2da31674ce9b6d7fca6c2ad57
+  chunk 51:  6000 chars  sha256 9daf50d20d48d03da008f8ab794f65f8c037a82ebe9b27fdbd1dbe3ce0190344
+  chunk 52:  1616 chars  sha256 a6ca218913d623c27af83ce389f88ed8d1fdffbf378969e6b7c95c07d7f2beae
 
 Verification results recorded before upload:
 - Patch identity: SHA-256, byte count and line count all verified against the
-  values above (5a3bd6f0..., 203376 bytes, 5038 lines).
+  values above (0c4876ba..., 230712 bytes, 5651 lines).
 - Clean apply / tree equality: the patch applies with `git apply` to a
   pristine checkout of base commit 22d345fb2901ced7b424430ed910f2529be7522b
-  and reproduces tree 07db8bfb6b451a6a247ad2cb08dabdc56ba66ab2 byte-for-byte.
-- Secret scan: detect-secrets 0 findings; manual pattern scan (private keys,
-  AWS/GitHub/Slack/JWT token formats) 0 findings. Credential-like strings are
-  the repository's own documented test-only CI placeholders
+  and reproduces tree 86419b9d5aae94acf1d4d261553c0be6f3497fb9 byte-for-byte.
+- Secret scan: detect-secrets 0 findings over the full patch. Credential-like
+  strings are the repository's own documented test-only CI placeholders
   (ci-test-secret-key-0123456789abcdef, hardening_ci:ci-disposable-only),
   which already exist in the base workflow file.
 - No generated dependencies, virtual environments, node_modules, build output
   or temporary files are included (changed-file list audited).
+- Line-ending conventions preserved: the three files that are all-CRLF at the
+  base commit (.github/workflows/ci.yml, frontend/src/auth-context.websocket.test.tsx,
+  frontend/src/context/AuthContext.tsx) remain all-CRLF; every other touched
+  file remains LF-only.
+- git -c core.whitespace=cr-at-eol diff --check: clean (exit 0). The plain
+  check reports only the \r at EOL of lines added to the three all-CRLF
+  files listed above, preserving their line-ending convention.
 - Gate results for this revision (executed, not assumed):
   * Frontend: eslint 0 errors (17 pre-existing warnings); tsc --noEmit clean;
-    Vitest 78 passed / 78 across 10 files; production build OK.
+    Vitest 90 passed / 90 across 10 files; production build OK.
   * Backend: full suite 211 passed / 112 skipped (DB/broker-gated suites skip
     without environment, identical to CI); workbench real-PostgreSQL suite
     19 passed / 0 skipped after `alembic upgrade head` on a disposable
-    PostgreSQL 16 (the exact command the CI workbench step runs); ruff clean
-    on all changed backend files.
-  * git -c core.whitespace=cr-at-eol diff --check: clean (exit 0). The plain
-    check reports only the \r at EOL of lines added to the all-CRLF
-    .github/workflows/ci.yml, preserving that file's line-ending convention.
+    PostgreSQL cluster (migration head e7c2a91b4d30, the exact command the
+    CI workbench step runs); ruff clean on all changed backend files.
 
 Upload branch:             review/triage-workbench-patch-20261113
 Upload branch contents:    exactly TWO artifact paths relative to the base

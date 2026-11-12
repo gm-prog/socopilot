@@ -1,0 +1,111 @@
+SOCopilot — Live Analyst Alert Triage Workbench: review artifact manifest
+=========================================================================
+
+Repository:                gm-prog/socopilot (private)
+Base commit:               22d345fb2901ced7b424430ed910f2529be7522b
+Base tree:                 6c8628e42a9da929aa0225f61398654f90adc3c6
+Candidate final tree:      b7134bd44cb1638d2d0d6bab1a9a5bd1538ba8f7
+Patch SHA-256:             66acdde8e26d5f9303b22bf53cc755a3b540f8fb255d8e844b4d1b947fc82c79
+Patch byte count:          178933
+Patch line count:          4463
+Base64 character count:    238580
+Base64 wrapping:           exactly 120 characters per line, except the final
+                           line (20 characters). 1989 lines total. Concatenate
+                           all lines with line breaks removed, then Base64-
+                           decode to obtain the exact patch bytes.
+
+Changed-file list (git diff --name-status, base -> final tree):
+M  .github/workflows/ci.yml
+M  backend/app/api/v1/alerts.py
+M  backend/app/db/repositories/ingest.py
+M  backend/tests/test_alerts_api.py
+A  backend/tests/test_alerts_workbench_db.py
+M  frontend/src/api/alerts.ts
+A  frontend/src/hooks/useAlertsStream.race.test.tsx
+M  frontend/src/hooks/useAlertsStream.ts
+A  frontend/src/pages/Alerts.test.tsx
+A  frontend/src/pages/Alerts.tsx (modified in place)
+M  frontend/src/schemas/alert.ts
+A  frontend/src/store/alertStore.race.test.ts
+M  frontend/src/store/alertStore.ts
+
+Diffstat:
+ .github/workflows/ci.yml                         |  26 +-
+ backend/app/api/v1/alerts.py                     |  17 +-
+ backend/app/db/repositories/ingest.py            |  95 +-
+ backend/tests/test_alerts_api.py                 | 150 +-
+ backend/tests/test_alerts_workbench_db.py        | 631 ++++++++++
+ frontend/src/api/alerts.ts                       | 180 +--
+ frontend/src/hooks/useAlertsStream.race.test.tsx | 215 +++
+ frontend/src/hooks/useAlertsStream.ts            |  42 +-
+ frontend/src/pages/Alerts.test.tsx               | 460 ++++++
+ frontend/src/pages/Alerts.tsx                    | 1339 +++++------
+ frontend/src/schemas/alert.ts                    | 198 +--
+ frontend/src/store/alertStore.race.test.ts       | 250 ++++
+ frontend/src/store/alertStore.ts                 | 146 ++-
+ 13 files changed, 3115 insertions(+), 949 deletions(-)
+
+Original 40 x 6000-character delivery chunk checksums (chunks partition the
+UNWRAPPED 238580-character Base64 string; chunk 40 is 4580 characters):
+  chunk 01:  6000 chars  sha256 a82d8180a6ab366036a1f3280f8cffe1686f5c13ad0531387dce4dae00890e85
+  chunk 02:  6000 chars  sha256 e690f3490bf7e3f73c437de0cdfafee33d80beaeab2f65c8b3fa93bfc1ced46c
+  chunk 03:  6000 chars  sha256 b0dd9924acd58a6b7393ed4cb54ba554eb59e3d7660475faebc5036ddec8032c
+  chunk 04:  6000 chars  sha256 32c916fef76d601a73a69cbea410a497317693ad1340e7a3bc37d1a0166ac390
+  chunk 05:  6000 chars  sha256 feee1489987fb386c6080bd4a24135c656004ba876749872d121c0a4be3b6ce6
+  chunk 06:  6000 chars  sha256 deb34852af0aac58288a4bef3b317382d727cac2d0d6f342be6145b430432a7e
+  chunk 07:  6000 chars  sha256 311e86a6b0b3a4fbf29a0beb2ec1fe8779d03f7917f5d57e3371ecd4a1d78700
+  chunk 08:  6000 chars  sha256 3250efd4864fc13c05b36e04a2c94bd3d75fd9112f8b4f9149bbf38950e3f097
+  chunk 09:  6000 chars  sha256 345339eda763ec7e7868a3b09627cb82134ce68ed440dd8d28bc5d990606e9f0
+  chunk 10:  6000 chars  sha256 47df4be00fa352e2b16789912b41ba7c8503bf7dc58bffdb2533ea24d8338e35
+  chunk 11:  6000 chars  sha256 6a9e18ef92569fa8cd70be961e57fe855cd5424833dababbb89df3eb7fb178d6
+  chunk 12:  6000 chars  sha256 a6fd003e3eb3d1b430f8e4e9d1fc234fae333c0dffe2f718bc0605202caefd1c
+  chunk 13:  6000 chars  sha256 52b9ea4f0c913d1d70e96997a36b9f8e848fa87f222445c3c2c957005aa0085f
+  chunk 14:  6000 chars  sha256 3a253bf86068bfb941f71227ed9fa8cb75fa816350df06a97bf7aeca87021af3
+  chunk 15:  6000 chars  sha256 a578c31fe5a91ad4146bd6e8e2ff3adace57f3d9795999e7059db037a15fcde4
+  chunk 16:  6000 chars  sha256 a62832a8f70d0a1a057c00070b047fa57dfd9c11d15bc4b289cbafe1d823f058
+  chunk 17:  6000 chars  sha256 a6b1ad548711439e0a2139d761e245bb7544fc25c2a174c457ad9592106d95a3
+  chunk 18:  6000 chars  sha256 6e8f0e61477187244858a3a32d0e9502c3db71d8a40164ffe1665c0a131a7fad
+  chunk 19:  6000 chars  sha256 8fc0e08f7f7cc727f13fc36af95534615d81f70198bbae83704f13980c981d6c
+  chunk 20:  6000 chars  sha256 2925b87398799e7804b760ae843ce14f88891942103a49576ec0dfeca190626a
+  chunk 21:  6000 chars  sha256 6d396ea0c745cec7530da14046ed354883cecfa74bc52ee07c3c0492f2da1941
+  chunk 22:  6000 chars  sha256 ee755791ee79bdb6ab991f7d6273ff88ff4610a26cf9b4a615cb4ed2b15259e8
+  chunk 23:  6000 chars  sha256 ab82fb1a14031db96c4804b7e64c59a8c0ed41c39e3c00c6e94e98af97bc0155
+  chunk 24:  6000 chars  sha256 00d4021185d42103b41dab07cd19eaf39d3ec7122821a01b50c936e8a2bdffeb
+  chunk 25:  6000 chars  sha256 9576dc2fa8e9fbc79552e2825aa8caabdac35944acad16a1247df9e13b10f698
+  chunk 26:  6000 chars  sha256 99713a8b8a4b7c4b96362a06196ef65954528537164eee08001bb9197022e3e6
+  chunk 27:  6000 chars  sha256 8ccc3d58386319c18723fe2d6e141e6e32e9493c4007fe28796b0632e4cefe72
+  chunk 28:  6000 chars  sha256 f1e94ceb5ecdf1a6c276dd089e1bc4b6e1dcc93943b4a1f297fe4de262f95004
+  chunk 29:  6000 chars  sha256 aac2408bc2561826fc1be825b154e1eaf970c4bef56330c5b99b4213269afe9d
+  chunk 30:  6000 chars  sha256 4023fb54322c2b4a441d3ee43a6decce29273a714ed5bc3c5a427119a3b04d8d
+  chunk 31:  6000 chars  sha256 52d3ef1d82f6acc8c118a8ec53cc7c9132e1bcbdf50c1ea058a0eef9e84bd783
+  chunk 32:  6000 chars  sha256 cefb5f605dfa191b5febafde37bf57a32a3562cf5462cca6811a51506d576bab
+  chunk 33:  6000 chars  sha256 a8fafcbcdda235652703e62e590a1a9073019e1d6b30520ed4135a74dad6d228
+  chunk 34:  6000 chars  sha256 4621243bc51fa08a167f9528796347b1f3129040dfbd063202ca1fdc927d16ba
+  chunk 35:  6000 chars  sha256 d59a83ca13153a74e41c1fc722a69e1263a4fde1c048a8b4185fcf8dfbfaa911
+  chunk 36:  6000 chars  sha256 3f4ab206c165c1d42d40441b62bcbf9abd69c2f35af16844031dc5dfba87cb18
+  chunk 37:  6000 chars  sha256 8fed8611331f990e7db80ed7602df53b66067ac5b1b82ee523fc3de47cf3c774
+  chunk 38:  6000 chars  sha256 661c73d9a09c8cc968762b70a81938a6f6ef0f40332b16d7f2377894447196ca
+  chunk 39:  6000 chars  sha256 eba03f725399ad6b67fbf80f6b5cb4518b96bd48861cec74870e35ad801e2053
+  chunk 40:  4580 chars  sha256 e321c1efca587a2db0c611bf106abde947fd9702b66468611a37a0ca48ed63f7
+
+Verification results recorded before upload:
+- Patch identity: SHA-256, byte count and line count all verified against the
+  values above (66acdde8..., 178933 bytes, 4463 lines).
+- Clean apply / tree equality: the patch was applied with `git apply` to a
+  pristine checkout of base commit 22d345fb2901ced7b424430ed910f2529be7522b;
+  the resulting tree hash equals b7134bd44cb1638d2d0d6bab1a9a5bd1538ba8f7
+  exactly (byte-for-byte).
+- Secret scan: detect-secrets 0 findings; manual pattern scan (private keys,
+  AWS/GitHub/Slack/JWT token formats) 0 findings. The only credential-like
+  strings are the repository's own documented test-only CI placeholders
+  (ci-test-secret-key-0123456789abcdef, hardening_ci:ci-disposable-only),
+  which already exist in the base workflow file.
+- No generated dependencies, virtual environments, node_modules, build
+  output or temporary files are included (changed-file list audited).
+
+Upload branch:             review/triage-workbench-patch-20261113
+Upload branch contents:    exactly TWO additions relative to the base commit:
+                           review-artifacts/live-analyst-triage-workbench-20261113.patch.b64
+                           review-artifacts/live-analyst-triage-workbench-20261113.manifest.txt
+No application source files are modified on the upload branch; the patch is
+NOT applied there.

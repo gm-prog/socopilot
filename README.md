@@ -77,11 +77,17 @@ Where environment files are read:
   directories for `.env`, so the repository-root `.env` (created from
   `.env.example` above, and by `scripts/dev.ps1`) or the process environment
   is used.
-- Compose stack (`docker/docker-compose.yml`): every service declares
-  `env_file: .env`, and Compose resolves that relative to the project
-  directory (the directory of the first `-f` compose file), i.e.
-  `docker/.env`. Compose variable interpolation also reads `docker/.env`.
-  Neither mechanism reads the repository-root `.env`.
+- Compose stack (`docker/docker-compose.yml`): `api`, `worker-ingest`,
+  `worker-processing`, `worker-enrichment`, and `celery-beat` declare
+  `env_file: .env`. Compose resolves that path relative to the project
+  directory (the directory of the first `-f` Compose file), i.e.
+  `docker/.env`. These five services receive variables from that file.
+  `postgres`, `redis`, `ollama`, `nginx`, and `opensearch` do not declare
+  `env_file`, so they do not receive its variables as container environment
+  entries. Compose interpolation also reads `docker/.env` for `${VAR}`
+  substitutions in the Compose model; this does not automatically inject
+  those variables into every service. Neither mechanism reads the
+  repository-root `.env`.
 
 **Known blocker (verified):** `docker/.env` is required by the Compose stack
 but does not exist in the repository, and no script creates it.

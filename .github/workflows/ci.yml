@@ -9,6 +9,7 @@ on:
       - "stabilization/**"
       - "hardening/**"
       - "fix/**"
+      - "docs/**"
   pull_request:
     branches:
       - main
@@ -79,6 +80,17 @@ jobs:
         env:
           APP_ENV: test
           # Explicitly test-only value, never a production secret.
+          SECRET_KEY: ci-test-secret-key-0123456789abcdef
+      - name: Verify OpenAPI document and generation determinism
+        run: |
+          cd backend
+          python scripts/export_openapi.py --check
+          python scripts/export_openapi.py --output /tmp/openapi-first.json
+          python scripts/export_openapi.py --output /tmp/openapi-second.json
+          cmp /tmp/openapi-first.json /tmp/openapi-second.json
+          echo "OpenAPI freshness and determinism checks passed."
+        env:
+          APP_ENV: test
           SECRET_KEY: ci-test-secret-key-0123456789abcdef
       - name: Worker DB session tests (ephemeral PostgreSQL service)
         run: cd backend && pytest -q tests/test_worker_db_config.py tests/test_worker_db_session_lifecycle.py

@@ -28,3 +28,24 @@ async def test_health_endpoint(monkeypatch):
         "celery": "ok",
     }
     assert data["version"]
+
+@pytest.mark.asyncio
+async def test_health_and_readiness_return_503_when_dependency_is_unavailable(
+    monkeypatch,
+):
+    async def failed_check() -> str:
+        raise RuntimeError("database unavailable")
+
+    async def ok_check() -> str:
+        return "ok"
+
+    monkeypatch.setattr(health, "_check_database", failed_check)
+    monkeypatch.setattr(health, "_check_redis", ok_check)
+    monkeypatch.setattr(health, "_check_celery", ok_check)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        for endpoint in ("/api/v1/health", "/api/v1/ready"):
+            response = await client.get(endpoint)
+            assert response.status_code == 503
+            assert response.json()["status"] == "down"

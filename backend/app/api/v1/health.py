@@ -50,7 +50,16 @@ async def _check_celery() -> str:
     return await asyncio.to_thread(_ping_celery_workers)
 
 
-@router.get("/health", response_model=SubsystemHealthResponse)
+@router.get(
+    "/health",
+    response_model=SubsystemHealthResponse,
+    responses={
+        503: {
+            "model": SubsystemHealthResponse,
+            "description": "One or more subsystem checks are unavailable.",
+        }
+    },
+)
 async def health(response: Response) -> SubsystemHealthResponse:
     checks: dict[str, str] = {}
 
@@ -72,6 +81,15 @@ async def health(response: Response) -> SubsystemHealthResponse:
     return SubsystemHealthResponse(status=overall, checks=checks, version=__version__)
 
 
-@router.get("/ready", response_model=SubsystemHealthResponse)
+@router.get(
+    "/ready",
+    response_model=SubsystemHealthResponse,
+    responses={
+        503: {
+            "model": SubsystemHealthResponse,
+            "description": "One or more subsystem checks are unavailable.",
+        }
+    },
+)
 async def readiness(response: Response) -> SubsystemHealthResponse:
     return await health(response)

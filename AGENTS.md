@@ -37,12 +37,19 @@ SOCoPilot is an AI-assisted security-operations (SOC) alert triage platform.
   OpenSearch and Elasticsearch integrations exist but are feature-flagged off
   by default (`OPENSEARCH_ENABLED`, `ELASTICSEARCH_ENABLED` in
   `backend/app/core/config.py`).
-- Enrichment: dispatcher (`app/enrichment/dispatcher.py`) with provider
-  integrations under `app/enrichment/providers/` (AbuseIPDB, GreyNoise, Shodan,
-  VirusTotal) and a durable dispatch outbox with idempotency, publisher
-  fencing, backfill, redrive auditing and stale-delivery recovery guaranteed by
-  migrations `b7e2d4a91c60`, `c3e8b7d40a71` and `e7c2a91b4d30` and the suites
+- Enrichment: dispatcher (`app/enrichment/dispatcher.py`) over provider classes
+  under `app/enrichment/providers/` and a durable dispatch outbox with
+  idempotency, publisher fencing, backfill, redrive auditing and
+  stale-delivery recovery guaranteed by migrations `b7e2d4a91c60`,
+  `c3e8b7d40a71` and `e7c2a91b4d30` and the suites
   `tests/test_enrichment_recovery.py` and `tests/test_enrichment_migration.py`.
+  Provider implementation status differs: AbuseIPDB is an actual HTTP API
+  client (`https://api.abuseipdb.com/api/v2/check`; it returns a `skipped`
+  result when no API key is configured), while the GreyNoise, Shodan and
+  VirusTotal provider classes are stubs that unconditionally return a
+  `skipped` result, and `EnrichmentDispatcher.DEFAULT_PROVIDERS` contains only
+  `("abuseipdb",)`. Do not present or treat the three stubs as live provider
+  integrations.
 - `frontend/` - React + TypeScript + Vite single-page application (npm package
   name `socopilot-frontend`), Zustand stores under `src/store/`, Vitest tests,
   ESLint, lockfile in `frontend/package-lock.json`.
@@ -96,11 +103,17 @@ Implemented versus not:
 
 ## C. Security requirements
 
-- Never commit credentials, tokens or real secret values. Configuration uses
-  environment variables (see `backend/app/core/config.py`); the only
-  credential-like strings in the repository are documented job-scoped disposable
-  CI placeholders inside `.github/workflows/ci.yml`. Do not reproduce them in
-  new documents, logs or examples.
+- Never commit credentials, tokens or real secret values. The repository source
+  (as of the verified base commit) contains two categories of credential-like
+  strings, both strictly local/test-only: local-development database credential
+  defaults in `backend/app/core/config.py` (PostgreSQL user/password/database
+  field defaults) and in the Compose files `docker-compose.yml` and
+  `docker/docker-compose.yml` (literal `POSTGRES_PASSWORD` values and
+  `DATABASE_URL` entries with embedded credentials), plus job-scoped disposable
+  CI credentials inside `.github/workflows/ci.yml`. Treat both categories as
+  local/test-only: never reuse them in production, and never copy credential
+  values into documentation, logs, examples or new code. Real configuration
+  stays environment-driven.
 - Never weaken authentication, authorization or tenant-isolation tests to make
   a change pass. If a security test fails, fix the cause.
 - Preserve security failure behaviour and explicit error handling: deny by
@@ -158,8 +171,14 @@ Notes:
   the same pattern the CI backend job uses with its ephemeral
   `pgvector/pgvector:pg16` service container. Schema-dependent suites need
   `python -m alembic upgrade head` first.
-- CI runs targeted backend suites, not the full backend test suite; a green CI
-  run therefore does not prove untested paths work.
+- CI (`.github/workflows/ci.yml`) runs the full backend test suite
+  (`cd backend && pytest -q`, resolving `tests` via `testpaths = ["tests"]` in
+  `backend/pyproject.toml`) plus additional targeted worker DB and enrichment
+  recovery/migration suites against ephemeral service containers. The real
+  Redis/broker integration step is informational and marked
+  `continue-on-error: true`: a green CI run does not validate that step, the
+  production runtime, or every possible integration path (external enrichment
+  providers, Compose services, live ingestion).
 - Do not claim a test passed unless it was actually executed. Clearly
   distinguish: local test results you ran, GitHub Actions results, static
   inspection, and unverified runtime behaviour. Runtime claims that require

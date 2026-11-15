@@ -64,8 +64,13 @@ Implemented versus not:
 - Implemented and test-covered at the verified base: the ingest and
   normalization pipeline, alert queue and search APIs, enrichment dispatch with
   durable outbox recovery, Celery workers, authentication with refresh tokens,
-  case and investigation events, WebSocket alert streaming, and the React
-  console.
+  case management, WebSocket alert streaming, and the React console.
+  Investigation events exist as a data model and migrations
+  (`app/db/models/investigation_event.py`), but no timeline router is mounted
+  in the active router (`app/api/v1/router.py`), no runtime investigation
+  timeline flow is wired, and no dedicated investigation-event/timeline tests
+  were identified in `backend/tests/`; treat the investigation timeline as
+  absent until implemented.
 - Optional, feature-flagged integrations: OpenSearch/Elasticsearch indexing and
   Ollama-backed AI features require their external services; core flows must
   not depend on their availability.

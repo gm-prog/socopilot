@@ -103,8 +103,10 @@ treated as a permanent architecture.
 
 No verified-working full-stack startup command is documented here (see the
 known blocker above). The stack is defined in `docker/docker-compose.yml`;
-frontend development can run independently (step 4), and the backend can be
-run directly on the host with the repository-root `.env`.
+frontend development can run independently (step 4). To run the backend
+directly on the host against PostgreSQL published on `127.0.0.1:5432`, set
+`POSTGRES_HOST=localhost` in the repository-root `.env`. The `.env.example`
+default `postgres` resolves only inside the Docker Compose network.
 
 ### 3. Verify the stack
 

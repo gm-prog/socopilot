@@ -180,13 +180,6 @@ def create_app() -> FastAPI:
     app.include_router(api_router, prefix="/api/v1")
     app.include_router(alerts_ws_router)
 
-    @app.get("/api/v1/health")
-    def health():
-        return {"status": "ok"}
-
-    @app.get("/api/v1/ready")
-    def ready():
-        return {"status": "ready"}
 
     # STATIC FILES (frontend)
     # The static directory only exists after the frontend build step (populated

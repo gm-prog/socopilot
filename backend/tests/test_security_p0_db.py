@@ -116,6 +116,7 @@ def seed(schema):
     alert_cross = uuid4()        # tenant A alert -> tenant B raw event
     alert_assign = uuid4()       # tenant A alert used by assignment tests
     alert_readonly = uuid4()     # tenant A alert used by role tests
+    alert_assigned = uuid4()     # tenant A alert seeded WITH an assignee
 
     with Session() as s:
         s.add(Tenant(id=tenant_a, name=f"p0-a-{uuid4().hex[:8]}"))
@@ -204,6 +205,13 @@ def seed(schema):
         s.add(_alert(alert_cross, raw_b, "A alert pointing at B raw event"))
         s.add(_alert(alert_assign, None, "A alert for assignment tests"))
         s.add(_alert(alert_readonly, None, "A alert for role tests"))
+        # Seeded with an assignee and a known assigned_at so the
+        # "unrelated patch must not disturb the assignment" test is
+        # self-contained and does not depend on another test running first.
+        preassigned = _alert(alert_assigned, None, "A alert already assigned")
+        preassigned.assigned_to = analyst_a
+        preassigned.assigned_at = now
+        s.add(preassigned)
         s.commit()
 
     return {
@@ -219,6 +227,7 @@ def seed(schema):
         "alert_cross": alert_cross,
         "alert_assign": alert_assign,
         "alert_readonly": alert_readonly,
+        "alert_assigned": alert_assigned,
         "payload_b": "TENANT_B_RAW_PAYLOAD",
     }
 
@@ -465,20 +474,35 @@ async def test_assign_active_same_tenant_user_succeeds_and_sets_assigned_at(
 
 
 @pytest.mark.asyncio
-async def test_assign_null_leaves_assigned_at_untouched(client_factory, seed, sync_session):
-    """Other workflow fields must not trip the assignee validation."""
+async def test_patch_without_assignee_leaves_assignment_untouched(
+    client_factory, seed, sync_session
+):
+    """Updating unrelated workflow fields must not clear or restamp the assignee.
+
+    Self-contained: the alert is seeded with an assignee and a known
+    ``assigned_at``, so this holds when the test is selected on its own and is
+    not conditioned on another test having assigned it first.
+    """
     from app.db.models.normalized_alert import NormalizedAlert
+
+    alert_id = seed["alert_assigned"]
+    sync_session.expire_all()
+    before = sync_session.get(NormalizedAlert, alert_id)
+    assert before.assigned_to == seed["analyst_a"]
+    assigned_at_before = before.assigned_at
 
     client = client_factory(seed["analyst_a"], seed["tenant_a"], "analyst")
     resp = await client.patch(
-        f"/api/v1/alerts/{seed['alert_assign']}",
+        f"/api/v1/alerts/{alert_id}",
         json={"lifecycle_state": "investigating", "analyst_notes": "note"},
     )
     assert resp.status_code == 200
+
     sync_session.expire_all()
-    alert = sync_session.get(NormalizedAlert, seed["alert_assign"])
-    assert alert.analyst_notes == "note"
-    assert alert.assigned_to == seed["analyst_a"], "unrelated patch must not clear assignee"
+    after = sync_session.get(NormalizedAlert, alert_id)
+    assert after.analyst_notes == "note"
+    assert after.assigned_to == seed["analyst_a"], "unrelated patch must not clear assignee"
+    assert after.assigned_at == assigned_at_before, "unrelated patch must not restamp assigned_at"
 
 
 # --------------------------------------------------------------------------

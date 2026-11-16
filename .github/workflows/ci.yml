@@ -115,14 +115,29 @@ jobs:
           cd backend
           set -o pipefail
           pytest -q tests/test_security_p0_db.py -rs 2>&1 | tee /tmp/p0-tenant.txt
-          if grep -qE "[0-9]+ skipped" /tmp/p0-tenant.txt; then
-            echo "::error::P0 tenant-isolation tests were SKIPPED, not executed"
-            exit 1
-          fi
-          if ! grep -qE "^[0-9]+ passed" /tmp/p0-tenant.txt; then
+
+          # Publish the result as a check annotation. Job logs are not always
+          # reachable from every client, so this makes "the suite actually ran
+          # and skipped nothing" readable straight from the Checks API rather
+          # than something a reader has to infer from a green status.
+          COLLECTED=$(pytest tests/test_security_p0_db.py --collect-only -q 2>/dev/null | tail -1 | grep -oE "^[0-9]+" || echo 0)
+          SUMMARY=$(grep -E "^[0-9]+ passed" /tmp/p0-tenant.txt | tail -1 || true)
+          SKIPPED=$(grep -oE "[0-9]+ skipped" /tmp/p0-tenant.txt | grep -oE "^[0-9]+" | head -1 || true)
+
+          if [ -z "$SUMMARY" ]; then
             echo "::error::P0 tenant-isolation suite reported no passing tests"
             exit 1
           fi
+          if [ -n "$SKIPPED" ]; then
+            echo "::error::P0 tenant-isolation tests were SKIPPED, not executed ($SKIPPED skipped)"
+            exit 1
+          fi
+          if [ "$COLLECTED" -lt 1 ]; then
+            echo "::error::P0 tenant-isolation suite collected no tests"
+            exit 1
+          fi
+
+          echo "::notice title=P0 tenant-isolation executed::$SUMMARY; skipped=0; collected=$COLLECTED"
         env:
           APP_ENV: test
           # Explicit psycopg2 dialect: the generic postgresql:// scheme's

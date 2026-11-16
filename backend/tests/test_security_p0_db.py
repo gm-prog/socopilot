@@ -114,9 +114,16 @@ def seed(schema):
     raw_a, raw_b = uuid4(), uuid4()
     alert_same = uuid4()         # tenant A alert -> tenant A raw event
     alert_cross = uuid4()        # tenant A alert -> tenant B raw event
-    alert_assign = uuid4()       # tenant A alert used by assignment tests
     alert_readonly = uuid4()     # tenant A alert used by role tests
-    alert_assigned = uuid4()     # tenant A alert seeded WITH an assignee
+
+    # One dedicated alert per assignment test. Sharing a single row made the
+    # outcomes order-dependent: the "success" case commits an assignee, so a
+    # rejection case reusing that row could observe state another test wrote.
+    alert_assign_unknown = uuid4()    # unknown assignee id
+    alert_assign_cross = uuid4()      # cross-tenant assignee
+    alert_assign_inactive = uuid4()   # deactivated assignee
+    alert_assign_ok = uuid4()         # valid same-tenant assignee
+    alert_assigned = uuid4()          # seeded WITH an assignee already
 
     with Session() as s:
         s.add(Tenant(id=tenant_a, name=f"p0-a-{uuid4().hex[:8]}"))
@@ -203,8 +210,11 @@ def seed(schema):
         # Deliberate mis-association: the precondition the tenant predicate
         # defends against. A single-column FK permits it.
         s.add(_alert(alert_cross, raw_b, "A alert pointing at B raw event"))
-        s.add(_alert(alert_assign, None, "A alert for assignment tests"))
         s.add(_alert(alert_readonly, None, "A alert for role tests"))
+        s.add(_alert(alert_assign_unknown, None, "A alert: unknown assignee"))
+        s.add(_alert(alert_assign_cross, None, "A alert: cross-tenant assignee"))
+        s.add(_alert(alert_assign_inactive, None, "A alert: inactive assignee"))
+        s.add(_alert(alert_assign_ok, None, "A alert: valid assignee"))
         # Seeded with an assignee and a known assigned_at so the
         # "unrelated patch must not disturb the assignment" test is
         # self-contained and does not depend on another test running first.
@@ -225,8 +235,11 @@ def seed(schema):
         "raw_b": raw_b,
         "alert_same": alert_same,
         "alert_cross": alert_cross,
-        "alert_assign": alert_assign,
         "alert_readonly": alert_readonly,
+        "alert_assign_unknown": alert_assign_unknown,
+        "alert_assign_cross": alert_assign_cross,
+        "alert_assign_inactive": alert_assign_inactive,
+        "alert_assign_ok": alert_assign_ok,
         "alert_assigned": alert_assigned,
         "payload_b": "TENANT_B_RAW_PAYLOAD",
     }
@@ -412,62 +425,87 @@ async def test_alert_detail_hides_cross_tenant_raw_payload(client_factory, seed)
 # --------------------------------------------------------------------------
 
 
+def _assert_unassigned(sync_session, alert_id, why):
+    """A rejected assignment must leave BOTH assignment fields untouched."""
+    from app.db.models.normalized_alert import NormalizedAlert
+
+    sync_session.expire_all()
+    alert = sync_session.get(NormalizedAlert, alert_id)
+    assert alert.assigned_to is None, f"{why}: assignee must not be persisted"
+    assert alert.assigned_at is None, f"{why}: assigned_at must not be stamped"
+    return alert
+
+
 @pytest.mark.asyncio
-async def test_assign_unknown_uuid_returns_404_not_500(client_factory, seed):
-    """An unknown id used to reach the database and surface as a 500."""
+async def test_assign_unknown_uuid_returns_404_not_500(client_factory, seed, sync_session):
+    """An unknown id used to reach the database and surface as a 500.
+
+    Own alert row, so nothing another test wrote can satisfy or mask the
+    assertion either way.
+    """
+    alert_id = seed["alert_assign_unknown"]
     client = client_factory(seed["analyst_a"], seed["tenant_a"], "analyst")
     resp = await client.patch(
-        f"/api/v1/alerts/{seed['alert_assign']}",
+        f"/api/v1/alerts/{alert_id}",
         json={"assigned_to": str(uuid4())},
     )
     assert resp.status_code == 404
     assert resp.json()["detail"] == "Assignee not found"
+    _assert_unassigned(sync_session, alert_id, "unknown assignee id")
 
 
 @pytest.mark.asyncio
 async def test_assign_cross_tenant_user_returns_404(client_factory, seed, sync_session):
-    from app.db.models.normalized_alert import NormalizedAlert
+    """A user in another tenant is not a valid assignee.
 
+    Own alert row: the rejection must stand on its own and must not observe
+    an assignee written by the success case.
+    """
+    alert_id = seed["alert_assign_cross"]
     client = client_factory(seed["analyst_a"], seed["tenant_a"], "analyst")
     resp = await client.patch(
-        f"/api/v1/alerts/{seed['alert_assign']}",
+        f"/api/v1/alerts/{alert_id}",
         json={"assigned_to": str(seed["analyst_b"])},
     )
     assert resp.status_code == 404
-    sync_session.expire_all()
-    alert = sync_session.get(NormalizedAlert, seed["alert_assign"])
-    assert alert.assigned_to is None, "cross-tenant assignee must not be persisted"
+    _assert_unassigned(sync_session, alert_id, "cross-tenant assignee")
 
 
 @pytest.mark.asyncio
 async def test_assign_inactive_user_returns_404(client_factory, seed, sync_session):
-    from app.db.models.normalized_alert import NormalizedAlert
+    """A deactivated same-tenant user is not a valid assignee.
 
+    Own alert row, independent of every other assignment case.
+    """
+    alert_id = seed["alert_assign_inactive"]
     client = client_factory(seed["analyst_a"], seed["tenant_a"], "analyst")
     resp = await client.patch(
-        f"/api/v1/alerts/{seed['alert_assign']}",
+        f"/api/v1/alerts/{alert_id}",
         json={"assigned_to": str(seed["inactive_a"])},
     )
     assert resp.status_code == 404
-    sync_session.expire_all()
-    alert = sync_session.get(NormalizedAlert, seed["alert_assign"])
-    assert alert.assigned_to is None, "deactivated assignee must not be persisted"
+    _assert_unassigned(sync_session, alert_id, "deactivated assignee")
 
 
 @pytest.mark.asyncio
 async def test_assign_active_same_tenant_user_succeeds_and_sets_assigned_at(
     client_factory, seed, sync_session
 ):
+    """The positive control: a valid assignee is persisted and stamped.
+
+    Own alert row, so committing here cannot influence the rejection cases.
+    """
     from app.db.models.normalized_alert import NormalizedAlert
 
+    alert_id = seed["alert_assign_ok"]
     client = client_factory(seed["analyst_a"], seed["tenant_a"], "analyst")
     resp = await client.patch(
-        f"/api/v1/alerts/{seed['alert_assign']}",
+        f"/api/v1/alerts/{alert_id}",
         json={"assigned_to": str(seed["analyst_a"])},
     )
     assert resp.status_code == 200
     sync_session.expire_all()
-    alert = sync_session.get(NormalizedAlert, seed["alert_assign"])
+    alert = sync_session.get(NormalizedAlert, alert_id)
     assert alert.assigned_to == seed["analyst_a"]
     # assigned-at semantics preserved: stamped exactly when an assignee is set.
     assert alert.assigned_at is not None

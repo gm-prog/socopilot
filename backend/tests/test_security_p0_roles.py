@@ -131,7 +131,11 @@ _MUTATING = [
     ("PATCH", "/api/v1/alerts/{id}", {"lifecycle_state": "resolved"}),
     ("POST", "/api/v1/cases", {"title": "readonly case"}),
     ("PATCH", "/api/v1/cases/{id}", {"title": "readonly case"}),
-    ("POST", "/api/v1/ingest/event", {"source": "webhook", "payload": {}}),
+    # Valid against IngestEventRequest: source and event_type are both required,
+    # so the request passes validation and reaches the handler rather than
+    # stopping at a 422. That makes "not 403" evidence about the handler, not
+    # about request validation.
+    ("POST", "/api/v1/ingest/event", {"source": "webhook", "event_type": "p0-test"}),
     ("POST", "/api/v1/ingest/alerts", {"alerts": [{"title": "t", "severity": "high"}]}),
     ("POST", DOCUMENT_ROUTE, None),
     ("POST", "/api/v1/replay/{id}", None),
@@ -162,12 +166,16 @@ from contextlib import asynccontextmanager
 
 
 @asynccontextmanager
-async def _client_for_role(role, monkeypatch=None):
+async def _client_for_role(role, monkeypatch=None, raise_app_exceptions=True):
     """A client authenticated as `role`.
 
     The Celery task behind document ingestion is always replaced with a stub so
     this module never needs a broker; the stub is also the spy used to prove
     the handler was not reached.
+
+    ``raise_app_exceptions=False`` turns handler failures into 500 responses
+    instead of transport errors, which is what makes "the response is not a
+    403" a meaningful assertion about the role gate rather than a guess.
     """
     import app.api.v1.ingest as ingest_module
 
@@ -193,7 +201,8 @@ async def _client_for_role(role, monkeypatch=None):
     app.dependency_overrides[get_current_user] = override_user
     try:
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions),
+            base_url="http://test",
         ) as client:
             yield client, task_stub
     finally:
@@ -266,20 +275,28 @@ async def test_readonly_ingest_document_never_queues_a_task(monkeypatch):
 async def test_write_roles_are_not_blocked_by_the_gate(monkeypatch, method, path, body):
     """The gate must not over-block ordinary write roles.
 
-    This module has no database or broker, so a request that PASSES the role
-    gate fails downstream -- for most routes that surfaces as a transport-level
-    error from a handler that was genuinely entered. A role refusal is
-    different: FastAPI turns the dependency's HTTPException into a normal 403
-    response and never reaches the handler. So "no 403" is the assertion, and
-    an exception here is evidence the gate let the call through, not a failure
-    of this test.
+    The transport is configured to return handler failures as responses rather
+    than raising, so every request yields a real status code. The only thing
+    that can produce a 403 on these routes is the role gate: it is raised as an
+    HTTPException from a dependency, which FastAPI converts into a 403 response
+    before the handler runs. Therefore a non-403 response is evidence the gate
+    permitted the call. Nothing is caught or swallowed here -- an unexpected
+    failure surfaces as a 500 and the "not 403" assertion still holds, while a
+    genuine transport error would fail the test.
+
+    The document route is additionally held to a full success, since with the
+    Celery task stubbed it needs no database or broker to complete.
     """
-    async with _client_for_role("analyst", monkeypatch) as (client, _):
+    async with _client_for_role(
+        "analyst", monkeypatch, raise_app_exceptions=False
+    ) as (client, _):
         url = path.format(id=str(uuid4()))
-        try:
-            resp = await _send(client, method, url, body)
-        except Exception:
-            resp = None  # handler was entered; it failed on a missing backend
-    assert resp is None or resp.status_code != 403, (
+        resp = await _send(client, method, url, body)
+
+    assert resp.status_code != 403, (
         f"{method} {url} was refused by the role gate for analyst"
     )
+    if url.endswith(DOCUMENT_ROUTE):
+        assert resp.status_code == 202, (
+            f"document ingestion should complete for a write role, got {resp.status_code}"
+        )

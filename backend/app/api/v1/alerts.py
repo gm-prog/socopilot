@@ -6,10 +6,11 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Query
 from sqlalchemy import select
 
-from app.core.dependencies import CurrentUserDep, DbSession
+from app.core.dependencies import CurrentUserDep, DbSession, WriteUserDep
 from app.db.models.alert_ioc import AlertIOC
 from app.db.models.normalized_alert import NormalizedAlert
 from app.db.models.raw_event import RawEvent
+from app.db.models.user import User
 from app.db.repositories.ingest import AlertRepository
 from app.schemas.alerts import AlertDetail, AlertListResponse, AlertSummary
 from app.schemas.phase2 import AlertWorkflowUpdate, IOCResponse
@@ -57,7 +58,16 @@ async def get_alert(
 
     raw_payload = None
     if alert.raw_event_id:
-        result = await db.execute(select(RawEvent).where(RawEvent.id == alert.raw_event_id))
+        # The alert was already loaded tenant-scoped by AlertRepository, but the
+        # raw event is reached by id from a column on that alert and carries its
+        # own tenant_id. Without re-scoping here, a mis-associated
+        # raw_event_id would expose another tenant's raw SIEM payload.
+        result = await db.execute(
+            select(RawEvent).where(
+                RawEvent.id == alert.raw_event_id,
+                RawEvent.tenant_id == current_user.tenant_id,
+            )
+        )
         raw = result.scalar_one_or_none()
         if raw:
             raw_payload = raw.payload
@@ -80,7 +90,7 @@ async def get_alert(
 async def update_alert_workflow(
     alert_id: UUID,
     body: AlertWorkflowUpdate,
-    current_user: CurrentUserDep,
+    current_user: WriteUserDep,
     db: DbSession,
 ) -> AlertDetail:
     alert = await db.get(NormalizedAlert, alert_id)
@@ -92,7 +102,24 @@ async def update_alert_workflow(
         if body.lifecycle_state in ("resolved", "false_positive"):
             alert.closed_at = datetime.now(UTC)
     if body.assigned_to is not None:
-        alert.assigned_to = body.assigned_to
+        # assigned_to is a bare FK to users.id with no tenant constraint, so it
+        # is resolved here rather than trusted. An unknown id would otherwise
+        # reach the database and surface as an IntegrityError/500; a valid but
+        # foreign-tenant or deactivated user would be accepted silently.
+        assignee = (
+            await db.execute(
+                select(User).where(
+                    User.id == body.assigned_to,
+                    User.tenant_id == current_user.tenant_id,
+                    User.is_active.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if assignee is None:
+            # Deliberately indistinguishable from "no such user" so the
+            # endpoint does not confirm the existence of users in other tenants.
+            raise HTTPException(status_code=404, detail="Assignee not found")
+        alert.assigned_to = assignee.id
         alert.assigned_at = datetime.now(UTC)
     if body.tags is not None:
         alert.tags = body.tags

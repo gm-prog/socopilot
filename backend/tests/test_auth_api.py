@@ -68,7 +68,11 @@ async def test_auth_register_login_refresh():
                 "email": user.email,
                 "password": "Password123!",
                 "tenant_name": "smoke-test-tenant",
-                "role": "admin",
+                # Public self-service registration may only ever produce the
+                # least-privileged role. Sending "admin" here used to be
+                # accepted and persisted, which is the escalation this suite now
+                # guards against.
+                "role": "analyst",
             },
         )
         assert register_resp.status_code == 201

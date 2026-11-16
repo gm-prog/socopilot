@@ -1028,6 +1028,7 @@
         "type": "object"
       },
       "RegisterRequest": {
+        "description": "Public self-service registration payload.\n\n`role` is retained only so clients that already send the public default keep\nworking. It is narrowed to that single value: `lead`, `admin`, `readonly` or\nanything else is rejected with a 422 validation error rather than being\ngranted.",
         "properties": {
           "email": {
             "format": "email",
@@ -1041,8 +1042,8 @@
             "type": "string"
           },
           "role": {
-            "default": "admin",
-            "pattern": "^(analyst|lead|admin|readonly)$",
+            "const": "analyst",
+            "default": "analyst",
             "title": "Role",
             "type": "string"
           },
@@ -1551,6 +1552,7 @@
     },
     "/api/v1/auth/logout": {
       "post": {
+        "description": "Clear the refresh cookie.\n\nThis is client-side only: the server keeps no token denylist, so a refresh\ncookie captured before logout stays valid until it expires. The response\ntherefore does NOT claim server-side revocation. Real revocation needs a\ntoken-family/JTI design review (Redis-backed denylist, refresh rotation,\nand a decision on behaviour when the denylist is unavailable) and is\ndeliberately out of scope here.",
         "operationId": "logout_api_v1_auth_logout_post",
         "responses": {
           "200": {

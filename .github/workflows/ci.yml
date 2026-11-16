@@ -17,6 +17,11 @@ on:
       - develop
       - alerts-page-store-migration
       - "docs/**"
+      # The audited integration line. Without this, pull requests targeting
+      # fix/enrichment-outbox-recovery-20261108 match no trigger and CI never
+      # runs: the P0 tenant-isolation step below would be dead config and the
+      # security suite would pass by never being executed.
+      - "fix/**"
 
 permissions:
   contents: read

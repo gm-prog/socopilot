@@ -390,6 +390,55 @@ async def test_registration_token_carries_analyst_role(client_factory):
     assert payload["role"] == "analyst"
 
 
+@pytest.mark.asyncio
+async def test_registration_token_binds_subject_and_tenant_to_persisted_rows(
+    client_factory, sync_session
+):
+    """The token must describe the account registration actually created.
+
+    ``role == "analyst"`` would still pass if the token were minted for some
+    other user or some other tenant. Binding ``sub`` and ``tenant_id`` to the
+    persisted rows is what proves the token names the account that was just
+    created -- so a future change that mints the token from a client-supplied
+    tenant, or from a lookup that resolves to the wrong row, fails here.
+
+    The token is decoded through the project's own validation function, the
+    same one every authentication dependency uses, rather than a hand-rolled
+    base64 decode that would keep passing if the signature check were dropped.
+    Neither the password nor the token appears in any assertion message.
+    """
+    from app.core.security import validate_access_token
+    from app.db.models.tenant import Tenant
+    from app.db.models.user import User
+
+    client = client_factory(uuid4(), uuid4(), "analyst")
+    email = f"p0-{uuid4().hex[:8]}@example.com"
+    tenant_name = f"p0-tenant-{uuid4().hex[:8]}"
+
+    resp = await client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": "Password123!", "tenant_name": tenant_name},
+    )
+    assert resp.status_code == 201
+
+    payload = validate_access_token(resp.json()["access_token"])
+
+    tenant = sync_session.query(Tenant).filter(Tenant.name == tenant_name).one()
+    user = (
+        sync_session.query(User)
+        .filter(User.email == email, User.tenant_id == tenant.id)
+        .one()
+    )
+
+    assert payload["role"] == "analyst"
+    assert payload["sub"] == str(user.id), (
+        "token subject must be the persisted new user id"
+    )
+    assert payload["tenant_id"] == str(tenant.id), (
+        "token tenant must be the persisted new tenant id"
+    )
+
+
 # --------------------------------------------------------------------------
 # 2. raw-event tenant boundary
 # --------------------------------------------------------------------------

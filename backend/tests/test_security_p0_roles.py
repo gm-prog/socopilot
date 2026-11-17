@@ -13,6 +13,7 @@ The database-backed, two-tenant side of the same controls lives in
 """
 
 import os
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -25,6 +26,7 @@ os.environ.setdefault("APP_ENV", "test")
 from pydantic import ValidationError
 
 from app.core.dependencies import WriteUserDep, get_current_user, require_roles
+from app.db.models.user import User
 from app.main import app
 from app.schemas.auth import PUBLIC_REGISTRATION_ROLE, RegisterRequest
 
@@ -162,49 +164,289 @@ def test_all_seven_write_protected_routes_are_covered():
     assert len(_MUTATING) == 7
 
 
+# The status each route returns when the handler genuinely runs to completion.
+# Asserting the exact success code is what makes the positive test meaningful: a
+# 403 (gate refused), 404 (missing fixture) or 500 (handler blew up) all fail.
+_EXPECTED_SUCCESS_STATUS = {
+    ("PATCH", "/api/v1/alerts/{id}"): 200,
+    ("POST", "/api/v1/cases"): 201,
+    ("PATCH", "/api/v1/cases/{id}"): 200,
+    ("POST", "/api/v1/ingest/event"): 202,
+    ("POST", "/api/v1/ingest/alerts"): 202,
+    ("POST", DOCUMENT_ROUTE): 202,
+    ("POST", "/api/v1/replay/{id}"): 202,
+}
+
+
+def test_every_route_has_a_defined_success_status():
+    assert set(_EXPECTED_SUCCESS_STATUS) == _EXPECTED_ROUTES
+
+
+# --------------------------------------------------------------------------
+# test doubles
+# --------------------------------------------------------------------------
+
+_NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+class _Spy:
+    """Records calls made by the handler into its stubbed collaborators."""
+
+    def __init__(self):
+        self.calls = []
+
+    def record(self, **kwargs):
+        self.calls.append(kwargs)
+
+    @property
+    def called(self):
+        return bool(self.calls)
+
+
+class _FakeSession:
+    """Stands in for the database session.
+
+    Only the two operations the alert-patch handler performs are implemented.
+    Anything else raises, so a handler that silently starts depending on new
+    queries fails the test instead of passing on an empty result.
+    """
+
+    def __init__(self, alert):
+        self._alert = alert
+        self.flushed = False
+
+    async def get(self, model, ident):
+        return self._alert
+
+    async def flush(self):
+        self.flushed = True
+
+    async def commit(self):
+        pass
+
+    async def execute(self, *args, **kwargs):
+        raise AssertionError("unexpected database access in the no-DB role suite")
+
+
+def _alert_detail(alert_id):
+    from app.schemas.alerts import AlertDetail
+
+    return AlertDetail(
+        id=alert_id,
+        title="p0 stub alert",
+        severity="medium",
+        status="open",
+        lifecycle_state="resolved",
+        source="p0-stub",
+        detected_at=_NOW,
+        ingested_at=_NOW,
+        last_seen_at=_NOW,
+        duplicate_count=0,
+        fingerprint="p0-stub-fingerprint",
+        time_bucket="p0-stub-bucket",
+        description=None,
+        source_event_id=None,
+        raw_event_id=None,
+        normalized_payload={},
+    )
+
+
+def _stub_case(tenant_id):
+    from app.db.models.case import Case
+
+    case = Case(
+        id=uuid4(),
+        tenant_id=tenant_id,
+        title="p0 stub case",
+        description=None,
+        severity="medium",
+        status="open",
+    )
+    # server_default columns are only populated on flush; the response schema
+    # requires real datetimes, so they are set explicitly.
+    case.created_at = _NOW
+    case.updated_at = _NOW
+    case.case_alerts = []
+    return case
+
+
+def _install_positive_stub(monkeypatch, path, spy):
+    """Replace the collaborator each handler delegates to.
+
+    These stubs sit *inside* the handler body, behind the full dependency
+    chain -- FastAPI still resolves ``WriteUserDep`` (and therefore the real
+    ``require_roles`` check) before any of them can be reached. They never
+    touch ``get_current_user``'s authorization logic, so a role refusal still
+    produces 403 with none of these called.
+    """
+    import app.api.v1.alerts as alerts_module
+    import app.api.v1.cases as cases_module
+    import app.api.v1.ingest as ingest_module
+    import app.api.v1.replay as replay_module
+
+    if path == "/api/v1/alerts/{id}":
+
+        async def fake_get_alert(alert_id, current_user, db):
+            spy.record(
+                handler="get_alert",
+                alert_id=str(alert_id),
+                tenant_id=str(current_user.tenant_id),
+            )
+            return _alert_detail(alert_id)
+
+        monkeypatch.setattr(alerts_module, "get_alert", fake_get_alert)
+
+    elif path in ("/api/v1/cases", "/api/v1/cases/{id}"):
+
+        class _StubCaseRepository:
+            def __init__(self, db):
+                pass
+
+            async def create_case(self, tenant_id, **kwargs):
+                spy.record(handler="create_case", tenant_id=str(tenant_id))
+                return _stub_case(tenant_id)
+
+            async def update_case(self, tenant_id, case_id, **kwargs):
+                spy.record(handler="update_case", tenant_id=str(tenant_id))
+                return _stub_case(tenant_id)
+
+        monkeypatch.setattr(cases_module, "CaseRepository", _StubCaseRepository)
+
+    elif path == "/api/v1/ingest/event":
+
+        class _StubIngestEventService:
+            def __init__(self, db):
+                pass
+
+            async def queue_event(self, *, body, tenant_id, user_id):
+                spy.record(
+                    handler="queue_event",
+                    tenant_id=str(tenant_id),
+                    user_id=str(user_id),
+                )
+                from app.schemas.ingest import IngestEventQueuedResponse
+
+                return IngestEventQueuedResponse(task_id="p0-stub-task")
+
+        monkeypatch.setattr(ingest_module, "IngestEventService", _StubIngestEventService)
+
+    elif path == "/api/v1/ingest/alerts":
+
+        class _StubIngestService:
+            def __init__(self, db):
+                pass
+
+            async def accept_alert(self, *, tenant_id, correlation_id, **kwargs):
+                spy.record(handler="accept_alert", tenant_id=str(tenant_id))
+                from app.schemas.ingest import IngestItemResponse
+
+                return IngestItemResponse(
+                    raw_event_id=uuid4(), correlation_id=correlation_id
+                )
+
+        monkeypatch.setattr(ingest_module, "IngestService", _StubIngestService)
+
+    elif path == "/api/v1/replay/{id}":
+
+        class _StubReplayService:
+            def __init__(self, db):
+                pass
+
+            async def replay_raw_event(self, tenant_id, raw_event_id, correlation_id):
+                spy.record(handler="replay_raw_event", tenant_id=str(tenant_id))
+                return {
+                    "raw_event_id": raw_event_id,
+                    "correlation_id": correlation_id,
+                    "pipeline_task_id": "p0-stub-task",
+                    "status": "queued",
+                }
+
+        monkeypatch.setattr(replay_module, "ReplayService", _StubReplayService)
+
+    # DOCUMENT_ROUTE needs no per-route stub: _client_for_role always replaces
+    # the Celery task, and that replacement is itself the spy.
+
+
 from contextlib import asynccontextmanager
 
 
 @asynccontextmanager
-async def _client_for_role(role, monkeypatch=None, raise_app_exceptions=True):
-    """A client authenticated as `role`.
+async def _client_for_role(
+    role, monkeypatch=None, raise_app_exceptions=True, spy=None
+):
+    """A client authenticated as `role`, yielding ``(client, task_stub, user)``.
 
-    The Celery task behind document ingestion is always replaced with a stub so
-    this module never needs a broker; the stub is also the spy used to prove
-    the handler was not reached.
+    Two things are stubbed so this module needs no broker and no database:
 
-    ``raise_app_exceptions=False`` turns handler failures into 500 responses
-    instead of transport errors, which is what makes "the response is not a
-    403" a meaningful assertion about the role gate rather than a guess.
+    * the Celery task behind document ingestion -- also the spy proving the
+      handler was or was not reached;
+    * ``get_db`` -- replaced with a session that only supports what the
+      alert-patch handler uses, and raises on anything else.
+
+    ``get_current_user`` is overridden to supply a user with the requested
+    role. That is the *inner* user loader: the real ``require_roles`` gate
+    installed by ``WriteUserDep`` still runs on whatever it returns, so
+    authorization is exercised, not bypassed.
+
+    When ``spy`` is given, the Celery task stub records into it instead of
+    being a bare MagicMock. That makes the document route's evidence identical
+    in shape to every other route's: a call recorded behind the real handler.
+    Without ``spy`` the stub stays a MagicMock, so the readonly tests can still
+    assert ``not task_stub.delay.called``.
+
+    ``raise_app_exceptions`` defaults to True so an unexpected handler
+    exception fails the test loudly rather than being flattened into a 500
+    response that a loose status assertion might accept.
     """
     import app.api.v1.ingest as ingest_module
+    from app.db.session import get_db
 
     task_stub = None
     if monkeypatch is not None:
         from unittest.mock import MagicMock
 
         task_stub = MagicMock()
+        if spy is None:
+            # A real string id: the handler returns it verbatim in its body.
+            task_stub.delay.return_value.id = "p0-stub-task"
+        else:
+
+            def _record_delay(**kwargs):
+                spy.record(
+                    handler="ingest_document",
+                    tenant_id=str(kwargs.get("tenant_id")),
+                )
+                return SimpleNamespace(id="p0-stub-task")
+
+            task_stub.delay = _record_delay
+
         monkeypatch.setattr(ingest_module, "parse_and_chunk_document_task", task_stub)
 
-    async def override_user():
-        from app.db.models.user import User
+    user = User(
+        id=uuid4(),
+        tenant_id=uuid4(),
+        email=f"{role}@example.com",
+        hashed_password="x" * 20,
+        role=role,
+        is_active=True,
+    )
 
-        return User(
-            id=uuid4(),
-            tenant_id=uuid4(),
-            email=f"{role}@example.com",
-            hashed_password="x" * 20,
-            role=role,
-            is_active=True,
-        )
+    alert = SimpleNamespace(tenant_id=user.tenant_id, lifecycle_state="new")
+
+    async def override_user():
+        return user
+
+    async def override_db():
+        yield _FakeSession(alert)
 
     app.dependency_overrides[get_current_user] = override_user
+    app.dependency_overrides[get_db] = override_db
     try:
         async with AsyncClient(
             transport=ASGITransport(app=app, raise_app_exceptions=raise_app_exceptions),
             base_url="http://test",
         ) as client:
-            yield client, task_stub
+            yield client, task_stub, user
     finally:
         app.dependency_overrides.clear()
 
@@ -223,7 +465,7 @@ async def test_readonly_cannot_reach_mutating_endpoints(monkeypatch, method, pat
     These requests are answered 403 without ever touching the database, which
     is why this module needs no TEST_DATABASE_URL.
     """
-    async with _client_for_role("readonly", monkeypatch) as (client, _):
+    async with _client_for_role("readonly", monkeypatch) as (client, _, _user):
         url = path.format(id=str(uuid4()))
         resp = await _send(client, method, url, body)
     assert resp.status_code == 403, f"{method} {url} returned {resp.status_code}"
@@ -232,7 +474,7 @@ async def test_readonly_cannot_reach_mutating_endpoints(monkeypatch, method, pat
 @pytest.mark.asyncio
 async def test_readonly_rejection_does_not_leak_resource_existence(monkeypatch):
     """403 (permitted to know it is forbidden), never 404/200 from the handler."""
-    async with _client_for_role("readonly", monkeypatch) as (client, _):
+    async with _client_for_role("readonly", monkeypatch) as (client, _, _user):
         resp = await client.patch(
             f"/api/v1/alerts/{uuid4()}", json={"lifecycle_state": "resolved"}
         )
@@ -249,7 +491,7 @@ async def test_readonly_ingest_alerts_never_reaches_the_ingest_service(monkeypat
     service_stub = MagicMock()
     monkeypatch.setattr(ingest_module, "IngestService", service_stub)
 
-    async with _client_for_role("readonly", monkeypatch) as (client, _):
+    async with _client_for_role("readonly", monkeypatch) as (client, _, _user):
         resp = await client.post("/api/v1/ingest/alerts", json={"alerts": [{"title": "t"}]})
 
     assert resp.status_code == 403
@@ -263,11 +505,16 @@ async def test_readonly_ingest_document_never_queues_a_task(monkeypatch):
     A real multipart file is supplied, so the only thing that can stop this
     request is the role gate, not a missing-file 422.
     """
-    async with _client_for_role("readonly", monkeypatch) as (client, task_stub):
+    async with _client_for_role("readonly", monkeypatch) as (client, task_stub, _user):
         resp = await client.post(DOCUMENT_ROUTE, files=_DOCUMENT_FILES)
 
     assert resp.status_code == 403
     assert not task_stub.delay.called, "document task must never be queued for readonly"
+
+
+# --------------------------------------------------------------------------
+# positive control: write roles actually reach the handler
+# --------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -275,28 +522,78 @@ async def test_readonly_ingest_document_never_queues_a_task(monkeypatch):
 async def test_write_roles_are_not_blocked_by_the_gate(monkeypatch, method, path, body):
     """The gate must not over-block ordinary write roles.
 
-    The transport is configured to return handler failures as responses rather
-    than raising, so every request yields a real status code. The only thing
-    that can produce a 403 on these routes is the role gate: it is raised as an
-    HTTPException from a dependency, which FastAPI converts into a 403 response
-    before the handler runs. Therefore a non-403 response is evidence the gate
-    permitted the call. Nothing is caught or swallowed here -- an unexpected
-    failure surfaces as a 500 and the "not 403" assertion still holds, while a
-    genuine transport error would fail the test.
+    "Not 403" is not evidence on its own: a handler that 404s on a missing
+    fixture or 500s on an unexpected error would satisfy it just as well. So
+    each route is stubbed at the collaborator its handler delegates to, and the
+    assertions are:
 
-    The document route is additionally held to a full success, since with the
-    Celery task stubbed it needs no database or broker to complete.
+    * the exact success status the route is declared to return;
+    * the stubbed collaborator was actually called -- which is only reachable
+      after FastAPI has resolved the whole dependency chain, including the real
+      ``require_roles`` gate behind ``WriteUserDep``;
+    * the tenant the handler passed down equals the authenticated user's
+      persisted ``tenant_id``, proving tenant context came from the user row
+      rather than from anything client-supplied.
+
+    Exceptions are not swallowed: ``raise_app_exceptions`` stays True, so an
+    unexpected handler error propagates and fails the test instead of arriving
+    as a 500 that a loose assertion might accept.
     """
-    async with _client_for_role(
-        "analyst", monkeypatch, raise_app_exceptions=False
-    ) as (client, _):
+    spy = _Spy()
+    _install_positive_stub(monkeypatch, path, spy)
+    expected = _EXPECTED_SUCCESS_STATUS[(method, path)]
+
+    async with _client_for_role("analyst", monkeypatch, spy=spy) as (
+        client,
+        _task,
+        user,
+    ):
         url = path.format(id=str(uuid4()))
         resp = await _send(client, method, url, body)
 
     assert resp.status_code != 403, (
         f"{method} {url} was refused by the role gate for analyst"
     )
-    if url.endswith(DOCUMENT_ROUTE):
-        assert resp.status_code == 202, (
-            f"document ingestion should complete for a write role, got {resp.status_code}"
-        )
+    assert resp.status_code == expected, (
+        f"{method} {url} returned {resp.status_code}, expected the handler's "
+        f"success status {expected}"
+    )
+    assert spy.called, (
+        f"{method} {url} returned {expected} without the handler reaching its "
+        "collaborator -- the response did not come from the real handler body"
+    )
+    assert spy.calls[0]["tenant_id"] == str(user.tenant_id), (
+        "handler must derive tenant context from the authenticated user row"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,path,body", _MUTATING)
+async def test_positive_control_stubs_never_bypass_the_role_gate(
+    monkeypatch, method, path, body
+):
+    """The doubles above must not let a readonly caller through.
+
+    Without this, the positive test could pass because a stub replaced the
+    authorization dependency rather than a downstream collaborator. Same
+    stubs, refused role: still 403, and nothing downstream is touched.
+    """
+    spy = _Spy()
+    _install_positive_stub(monkeypatch, path, spy)
+
+    async with _client_for_role("readonly", monkeypatch, spy=spy) as (
+        client,
+        _task,
+        _user,
+    ):
+        url = path.format(id=str(uuid4()))
+        resp = await _send(client, method, url, body)
+
+    assert resp.status_code == 403, (
+        f"{method} {url} reached its handler for readonly -- a stub bypassed "
+        "the role gate"
+    )
+    assert not spy.called, (
+        f"{method} {url} called its collaborator for readonly -- authorization "
+        "was bypassed"
+    )

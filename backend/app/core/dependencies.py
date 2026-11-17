@@ -95,3 +95,45 @@ async def get_current_tenant_id(
 
 CurrentUserDep = Annotated[User, Depends(get_current_user)]
 TenantDep = Annotated[str, Depends(get_current_tenant_id)]
+
+
+# -------------------------
+# ROLE-BASED ACCESS
+# -------------------------
+
+def require_roles(*allowed_roles: str):
+    """Dependency factory rejecting callers whose role is not in `allowed_roles`.
+
+    Authentication is a precondition: this depends on `get_current_user`, so an
+    unauthenticated caller still gets 401 from the auth dependency and never
+    reaches the role check. The role check itself answers 403 -- the caller is
+    known and authenticated, just not permitted to perform this operation.
+    """
+    allowed = tuple(allowed_roles)
+
+    async def role_checker(current_user: CurrentUserDep) -> User:
+        if current_user.role not in allowed:
+            logger.info(
+                "authz_denied",
+                reason="role_forbidden",
+                user_id=str(current_user.id),
+                role=current_user.role,
+                allowed_roles=list(allowed),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Role forbidden. Allowed roles: {list(allowed)}",
+            )
+        return current_user
+
+    return role_checker
+
+
+# Read paths use CurrentUserDep: any authenticated user, including `readonly`,
+# may inspect resources belonging to their own tenant.
+#
+# Mutating paths must use WriteUserDep instead. `readonly` accounts are allowed
+# to look at alerts and cases but must never change alert state, assignment,
+# notes, ingest, replay, or cases. Analysts, leads and admins keep ordinary
+# write access at this first gate; finer-grained rules are a follow-up.
+WriteUserDep = Annotated[User, Depends(require_roles("analyst", "lead", "admin"))]

@@ -15,7 +15,13 @@ from app.core.security import (
 from app.core.config import get_settings
 from app.db.models.tenant import Tenant
 from app.db.models.user import User
-from app.schemas.auth import LoginRequest, RegisterRequest, TokenResponse, UserResponse
+from app.schemas.auth import (
+    PUBLIC_REGISTRATION_ROLE,
+    LoginRequest,
+    RegisterRequest,
+    TokenResponse,
+    UserResponse,
+)
 
 settings = get_settings()
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -33,17 +39,27 @@ async def register(body: RegisterRequest, db: DbSession) -> TokenResponse:
     db.add(tenant)
     await db.flush()
 
+    # Public self-service registration always produces the least-privileged
+    # role, independent of what the request body carries. RegisterRequest.role
+    # is already pinned to PUBLIC_REGISTRATION_ROLE at the schema layer, so a
+    # request cannot reach here with anything else; persisting the constant is
+    # defence in depth, not the only guard.
     user = User(
         tenant_id=tenant.id,
         email=body.email,
         hashed_password=get_password_hash(body.password),
-        role=body.role,
+        role=PUBLIC_REGISTRATION_ROLE,
     )
     db.add(user)
     await db.flush()
 
     token = create_access_token(subject=user.id, tenant_id=tenant.id, role=user.role)
-    logger.info("auth_register_succeeded", tenant_id=str(tenant.id), user_id=str(user.id))
+    logger.info(
+        "auth_register_succeeded",
+        tenant_id=str(tenant.id),
+        user_id=str(user.id),
+        role=user.role,
+    )
     return TokenResponse(access_token=token)
 
 
@@ -90,8 +106,11 @@ async def refresh_access_token(request: Request, db: DbSession) -> TokenResponse
 
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
+    # A deactivated account must not be able to keep minting fresh access
+    # tokens from a refresh cookie issued before it was disabled.
+    if not user or not user.is_active:
+        logger.info("auth_refresh_failed", reason="user_not_found_or_inactive")
+        raise HTTPException(status_code=401, detail="User not found or inactive")
 
     access_token = create_access_token(subject=user.id, tenant_id=user.tenant_id, role=user.role)
     return TokenResponse(access_token=access_token)
@@ -99,8 +118,17 @@ async def refresh_access_token(request: Request, db: DbSession) -> TokenResponse
 
 @router.post("/logout")
 async def logout(response: Response):
+    """Clear the refresh cookie.
+
+    This is client-side only: the server keeps no token denylist, so a refresh
+    cookie captured before logout stays valid until it expires. The response
+    therefore does NOT claim server-side revocation. Real revocation needs a
+    token-family/JTI design review (Redis-backed denylist, refresh rotation,
+    and a decision on behaviour when the denylist is unavailable) and is
+    deliberately out of scope here.
+    """
     response.delete_cookie(key="soc_refresh_token")
-    return {"detail": "Session revoked"}
+    return {"detail": "Refresh cookie cleared; server-side revocation is not implemented"}
 
 
 @router.get("/me", response_model=UserResponse)

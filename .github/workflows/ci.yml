@@ -17,6 +17,13 @@ on:
       - develop
       - alerts-page-store-migration
       - "docs/**"
+      # The audited integration line, named exactly. Without this, pull
+      # requests targeting fix/enrichment-outbox-recovery-20261108 match no
+      # pull_request trigger and CI never runs: the P0 tenant-isolation step
+      # below would be dead config and the security suite would pass by never
+      # being executed. Scoped to this one branch rather than "fix/**" so the
+      # workflow is not enabled for every fix/* branch that may exist later.
+      - fix/enrichment-outbox-recovery-20261108
 
 permissions:
   contents: read
@@ -96,6 +103,50 @@ jobs:
           echo "OpenAPI freshness and determinism checks passed."
         env:
           APP_ENV: test
+      - name: P0 security tenant-isolation tests (ephemeral PostgreSQL service)
+        # Two-tenant security regressions: raw-event tenant boundary, assignee
+        # validation, public registration role, refresh for deactivated users,
+        # and readonly versus write-role access at real endpoints.
+        #
+        # These MUST execute against a real database -- a skipped tenant test is
+        # a silently unverified security control, so the step fails if the
+        # suite is skipped or collects nothing rather than running.
+        run: |
+          cd backend
+          set -o pipefail
+          pytest -q tests/test_security_p0_db.py -rs 2>&1 | tee /tmp/p0-tenant.txt
+
+          # Publish the result as a check annotation. Job logs are not always
+          # reachable from every client, so this makes "the suite actually ran
+          # and skipped nothing" readable straight from the Checks API rather
+          # than something a reader has to infer from a green status.
+          COLLECTED=$(pytest tests/test_security_p0_db.py --collect-only -q 2>/dev/null | tail -1 | grep -oE "^[0-9]+" || echo 0)
+          SUMMARY=$(grep -E "^[0-9]+ passed" /tmp/p0-tenant.txt | tail -1 || true)
+          SKIPPED=$(grep -oE "[0-9]+ skipped" /tmp/p0-tenant.txt | grep -oE "^[0-9]+" | head -1 || true)
+
+          if [ -z "$SUMMARY" ]; then
+            echo "::error::P0 tenant-isolation suite reported no passing tests"
+            exit 1
+          fi
+          if [ -n "$SKIPPED" ]; then
+            echo "::error::P0 tenant-isolation tests were SKIPPED, not executed ($SKIPPED skipped)"
+            exit 1
+          fi
+          if [ "$COLLECTED" -lt 1 ]; then
+            echo "::error::P0 tenant-isolation suite collected no tests"
+            exit 1
+          fi
+
+          echo "::notice title=P0 tenant-isolation executed::$SUMMARY; skipped=0; collected=$COLLECTED"
+        env:
+          APP_ENV: test
+          # Explicit psycopg2 dialect: the generic postgresql:// scheme's
+          # default DBAPI is SQLAlchemy-version-dependent and psycopg 3 is
+          # known to fail on connect. Ephemeral CI service-container
+          # credentials only: job-scoped, disposable, no external or
+          # production resource involved.
+          TEST_DATABASE_URL: postgresql+psycopg2://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+          DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
       - name: Worker DB session tests (ephemeral PostgreSQL service)
         run: cd backend && pytest -q tests/test_worker_db_config.py tests/test_worker_db_session_lifecycle.py
         env:

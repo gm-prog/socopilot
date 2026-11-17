@@ -312,19 +312,34 @@ def sync_session(schema):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["admin", "lead", "readonly", "superuser"])
-async def test_public_registration_rejects_privileged_roles(client_factory, seed, role):
+async def test_public_registration_rejects_privileged_roles(
+    client_factory, seed, sync_session, role
+):
+    from app.db.models.tenant import Tenant
+    from app.db.models.user import User
+
     client = client_factory(uuid4(), uuid4(), "analyst")
+    email = f"p0-{uuid4().hex[:8]}@example.com"
+    tenant_name = f"p0-tenant-{uuid4().hex[:8]}"
     resp = await client.post(
         "/api/v1/auth/register",
         json={
-            "email": f"p0-{uuid4().hex[:8]}@example.com",
+            "email": email,
             "password": "Password123!",
-            "tenant_name": f"p0-tenant-{uuid4().hex[:8]}",
+            "tenant_name": tenant_name,
             "role": role,
         },
     )
     # Rejected at schema validation: the request never reaches the handler.
     assert resp.status_code == 422
+
+    # Rejection must not have half-created the tenant or the user either.
+    assert (
+        sync_session.query(User).filter(User.email == email).count() == 0
+    ), "a user row was persisted for a rejected registration role"
+    assert (
+        sync_session.query(Tenant).filter(Tenant.name == tenant_name).count() == 0
+    ), "a tenant row was persisted for a rejected registration role"
 
 
 @pytest.mark.asyncio
@@ -431,6 +446,7 @@ async def test_registration_token_binds_subject_and_tenant_to_persisted_rows(
     )
 
     assert payload["role"] == "analyst"
+    assert payload["type"] == "access"
     assert payload["sub"] == str(user.id), (
         "token subject must be the persisted new user id"
     )

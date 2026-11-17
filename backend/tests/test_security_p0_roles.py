@@ -532,8 +532,14 @@ async def test_write_roles_are_not_blocked_by_the_gate(monkeypatch, method, path
       after FastAPI has resolved the whole dependency chain, including the real
       ``require_roles`` gate behind ``WriteUserDep``;
     * the tenant the handler passed down equals the authenticated user's
-      persisted ``tenant_id``, proving tenant context came from the user row
-      rather than from anything client-supplied.
+      ``tenant_id``, so tenant context provably came from the user object the
+      dependency chain resolved, not from anything client-supplied.
+
+    Scope note: the user here is constructed in memory and injected by
+    overriding ``get_current_user``, so this suite proves propagation through
+    the dependency chain -- not that the value was read back from PostgreSQL.
+    Binding the same claims to genuinely persisted rows is covered by
+    ``test_security_p0_db.py``, which runs against a real database.
 
     Exceptions are not swallowed: ``raise_app_exceptions`` stays True, so an
     unexpected handler error propagates and fails the test instead of arriving
@@ -563,7 +569,8 @@ async def test_write_roles_are_not_blocked_by_the_gate(monkeypatch, method, path
         "collaborator -- the response did not come from the real handler body"
     )
     assert spy.calls[0]["tenant_id"] == str(user.tenant_id), (
-        "handler must derive tenant context from the authenticated user row"
+        "handler must derive tenant context from the authenticated user, "
+        "not from anything in the request"
     )
 
 

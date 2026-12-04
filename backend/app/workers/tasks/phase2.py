@@ -397,6 +397,12 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
 
     with get_sync_db() as session:
         # 1. Aged pending rows below the attempt ceiling: republish.
+        #     Selection is deterministic: oldest pending attempt first
+        #     (created_at ascending) with the unique row id as a total-order
+        #     tie-breaker, mirroring the stale-recovery prefilter below.
+        #     There is no batch limit today, so ordering cannot starve
+        #     anyone — but if a limit is ever added, it must land AFTER
+        #     these semantics, not before them.
         aged = session.execute(
             select(EnrichmentDispatchOutbox).where(
                 EnrichmentDispatchOutbox.state == "pending",
@@ -404,6 +410,10 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
                 # Persisted due time (durable retries publish only once due)
                 EnrichmentDispatchOutbox.available_at <= now,
                 EnrichmentDispatchOutbox.created_at < now - grace,
+            )
+            .order_by(
+                EnrichmentDispatchOutbox.created_at.asc(),
+                EnrichmentDispatchOutbox.id.asc(),  # unique, deterministic tie-breaker
             )
         ).scalars().all()
         to_publish = _claim_outbox_rows(session, aged, settings)
@@ -670,7 +680,10 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
         # 5. Legacy backfill: pending jobs with NO outbox row at all (jobs
         #    created before the outbox existed whose delivery cannot be
         #    traced). Never touches jobs with exhausted rows — redrive is
-        #    the path for those.
+        #    the path for those. Deterministic selection: oldest job first
+        #    with the unique job id as a total-order tie-breaker (no batch
+        #    limit today; the ordering keeps selection stable and safe if
+        #    one is ever added).
         legacy = session.execute(
             select(EnrichmentJob).where(
                 EnrichmentJob.status == "pending",
@@ -679,6 +692,10 @@ def reconcile_enrichment_dispatch() -> dict[str, int]:
                         EnrichmentDispatchOutbox.job_id == EnrichmentJob.id
                     )
                 ),
+            )
+            .order_by(
+                EnrichmentJob.created_at.asc(),
+                EnrichmentJob.id.asc(),  # unique, deterministic tie-breaker
             )
         ).scalars().all()
         backfilled = 0

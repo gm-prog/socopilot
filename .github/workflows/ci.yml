@@ -181,6 +181,7 @@ jobs:
           set -o pipefail
           pytest -q tests/test_tenant_search_isolation.py -rs 2>&1 | tee /tmp/tenant-search-isolation.txt
           SUMMARY=$(grep -E "^[0-9]+ passed" /tmp/tenant-search-isolation.txt | tail -1 || true)
+          PASSED=$(printf "%s\n" "$SUMMARY" | grep -oE "^[0-9]+" || true)
           SKIPPED=$(grep -oE "[0-9]+ skipped" /tmp/tenant-search-isolation.txt | grep -oE "^[0-9]+" | head -1 || true)
           COLLECTED=$(pytest tests/test_tenant_search_isolation.py --collect-only -q 2>/dev/null | tail -1 | grep -oE "^[0-9]+" || echo 0)
 
@@ -192,8 +193,12 @@ jobs:
             echo "::error::Tenant semantic-search isolation tests were SKIPPED, not executed ($SKIPPED skipped)"
             exit 1
           fi
-          if [ "$COLLECTED" -lt 1 ]; then
+          if ! [[ "$COLLECTED" =~ ^[0-9]+$ ]] || [ "$COLLECTED" -lt 1 ]; then
             echo "::error::Tenant semantic-search isolation suite collected no tests"
+            exit 1
+          fi
+          if ! [[ "$PASSED" =~ ^[0-9]+$ ]] || [ "$PASSED" -ne "$COLLECTED" ]; then
+            echo "::error::Tenant semantic-search isolation suite must pass every collected test (passed=${PASSED:-0}, collected=$COLLECTED); xfail/xpass outcomes are not accepted"
             exit 1
           fi
 

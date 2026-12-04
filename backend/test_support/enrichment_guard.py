@@ -3,6 +3,12 @@
 Matching targets is necessary, not sufficient: operators must still supply a
 *dedicated disposable* database. This deliberately supports a conservative
 subset of libpq rather than guessing at environment or service resolution.
+It compares client configuration, not physical server identity, disposability,
+server-side role/database settings, or live session state. DNS may vary. The
+recovery fixture and canonical sync engine use URLs without connect_args or a
+creator; out-of-band DBAPI overrides would require a separate check. PGDATESTYLE,
+PGTZ and PGGEQO are presentation/planner defaults outside this target check;
+PGOPTIONS is rejected because it can change search_path and role-like settings.
 """
 
 import ipaddress
@@ -11,7 +17,19 @@ import os
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
-_TARGET_ENV = ("PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGSERVICE", "PGSERVICEFILE")
+_TARGET_ENV = (
+    "PGHOST",
+    "PGHOSTADDR",
+    "PGPORT",
+    "PGDATABASE",
+    "PGUSER",
+    "PGSERVICE",
+    "PGSERVICEFILE",
+    "PGSYSCONFDIR",
+    "PGOPTIONS",
+    "PGTARGETSESSIONATTRS",
+    "PGLOADBALANCEHOSTS",
+)
 _TARGET_KEYS = {"host", "hostaddr", "port", "dbname"}
 # Non-target parameters known not to change the endpoint or database.
 _SAFE_KEYS = {"sslmode", "sslrootcert", "sslcert", "sslkey", "connect_timeout", "application_name"}
@@ -42,12 +60,20 @@ def postgres_target(value: str) -> tuple:
         database = merge(url.database, q.get("dbname"))
         port = merge(url.port, q.get("port"))
         hostaddr = q.get("hostaddr")
-        if not database or "=" in database or not (host or hostaddr):
+        if (
+            not url.username
+            or not database
+            or "=" in database
+            or not port
+            or not (host or hostaddr)
+        ):
             raise ValueError
         if any("," in str(item) for item in (host, hostaddr, port, database) if item is not None):
             raise ValueError
-        # PostgreSQL's documented default port is fixed, unlike its default host/database.
-        port = int(port) if port is not None else 5432
+        # libpq's default port is build-dependent; never guess it.
+        if not str(port).isascii() or not str(port).isdigit():
+            raise ValueError
+        port = int(port)
         if not 1 <= port <= 65535:
             raise ValueError
         if hostaddr:
@@ -55,10 +81,17 @@ def postgres_target(value: str) -> tuple:
         if host and host.startswith("/"):
             if hostaddr:
                 raise ValueError
-            return ("socket", os.path.realpath(host), port, database)
-        if host and ("/" in host or "\\" in host):
-            raise ValueError
-        return ("tcp", host.lower() if host else None, hostaddr, port, database)
+            return ("socket", url.username, os.path.realpath(host), port, database)
+        if host:
+            if host.startswith("@") or "/" in host or "\\" in host:
+                raise ValueError
+            try:
+                host = str(ipaddress.ip_address(host))
+            except ValueError:
+                if ":" in host:  # includes unsupported Windows socket paths
+                    raise ValueError from None
+                host = host.lower()
+        return ("tcp", url.username, host, hostaddr, port, database)
     except (TypeError, ValueError, AttributeError, KeyError, SQLAlchemyError):
         raise ValueError("unsupported or ambiguous PostgreSQL target") from None
 

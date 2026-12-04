@@ -2340,8 +2340,41 @@ def test_legacy_backfill_creates_rows_oldest_first_with_id_tie_break(
         type("Stub", (), {"delay": staticmethod(lambda job_id: deliveries.append(job_id))}),
     )
 
-    result = reconcile_enrichment_dispatch()
+    # Observe only the legacy candidate query on the canonical engine, in
+    # this thread and during this invocation. Natural row order can otherwise
+    # make a missing ORDER BY appear to pass.
+    import re
+    import threading
 
+    from sqlalchemy import event
+
+    from app.db.sync_session import sync_engine
+
+    statements = []
+    owner = threading.get_ident()
+
+    def record_legacy_sql(_conn, _cursor, statement, _parameters, _context, _many):
+        text = " ".join(statement.lower().replace('"', "").split())
+        if (
+            threading.get_ident() == owner
+            and text.startswith("select enrichment_jobs.")
+            and "from enrichment_jobs where " in text
+            and "not (exists" in text
+            and "enrichment_dispatch_outbox.job_id = enrichment_jobs.id" in text
+        ):
+            statements.append(text)
+
+    event.listen(sync_engine, "before_cursor_execute", record_legacy_sql)
+    try:
+        result = reconcile_enrichment_dispatch()
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record_legacy_sql)
+
+    assert len(statements) == 1, "expected exactly one legacy candidate SELECT"
+    assert re.search(
+        r"\border by enrichment_jobs\.created_at asc, enrichment_jobs\.id asc(?:\s|$)",
+        statements[0],
+    ), "legacy candidate SELECT must order by created_at ASC, id ASC"
     assert result["backfilled"] == 6
     # The guarded creation calls happen in the sweep's selection order.
     assert creation_order == expected_order

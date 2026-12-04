@@ -4,7 +4,7 @@ Requires a disposable PostgreSQL with the schema migrated:
 - TEST_DATABASE_URL            postgresql://...   (sync, psycopg2)
 - TEST_DATABASE_URL_ASYNC      postgresql+asyncpg://... (same database)
 
-Skipped in CI (no database); run against a disposable database only.
+The default no-database backend run skips this module; a dedicated CI step runs it against the ephemeral PostgreSQL service after migrations.
 All credentials are test-only.
 """
 

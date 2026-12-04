@@ -167,7 +167,7 @@ Backend (run from `backend/`):
 Notes:
 
 - Pytest settings live in `backend/pyproject.toml` (`asyncio_mode = auto`,
-  testpaths `tests`) and in the root `pytest.ini` for the top-level `tests/`
+  testpaths `tests` and `guard_tests`) and in the root `pytest.ini` for the top-level `tests/`
   directory. Dev tooling (pytest, pytest-asyncio, httpx, ruff) is declared in
   the `dev` optional-dependencies of `backend/pyproject.toml`.
 - Database-backed tests must use a dedicated disposable PostgreSQL database
@@ -177,7 +177,7 @@ Notes:
   `pgvector/pgvector:pg16` service container. Schema-dependent suites need
   `python -m alembic upgrade head` first.
 - CI (`.github/workflows/ci.yml`) runs the full backend test suite
-  (`cd backend && pytest -q`, resolving `tests` via `testpaths = ["tests"]` in
+  (`cd backend && pytest -q`, resolving both `tests/` and `guard_tests/` via `testpaths = ["tests", "guard_tests"]` in
   `backend/pyproject.toml`) plus additional targeted worker DB and enrichment
   recovery/migration suites against ephemeral service containers. The real
   Redis/broker integration step is informational and marked

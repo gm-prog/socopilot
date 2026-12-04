@@ -65,168 +65,9 @@ def _pg_url() -> str:
 
 
 def _require_runtime_targets_test_database() -> None:
-    """Fail-closed precondition gate for this module's DESTRUCTIVE tests.
+    from test_support.enrichment_guard import require_runtime_targets_test_database
 
-    Every check below is an explicit ``raise``, never a bare ``assert``.
-    ``python -O`` strips assert statements from compiled bytecode, so an
-    assert-based gate silently disappears in an optimized run and the
-    global sweep cleanup would then run against whatever database the
-    environment happened to point at. ``test_guard_uses_explicit_raises_
-    not_assert_statements`` below enforces that property against this
-    function's own source so a later edit cannot quietly reintroduce it.
-    """
-    settings = get_settings()
-    if settings.app_env != "test":
-        raise RuntimeError(
-            "enrichment recovery tests require APP_ENV=test; got "
-            f"{settings.app_env!r}. Refusing to run destructive global "
-            "sweep cleanup."
-        )
-    if os.environ.get("SOCOPILOT_ALLOW_GLOBAL_ENRICHMENT_TEST_CLEANUP") != "1":
-        raise RuntimeError(
-            "global enrichment sweep cleanup is destructive; set "
-            "SOCOPILOT_ALLOW_GLOBAL_ENRICHMENT_TEST_CLEANUP=1 to opt in, and "
-            "only ever for a dedicated disposable PostgreSQL database."
-        )
-    runtime = make_url(settings.database_url_sync)
-    test = make_url(os.environ["TEST_DATABASE_URL"])
-    if (runtime.host, runtime.port, runtime.database) != (
-        test.host,
-        test.port,
-        test.database,
-    ):
-        raise RuntimeError(
-            "runtime sync URL does not target the test database (runtime "
-            f"{runtime.host}:{runtime.port}/{runtime.database} vs test "
-            f"{test.host}:{test.port}/{test.database}); refusing to run "
-            "destructive global sweep cleanup."
-        )
-
-
-# ---------------------------------------------------------------------------
-# Refusal-path coverage for the destructive-test gate. These tests never
-# create an engine or touch a database: they only exercise the gate itself,
-# so they run before (and independently of) the `session` fixture.
-# ---------------------------------------------------------------------------
-
-_GUARD_URL_A = "postgresql+psycopg2://u:p@127.0.0.1:5432/disposable_a"
-_GUARD_URL_B = "postgresql+psycopg2://u:p@127.0.0.1:5432/disposable_b"
-
-
-def _configure_guard(monkeypatch, *, app_env, allow_cleanup, runtime_url, test_url):
-    """Point the gate at stubbed settings/env and return nothing.
-
-    ``globals()`` is patched instead of importing ``sys``: the module-level
-    ``get_settings`` name is what the gate resolves at call time.
-    """
-
-    class _StubSettings:
-        pass
-
-    stub = _StubSettings()
-    stub.app_env = app_env
-    stub.database_url_sync = runtime_url
-    monkeypatch.setitem(globals(), "get_settings", lambda: stub)
-    if allow_cleanup is None:
-        monkeypatch.delenv(
-            "SOCOPILOT_ALLOW_GLOBAL_ENRICHMENT_TEST_CLEANUP", raising=False
-        )
-    else:
-        monkeypatch.setenv(
-            "SOCOPILOT_ALLOW_GLOBAL_ENRICHMENT_TEST_CLEANUP", allow_cleanup
-        )
-    monkeypatch.setenv("TEST_DATABASE_URL", test_url)
-
-
-def test_guard_refuses_when_app_env_is_not_test(monkeypatch):
-    _configure_guard(
-        monkeypatch,
-        app_env="production",
-        allow_cleanup="1",
-        runtime_url=_GUARD_URL_A,
-        test_url=_GUARD_URL_A,
-    )
-    with pytest.raises(RuntimeError, match="require APP_ENV=test"):
-        _require_runtime_targets_test_database()
-
-
-def test_guard_refuses_when_cleanup_opt_in_is_absent(monkeypatch):
-    _configure_guard(
-        monkeypatch,
-        app_env="test",
-        allow_cleanup=None,
-        runtime_url=_GUARD_URL_A,
-        test_url=_GUARD_URL_A,
-    )
-    with pytest.raises(
-        RuntimeError, match="SOCOPILOT_ALLOW_GLOBAL_ENRICHMENT_TEST_CLEANUP=1"
-    ):
-        _require_runtime_targets_test_database()
-
-
-@pytest.mark.parametrize("opt_in", ["0", "true", "yes", ""])
-def test_guard_accepts_only_the_exact_cleanup_opt_in_value(monkeypatch, opt_in):
-    _configure_guard(
-        monkeypatch,
-        app_env="test",
-        allow_cleanup=opt_in,
-        runtime_url=_GUARD_URL_A,
-        test_url=_GUARD_URL_A,
-    )
-    with pytest.raises(
-        RuntimeError, match="SOCOPILOT_ALLOW_GLOBAL_ENRICHMENT_TEST_CLEANUP=1"
-    ):
-        _require_runtime_targets_test_database()
-
-
-def test_guard_refuses_when_runtime_and_test_urls_diverge(monkeypatch):
-    # Identical host/port but a different database name is still a refusal:
-    # the runtime engine must target the same disposable DB as the tests.
-    _configure_guard(
-        monkeypatch,
-        app_env="test",
-        allow_cleanup="1",
-        runtime_url=_GUARD_URL_B,
-        test_url=_GUARD_URL_A,
-    )
-    with pytest.raises(RuntimeError, match="does not target the test database"):
-        _require_runtime_targets_test_database()
-
-
-def test_guard_accepts_a_correctly_configured_disposable_database(monkeypatch):
-    _configure_guard(
-        monkeypatch,
-        app_env="test",
-        allow_cleanup="1",
-        runtime_url=_GUARD_URL_A,
-        test_url=_GUARD_URL_A,
-    )
-    assert _require_runtime_targets_test_database() is None
-
-
-def test_guard_uses_explicit_raises_not_assert_statements():
-    """The gate must survive ``python -O``.
-
-    Asserts are compiled out under ``-O``, so reintroducing a bare assert
-    here would leave the destructive cleanup unprotected in an optimized
-    run. This checks the gate's own AST so the guarantee is enforced by a
-    test rather than by convention.
-    """
-    import ast
-    import inspect
-
-    tree = ast.parse(inspect.getsource(_require_runtime_targets_test_database))
-    assert_nodes = [node for node in ast.walk(tree) if isinstance(node, ast.Assert)]
-    assert not assert_nodes, (
-        "_require_runtime_targets_test_database() must use explicit raises; "
-        f"found {len(assert_nodes)} assert statement(s) that python -O strips"
-    )
-    raises = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Raise) and node.exc is not None
-    ]
-    assert len(raises) == 3, f"expected 3 explicit refusal raises, found {len(raises)}"
+    require_runtime_targets_test_database(get_settings())
 
 
 @pytest.fixture(scope="module")
@@ -2423,8 +2264,27 @@ def test_aged_pending_rows_are_claimed_oldest_first_with_id_tie_break(
         type("Stub", (), {"delay": staticmethod(lambda job_id: deliveries.append(job_id))}),
     )
 
-    result = reconcile_enrichment_dispatch()
+    # An unordered query can coincidentally return the expected order. Check
+    # the SQL actually executed as well as its observed claim order.
+    from sqlalchemy import event
 
+    from app.db.sync_session import sync_engine
+
+    statements = []
+
+    def record_sql(_conn, _cursor, statement, _parameters, _context, _many):
+        text = " ".join(statement.lower().split())
+        if text.startswith("select ") and "from enrichment_dispatch_outbox " in text:
+            statements.append(text)
+
+    event.listen(sync_engine, "before_cursor_execute", record_sql)
+    try:
+        result = reconcile_enrichment_dispatch()
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record_sql)
+
+    assert statements, "the aged-pending selection was not observed"
+    assert "order by enrichment_dispatch_outbox.created_at asc, enrichment_dispatch_outbox.id asc" in statements[0]
     assert result["republished"] == 6
     # The FIRST claim invocation is Section 1 and receives ALL six rows in
     # exact (created_at ASC, id ASC) order.

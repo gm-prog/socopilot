@@ -171,6 +171,38 @@ jobs:
           TEST_DATABASE_URL: postgresql://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
           DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
           ENRICHMENT_MIGRATION_TEST_SERVER_URL: postgresql+psycopg2://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+      - name: Tenant semantic-search isolation tests (ephemeral PostgreSQL service)
+        # Run after Alembic upgrade and the recovery/migration battery so the
+        # shared disposable PostgreSQL service has the current schema. This
+        # security suite needs both sync and async URLs to the same database.
+        # Fail closed if tests are skipped or collection is empty.
+        run: |
+          cd backend
+          set -o pipefail
+          pytest -q tests/test_tenant_search_isolation.py -rs 2>&1 | tee /tmp/tenant-search-isolation.txt
+          SUMMARY=$(grep -E "^[0-9]+ passed" /tmp/tenant-search-isolation.txt | tail -1 || true)
+          SKIPPED=$(grep -oE "[0-9]+ skipped" /tmp/tenant-search-isolation.txt | grep -oE "^[0-9]+" | head -1 || true)
+          COLLECTED=$(pytest tests/test_tenant_search_isolation.py --collect-only -q 2>/dev/null | tail -1 | grep -oE "^[0-9]+" || echo 0)
+
+          if [ -z "$SUMMARY" ]; then
+            echo "::error::Tenant semantic-search isolation suite reported no passing tests"
+            exit 1
+          fi
+          if [ -n "$SKIPPED" ]; then
+            echo "::error::Tenant semantic-search isolation tests were SKIPPED, not executed ($SKIPPED skipped)"
+            exit 1
+          fi
+          if [ "$COLLECTED" -lt 1 ]; then
+            echo "::error::Tenant semantic-search isolation suite collected no tests"
+            exit 1
+          fi
+
+          echo "::notice title=Tenant semantic-search isolation executed::$SUMMARY; skipped=0; collected=$COLLECTED"
+        env:
+          APP_ENV: test
+          TEST_DATABASE_URL: postgresql+psycopg2://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+          TEST_DATABASE_URL_ASYNC: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+          DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
       - name: REAL broker enrichment integration (disposable Redis service)
         # Informational: real Redis service + isolated worker processes
         # launched by the tests via the active interpreter. The

@@ -19,4 +19,19 @@
     source restored byte-for-byte (sha256 verified)
     RESULT: ok -- the targeted test failed as expected (E       AssertionError: the event loop was blocked while the embedding was computed: the embedding call has to be offloaded)
 
-4/4 controls behaved as expected
+=== NC-5: the query result keeps the identity of its vector space
+    target: tests/test_embedding_contract.py :: test_the_route_scores_only_vectors_of_the_profile_that_generated_the_query
+    source restored byte-for-byte (sha256 verified)
+    RESULT: ok -- the targeted test failed as expected (E       AssertionError: {"results":[],"message":"Embedding service unavailable","status":"embedding_unavailable"})
+
+=== NC-6: a stored vector of another profile is never scored
+    target: tests/test_embedding_contract.py :: test_the_route_scores_only_vectors_of_the_profile_that_generated_the_query
+    source restored byte-for-byte (sha256 verified)
+    RESULT: ok -- the targeted test failed as expected (E       AssertionError: assert 'Alert indexed by an older profile' not in ['Suspicious PowerShell execution', 'Alert indexed by an older profile'])
+
+=== NC-7: the route fails closed when the query profile identity is unknown
+    target: tests/test_embedding_contract.py :: test_a_query_result_without_a_profile_is_refused
+    source restored byte-for-byte (sha256 verified)
+    RESULT: ok -- the targeted test failed as expected (E       AssertionError: {"results":[{"alert_id":"0ab3f5c8-92c1-4cfb-9066-32f941ebade1","score":1.0,"title":"Suspicious PowerShell execution"}],"message":"Success","status":"ok"})
+
+7/7 controls behaved as expected

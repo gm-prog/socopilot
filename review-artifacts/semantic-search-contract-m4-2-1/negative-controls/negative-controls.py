@@ -124,8 +124,79 @@ COMPATIBILITY_FILTER = (
 
 # NC-4: the offloading of the blocking embedding call.
 NON_BLOCKING_EMBEDDING = (
-    "        vector = await run_in_threadpool(get_embedding, body.query)",
-    "        vector = get_embedding(body.query)",
+    "        result = await run_in_threadpool(embed_query, body.query)",
+    "        result = embed_query(body.query)",
+)
+
+# NC-5: the profile identity of the query vector.  This is the defect the
+# follow-up is about: the result was built with ``list(vector)``, which
+# drops the profile the vector carries, so the route could not know which
+# vector space the query belonged to.
+PROFILE_PROPAGATION = (
+    "    return EmbeddingResult(vector=vector, profile=profile, purpose=purpose)",
+    "    return EmbeddingResult(vector=list(vector), profile=profile, purpose=purpose)",
+)
+
+# NC-6: the compatibility filter of the scoring.  Comparing the
+# dimensions only admits the vectors of another model.
+PROFILE_FILTER = (
+    """    if len(row_vector) != len(query_vector):
+        return False
+    return row_profile_id == query_profile_id""",
+    """    if len(row_vector) != len(query_vector):
+        return False
+    return True""",
+)
+
+# NC-7: the fail-closed guard of the route together with the
+# dimension-only downgrade of the store -- the original defect chain: the
+# route continues without a known profile and the store compares the
+# dimensions only.
+FAIL_CLOSED_GUARD = (
+    """    if not query_profile_id or vector_profile_id != query_profile_id:
+        logger.error(
+            "semantic_search_query_profile_unknown "
+            "result_profile=%s vector_profile=%s comparison=none",
+            query_profile_id,
+            vector_profile_id,
+        )
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return SemanticSearchResponse(
+            results=[],
+            message="Embedding service unavailable",
+            status="embedding_unavailable",
+        )""",
+    """    if not query_profile_id or vector_profile_id != query_profile_id:
+        # MUTATION (negative control NC-7): warn and continue instead of
+        # failing closed.
+        logger.warning(
+            "semantic_search_query_profile_unknown "
+            "result_profile=%s vector_profile=%s comparison=dimension_only",
+            query_profile_id,
+            vector_profile_id,
+        )""",
+)
+
+DIMENSION_ONLY_FALLBACK = (
+    """    if not query_profile_id:
+        # The space of the query is unknown: nothing may be scored.
+        return False""",
+    """    if not query_profile_id:
+        # MUTATION (negative control NC-7): dimension-only comparison.
+        return True""",
+)
+
+SCORE_WITHOUT_PROFILE = (
+    """    if not query_profile_id:
+        raise ValueError(
+            "the identity of the query's vector space is required to score "
+            "stored vectors: a dimension-only comparison would admit the "
+            "vectors of another model"
+        )""",
+    """    if not query_profile_id:
+        # MUTATION (negative control NC-7): the profile identity is no
+        # longer required for the scoring.
+        pass""",
 )
 
 
@@ -153,6 +224,28 @@ CONTROLS: list[Control] = [
         "the embedding call does not run on the event loop",
         [(SEARCH_ROUTE, *NON_BLOCKING_EMBEDDING)],
         "test_the_search_does_not_block_the_event_loop",
+    ),
+    Control(
+        "NC-5",
+        "the query result keeps the identity of its vector space",
+        [(EMBEDDING_SERVICE, *PROFILE_PROPAGATION)],
+        "test_the_route_scores_only_vectors_of_the_profile_that_generated_the_query",
+    ),
+    Control(
+        "NC-6",
+        "a stored vector of another profile is never scored",
+        [(VECTOR_STORE, *PROFILE_FILTER)],
+        "test_the_route_scores_only_vectors_of_the_profile_that_generated_the_query",
+    ),
+    Control(
+        "NC-7",
+        "the route fails closed when the query profile identity is unknown",
+        [
+            (SEARCH_ROUTE, *FAIL_CLOSED_GUARD),
+            (VECTOR_STORE, *DIMENSION_ONLY_FALLBACK),
+            (VECTOR_STORE, *SCORE_WITHOUT_PROFILE),
+        ],
+        "test_a_query_result_without_a_profile_is_refused",
     ),
 ]
 

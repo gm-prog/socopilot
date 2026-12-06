@@ -113,9 +113,17 @@ class EmbeddingProfile:
 
 @dataclass(frozen=True)
 class EmbeddingResult:
-    """One embedding and the space it belongs to."""
+    """One embedding and the space it belongs to.
 
-    vector: list[float]
+    ``vector`` is an :class:`EmbeddingVector`, so the space travels with
+    the numbers: a consumer that receives the result can always tell
+    *which* vector space the vector belongs to.  ``profile`` is the
+    profile that configured the provider request -- the same object the
+    vector carries.  A result whose vector and profile disagree is a
+    broken contract and is rejected by the retrieval layer.
+    """
+
+    vector: "EmbeddingVector"
     profile: EmbeddingProfile
     purpose: EmbeddingPurpose
 
@@ -399,12 +407,25 @@ def embed(
     *,
     client: OllamaEmbeddingClient | None = None,
 ) -> EmbeddingResult:
-    """Embed one text for ``purpose`` in the active profile."""
+    """Embed one text for ``purpose`` in the active profile.
+
+    The profile that configured the provider request is the one that
+    travels with the result: the vector carries it and the result names
+    it.  The vector is never flattened into a bare list on the way out --
+    a plain list would lose the identity of the vector space, and the
+    retrieval layer could then only compare dimensions.
+    """
     profile = client.profile if client is not None else active_profile()
     active = client or _default_client(profile)
     prepared = build_embedding_input(text, purpose, profile)
-    vector = active.embed(prepared, purpose)
-    return EmbeddingResult(vector=list(vector), profile=profile, purpose=purpose)
+    raw = active.embed(prepared, purpose)
+    vector = raw if isinstance(raw, EmbeddingVector) else EmbeddingVector(raw, profile)
+    if vector.profile is not profile:
+        # The provider adapter answered with a vector of another (or of no)
+        # space.  The identity of the request wins: the vector is bound to
+        # the profile that configured it.
+        vector = EmbeddingVector(list(vector), profile)
+    return EmbeddingResult(vector=vector, profile=profile, purpose=purpose)
 
 
 def embed_document(
@@ -428,11 +449,12 @@ def embed_query(
 def get_embedding(text: str) -> EmbeddingVector:
     """The embedding of an analyst query, under its historical name.
 
-    The search route and its test doubles use this name, so it stays.  The
-    returned vector carries the identity of the space it belongs to; a
-    vector without a profile has an *unknown* space, and the retrieval
-    layer refuses to claim that such a vector is comparable with a stored
-    one.
+    The returned value is an :class:`EmbeddingVector`: a plain list of
+    floats that *also* carries the identity of the vector space it
+    belongs to.  The identity is not optional -- the retrieval layer
+    refuses to score anything against a vector whose space is unknown,
+    so a caller that drops the profile breaks the contract visibly
+    instead of silently degrading to a dimension comparison.
     """
     return embed_query(text).vector
 

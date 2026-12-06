@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import Iterable
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.models.alert_embedding import AlertEmbedding
@@ -87,29 +87,9 @@ def plan_reindex(
     if batch_size <= 0:
         raise ValueError("the batch size must be positive")
 
-    stmt = (
-        select(
-            NormalizedAlert.id,
-            NormalizedAlert.tenant_id,
-            NormalizedAlert.title,
-            NormalizedAlert.description,
-            AlertEmbedding.model_name,
-        )
-        .outerjoin(
-            AlertEmbedding,
-            (AlertEmbedding.alert_id == NormalizedAlert.id)
-            & (AlertEmbedding.tenant_id == NormalizedAlert.tenant_id),
-        )
-        .where(
-            (AlertEmbedding.id.is_(None))
-            | (AlertEmbedding.model_name != profile.profile_id)
-        )
+    stmt = _reindex_plan_statement(
+        profile, tenant_id=tenant_id, batch_size=batch_size, limit=limit
     )
-    if tenant_id is not None:
-        stmt = stmt.where(NormalizedAlert.tenant_id == tenant_id)
-    stmt = stmt.order_by(NormalizedAlert.tenant_id, NormalizedAlert.id)
-    stmt = stmt.limit(batch_size if limit is None else min(batch_size, limit))
-
     rows = session.execute(stmt).all()
     return [
         ReindexTarget(
@@ -122,6 +102,75 @@ def plan_reindex(
     ]
 
 
+def _reindex_predicates(
+    profile: EmbeddingProfile,
+    tenant_id: UUID | None,
+) -> list:
+    """The predicates of the re-index selection.
+
+    The plan and the estimate share them, so the dry-run number can never
+    describe a different set of alerts than the run itself.
+    """
+    predicates = [
+        (AlertEmbedding.id.is_(None))
+        | (AlertEmbedding.model_name != profile.profile_id)
+    ]
+    if tenant_id is not None:
+        predicates.append(NormalizedAlert.tenant_id == tenant_id)
+    return predicates
+
+
+def _reindex_join():
+    """The join between an alert and its stored embedding (tenant-scoped)."""
+    return (
+        AlertEmbedding,
+        (AlertEmbedding.alert_id == NormalizedAlert.id)
+        & (AlertEmbedding.tenant_id == NormalizedAlert.tenant_id),
+    )
+
+
+def _reindex_plan_statement(
+    profile: EmbeddingProfile,
+    *,
+    tenant_id: UUID | None = None,
+    batch_size: int = 100,
+    limit: int | None = None,
+):
+    """The statement that selects the alerts to re-embed."""
+    stmt = (
+        select(
+            NormalizedAlert.id,
+            NormalizedAlert.tenant_id,
+            NormalizedAlert.title,
+            NormalizedAlert.description,
+            AlertEmbedding.model_name,
+        )
+        .outerjoin(*_reindex_join())
+        .where(*_reindex_predicates(profile, tenant_id))
+        .order_by(NormalizedAlert.tenant_id, NormalizedAlert.id)
+    )
+    return stmt.limit(batch_size if limit is None else min(batch_size, limit))
+
+
+def _reindex_count_statement(
+    profile: EmbeddingProfile,
+    *,
+    tenant_id: UUID | None = None,
+):
+    """The statement that counts the alerts to re-embed.
+
+    A ``COUNT(*)`` in the database, not a materialization of every id:
+    the estimate of a dry run must not load the whole alert population
+    into the memory of the process.
+    """
+    return (
+        select(func.count())
+        .select_from(NormalizedAlert)
+        .outerjoin(*_reindex_join())
+        .where(*_reindex_predicates(profile, tenant_id))
+    )
+
+
 def count_reindex_targets(
     session: Session,
     *,
@@ -129,21 +178,8 @@ def count_reindex_targets(
     tenant_id: UUID | None = None,
 ) -> int:
     """The number of alerts the plan would select (the dry-run estimate)."""
-    stmt = (
-        select(NormalizedAlert.id)
-        .outerjoin(
-            AlertEmbedding,
-            (AlertEmbedding.alert_id == NormalizedAlert.id)
-            & (AlertEmbedding.tenant_id == NormalizedAlert.tenant_id),
-        )
-        .where(
-            (AlertEmbedding.id.is_(None))
-            | (AlertEmbedding.model_name != profile.profile_id)
-        )
-    )
-    if tenant_id is not None:
-        stmt = stmt.where(NormalizedAlert.tenant_id == tenant_id)
-    return len(session.execute(stmt).all())
+    stmt = _reindex_count_statement(profile, tenant_id=tenant_id)
+    return int(session.execute(stmt).scalar_one())
 
 
 def reindex_batch(

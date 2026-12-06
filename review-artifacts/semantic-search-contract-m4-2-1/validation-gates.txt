@@ -150,3 +150,121 @@ Focused runs (raw output in this directory)
   green-run-full-suite.txt the whole database-less suite on the candidate
                           -- 357 passed, 169 skipped
   negative-controls/      the four mutation controls and their output
+
+
+======================================================================
+FOLLOW-UP M4.2.1-FU -- the re-run on the follow-up tree
+======================================================================
+
+The candidate `90cc992` was release-blocked by one retrieval-correctness
+defect (the query profile identity was stripped before the route saw it,
+so the route fell back to a dimension-only comparison).  The follow-up
+fixes it and adds the missing regression.  The harness was re-run
+unchanged on the follow-up tree:
+
+  validation-gates-followup.txt   the raw console log of the follow-up run
+  red-run-followup-parent-source.txt
+                                  the new tests against the candidate's own
+                                  source (16 failed, 30 passed)
+  green-run-followup-contract.txt   46 passed
+  green-run-followup-reindex.txt    7 passed
+  green-run-followup-tenant-isolation.txt   7 passed
+  green-run-followup-full-suite.txt  361 passed, 170 skipped
+  negative-controls/negative-controls-output.txt   7/7 controls
+
+Environment: identical to the candidate run (see above) -- Python 3.11.2
+in /tmp/m421-venv, disposable PostgreSQL with pgvector on 127.0.0.1:5433,
+schema at head e7c2a91b4d30, SECRET_KEY=ci-test-secret-key-0123456789abcdef,
+APP_ENV=test, Ollama/Docker/Redis NOT reachable.
+
+The steps (follow-up run)
+--------------------------
+
+STEP                            CANDIDATE (90cc992)        FOLLOW-UP
+01  pytest -q (no database)     357 passed,                361 passed,
+                               169 skipped                170 skipped
+                               (exit 0)                   (exit 0)
+02  export_openapi.py --check   EXIT 0                    EXIT 0
+02b export_openapi determinism  EXIT 0                    EXIT 0
+03  test_security_p0_db.py      26 passed (exit 0)        26 passed (exit 0)
+04  test_alert_workflow_db.py   39 passed (exit 0)        39 passed (exit 0)
+    + _concurrency.py
+05  test_worker_db_config.py    22 passed (exit 0)        22 passed (exit 0)
+    + _session_lifecycle.py
+06  test_enrichment_recovery.py 56 passed (exit 0)        56 passed (exit 0)
+    + _migration.py
+    + test_model_migration_parity.py
+07  test_tenant_search_isolation 7 passed (exit 0)        7 passed (exit 0)
+08  test_embedding_contract.py  42 passed (exit 0)        46 passed (exit 0)
+09  test_embedding_reindex_db.py 6 passed (exit 0)         7 passed (exit 0)
+10  scripts/reindex_embeddings.py --dry-run
+                                EXIT 0 (wrote nothing)    EXIT 0 (wrote nothing)
+11  test_enrichment_real_broker.py
+                                8 skipped (exit 0)        8 skipped (exit 0)
+
+GATE RESULT (candidate): ALL_STEPS_PASSED
+GATE RESULT (followup): ALL_STEPS_PASSED
+
+Every pre-existing suite keeps its exact count: the parity with the
+candidate's matrix is preserved.  The database-less step grew by the four
+new contract tests (357 -> 361) and by the one new re-index test
+(169 -> 170 skipped, because the re-index module skips itself without a
+database -- the module is executed in step 09).
+
+The tenant-search isolation suite (step 07) and the re-index suite
+(step 09) are EXECUTED against the real PostgreSQL of the sandbox, not
+skipped: the schema is dropped, recreated and migrated to head before
+each of them.
+
+The re-index estimate of step 10 is 0 alerts and the command wrote
+nothing (`dry run: nothing was written`).
+
+Warnings and skips (follow-up)
+-------------------------------
+
+* `PytestDeprecationWarning: The configuration option
+  "asyncio_default_fixture_loop_scope" is unset.` -- pytest-asyncio, in
+  every step; pre-existing.
+* `static_dir_missing directory=.../backend/app/static` -- the OpenAPI
+  export in the test environment; pre-existing.
+* the Celery `caller` / `task_routes` deprecation notices, the Alembic
+  `path_separator` deprecation and the FastAPI
+  `HTTP_422_UNPROCESSABLE_ENTITY` deprecation -- pre-existing.
+* 170 skipped in the database-less step: the DB-backed modules skip
+  themselves without TEST_DATABASE_URL (the same behaviour as the CI
+  "Backend tests" step).
+* 8 skipped in step 11: the real-broker suite requires a REAL Redis
+  (REAL_BROKER_TEST_URL); no Redis is reachable in the sandbox.  A skip,
+  never counted as a pass; CI marks that step continue-on-error too.
+
+git diff --check (follow-up)
+----------------------------
+
+  $ git diff --check
+  (no output)                       exit code 0
+  $ git diff --cached --check -- . ':(exclude)review-artifacts/*'
+  (no output)                       exit code 0
+
+Every source file of the follow-up is free of whitespace errors.  The
+same two disclosures as for the candidate: PIPELINE_ARCHITECTURE.md is
+stored with CRLF line endings in the repository (untouched by the
+follow-up), and the raw log artifacts contain trailing whitespace inside
+the captured pytest output -- they are captured verbatim.
+
+ruff check --select E,F,W on the changed files: the same 9 pre-existing
+findings as the candidate, no new one.  The repository has further
+pre-existing findings; no broad autofix was run.
+
+NOT RUN (follow-up) -- unchanged, explicitly
+---------------------------------------------
+
+* The real-model check (Ollama version, exact tag/digest, vector
+  dimensions, document/query inputs, cosine ranking, latency): **NOT
+  RUN** -- no Ollama instance, no Docker, no network access to a model
+  registry.  No claim about model quality, digest or runtime behaviour
+  is made anywhere in the follow-up.
+* The hosted GitHub Actions run on the follow-up head: it does not exist
+  yet -- the branch is pushed without a pull request, and the PR is
+  created and merged by the user.
+* A production re-index: NOT RUN -- only the disposable local
+  PostgreSQL of the sandbox was touched, and the dry run wrote nothing.

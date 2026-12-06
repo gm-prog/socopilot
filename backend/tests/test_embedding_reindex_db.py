@@ -112,12 +112,27 @@ def _profile(model: str = "nomic-embed-text:v1.5", dimensions: int = 3):
     return resolve_profile(model, dimensions)
 
 
-def _embedding_stub(vector):
-    """An embedding function that returns a fixed vector."""
-    from app.services.embedding import EmbeddingResult
+def _embedding_stub(vector, profile=None):
+    """An embedding function that returns a fixed vector.
+
+    The result models the real one: the vector carries the profile that
+    configured the request, so the stored row names the vector space it
+    belongs to.
+    """
+    from app.services.embedding import EmbeddingResult, EmbeddingVector
 
     def _embed(text):
-        return EmbeddingResult(vector=list(vector), profile=None, purpose="document")
+        if profile is None:
+            return EmbeddingResult(
+                vector=EmbeddingVector(list(vector), None),
+                profile=None,
+                purpose="document",
+            )
+        return EmbeddingResult(
+            vector=EmbeddingVector(list(vector), profile),
+            profile=profile,
+            purpose="document",
+        )
 
     return _embed
 
@@ -125,13 +140,23 @@ def _embedding_stub(vector):
 def test_the_plan_selects_the_alerts_of_another_profile(sync_session, tenant_pair):
     from app.services.reindex import plan_reindex
 
-    ta, tb, _ = tenant_pair
+    ta, tb, alerts = tenant_pair
     profile = _profile()
 
     targets = plan_reindex(sync_session, profile=profile, batch_size=100)
 
-    assert len(targets) == 4
-    assert {t.tenant_id for t in targets} == {ta, tb}
+    # Every alert of the fixture is selected: its stored vector belongs to
+    # another profile.  The plan is not restricted to the alerts of this
+    # fixture -- other tenants of the database may exist -- but the
+    # fixture's alerts are all in it.
+    selected = {t.alert_id for t in targets}
+    assert {alert.id for alert in alerts} <= selected
+    assert {ta, tb} <= {t.tenant_id for t in targets}
+
+    # Tenant-scoped, the plan is exactly the alerts of that tenant.
+    own = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+    assert len(own) == 2
+    assert {t.tenant_id for t in own} == {ta}
 
 
 def test_the_plan_is_tenant_scoped(sync_session, tenant_pair):
@@ -155,7 +180,7 @@ def test_the_run_is_idempotent_and_replaces_the_stored_vector(sync_session, tena
 
     targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
     report = reindex_batch(
-        sync_session, targets, profile=profile, embed=_embedding_stub([1.0, 0.0, 0.0])
+        sync_session, targets, profile=profile, embed=_embedding_stub([1.0, 0.0, 0.0], profile)
     )
     assert report.embedded == 2
     assert report.failed == 0
@@ -176,7 +201,7 @@ def test_the_run_is_idempotent_and_replaces_the_stored_vector(sync_session, tena
 
     # Running the second time changes nothing.
     report = reindex_batch(
-        sync_session, again, profile=profile, embed=_embedding_stub([0.0, 1.0, 0.0])
+        sync_session, again, profile=profile, embed=_embedding_stub([0.0, 1.0, 0.0], profile)
     )
     assert report.planned == 0
     assert report.embedded == 0
@@ -191,7 +216,7 @@ def test_the_run_never_touches_another_tenant(sync_session, tenant_pair):
 
     targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
     reindex_batch(
-        sync_session, targets, profile=profile, embed=_embedding_stub([1.0, 0.0, 0.0])
+        sync_session, targets, profile=profile, embed=_embedding_stub([1.0, 0.0, 0.0], profile)
     )
 
     other = (
@@ -243,3 +268,41 @@ def test_the_estimate_matches_the_plan(sync_session, tenant_pair):
     estimate = count_reindex_targets(sync_session, profile=profile, tenant_id=ta)
     targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
     assert estimate == len(targets) == 2
+
+
+def test_the_estimate_is_a_database_count(sync_session, tenant_pair):
+    """The dry-run estimate must not load the alert population.
+
+    The estimate is a ``COUNT(*)`` in the database; it must not select
+    and materialize every matching alert id in the memory of the process.
+    The predicates are the ones of the plan, so the estimate can never
+    describe a different set of alerts than the run.
+    """
+    from app.services.reindex import (
+        _reindex_count_statement,
+        _reindex_plan_statement,
+        count_reindex_targets,
+        plan_reindex,
+    )
+
+    ta, tb, _ = tenant_pair
+    profile = _profile()
+
+    count_stmt = _reindex_count_statement(profile, tenant_id=ta)
+    plan_stmt = _reindex_plan_statement(profile, tenant_id=ta)
+    count_sql = str(count_stmt.compile(compile_kwargs={"literal_binds": True}))
+    plan_sql = str(plan_stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "count(*)" in count_sql.lower()
+    # The count statement selects no alert column at all (the id appears
+    # only in the join condition of the embedding table).
+    assert "select normalized_alerts.id" not in count_sql.lower()
+    assert "select count(*)" in " ".join(count_sql.lower().split())
+    # The tenant predicate and the stale-profile predicate are the ones of
+    # the plan.
+    assert "tenant_id" in count_sql
+    assert "model_name" in count_sql
+    assert "model_name" in plan_sql
+
+    estimate = count_reindex_targets(sync_session, profile=profile, tenant_id=ta)
+    targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+    assert estimate == len(targets)

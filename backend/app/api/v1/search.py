@@ -9,7 +9,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.config import get_settings
 from app.core.dependencies import CurrentUserDep, DbSession, TenantDep
 from app.core.logging import get_logger
-from app.services.embedding import EmbeddingContractError, get_embedding
+from app.services.embedding import EmbeddingContractError, embed_query
 from app.db.models.alert_embedding import AlertEmbedding
 from app.db.models.normalized_alert import NormalizedAlert
 from app.vector.store import score_candidates
@@ -92,8 +92,11 @@ async def semantic_search(
     # The embedding call is a blocking HTTP round trip.  A synchronous call
     # in an async route blocks the event loop for every other request, so
     # it is offloaded to the thread pool.
+    #
+    # The call returns the typed result of the canonical service: the
+    # vector *and* the profile that configured the provider request.
     try:
-        vector = await run_in_threadpool(get_embedding, body.query)
+        result = await run_in_threadpool(embed_query, body.query)
     except EmbeddingContractError as exc:
         logger.warning("semantic_search_embedding_unavailable error=%s", exc)
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -115,14 +118,27 @@ async def semantic_search(
             status="embedding_unavailable",
         )
 
-    # The identity of the query's vector space.  A vector without a profile
-    # has an unknown space: only its dimension can be verified then.
-    query_profile = getattr(vector, "profile", None)
-    query_profile_id = query_profile.profile_id if query_profile is not None else None
-    if query_profile_id is None:
-        logger.warning(
+    # The identity of the query's vector space travels with the result.
+    # Without it, only the dimension could be compared -- and a vector of
+    # another model with the same length would be scored as if it
+    # belonged to this space.  The route therefore fails closed: an
+    # unknown profile is a contract failure, not a weaker comparison.
+    profile = getattr(result, "profile", None)
+    query_profile_id = getattr(profile, "profile_id", None)
+    vector = getattr(result, "vector", None)
+    vector_profile_id = getattr(getattr(vector, "profile", None), "profile_id", None)
+    if not query_profile_id or vector_profile_id != query_profile_id:
+        logger.error(
             "semantic_search_query_profile_unknown "
-            "embedding_space=unverified comparison=dimension_only"
+            "result_profile=%s vector_profile=%s comparison=none",
+            query_profile_id,
+            vector_profile_id,
+        )
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return SemanticSearchResponse(
+            results=[],
+            message="Embedding service unavailable",
+            status="embedding_unavailable",
         )
 
     # Explicit tenant predicate: never scan other tenants' embeddings.

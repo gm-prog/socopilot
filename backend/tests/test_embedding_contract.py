@@ -18,6 +18,7 @@ left untouched by this task.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import threading
@@ -83,6 +84,32 @@ def _recorded_transport(payload, status: int = 200):
 def _profile(model: str = "nomic-embed-text", dimensions: int = 4):
     """A profile with a small, deterministic dimension."""
     return _require("resolve_profile")(model, dimensions)
+
+
+def _query_result(profile, vector):
+    """A typed query result, exactly as the canonical service returns it.
+
+    The route receives an ``EmbeddingResult``: the vector *and* the profile
+    that configured the provider request.  A test double that returns a
+    bare list would model the defect this suite is about, not the
+    contract.
+    """
+    vector_cls = _require("EmbeddingVector")
+    result_cls = _require("EmbeddingResult")
+    return result_cls(
+        vector=vector_cls(list(vector), profile),
+        profile=profile,
+        purpose="query",
+    )
+
+
+def _patch_query(monkeypatch, profile, vector):
+    """Let the route use a typed query result."""
+    search_module = _search_module()
+    monkeypatch.setattr(
+        search_module, "embed_query", lambda text: _query_result(profile, vector)
+    )
+    return search_module
 
 
 # ---------------------------------------------------------------------------
@@ -514,17 +541,19 @@ async def test_a_vector_of_another_dimension_does_not_participate_in_ranking(
     monkeypatch,
 ):
     """A vector of another length is incompatible, not a zero-scoring hit."""
-    search_module = _search_module()
-    monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    profile = _profile("nomic-embed-text", 4)
+    _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
 
     tenant_id = uuid4()
     relevant = _alert_row(tenant_id, "Suspicious PowerShell execution")
     other = _alert_row(tenant_id, "Scheduled backup maintenance")
     stub = _StubSession(
         embeddings=[
-            _embedding_row(tenant_id, relevant.id, "any-model", [1.0, 0.0, 0.0, 0.0]),
+            _embedding_row(
+                tenant_id, relevant.id, profile.profile_id, [1.0, 0.0, 0.0, 0.0]
+            ),
             # A legacy vector of a different length.
-            _embedding_row(tenant_id, other.id, "any-model", [0.0, 1.0, 0.0]),
+            _embedding_row(tenant_id, other.id, profile.profile_id, [0.0, 1.0, 0.0]),
         ],
         alerts=[relevant, other],
     )
@@ -540,15 +569,8 @@ async def test_a_vector_of_another_dimension_does_not_participate_in_ranking(
 
 async def test_a_vector_of_another_profile_does_not_participate_in_ranking(monkeypatch):
     """A vector of another embedding space is incompatible, not a zero-scoring hit."""
-    search_module = _search_module()
     profile = _profile("nomic-embed-text", 4)
-    vector_cls = _require("EmbeddingVector")
-
-    monkeypatch.setattr(
-        search_module,
-        "get_embedding",
-        lambda text: vector_cls([1.0, 0.0, 0.0, 0.0], profile),
-    )
+    _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
 
     tenant_id = uuid4()
     relevant = _alert_row(tenant_id, "Credential spraying from one source")
@@ -557,7 +579,12 @@ async def test_a_vector_of_another_profile_does_not_participate_in_ranking(monke
         embeddings=[
             _embedding_row(tenant_id, relevant.id, profile.profile_id, [1.0, 0.0, 0.0, 0.0]),
             # A vector written by another model: different space, same length.
-            _embedding_row(tenant_id, legacy.id, "all-MiniLM-L6-v2", [0.0, 1.0, 0.0, 0.0]),
+            _embedding_row(
+                tenant_id,
+                legacy.id,
+                "ollama:all-MiniLM-L6-v2:384:none:8000",
+                [0.0, 1.0, 0.0, 0.0],
+            ),
         ],
         alerts=[relevant, legacy],
     )
@@ -584,8 +611,8 @@ async def test_the_relevant_alert_ranks_before_the_distractors(monkeypatch):
     algorithm and the contract*, not the quality of any model: no model is
     contacted and no claim about embedding quality is made here.
     """
-    search_module = _search_module()
-    monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    profile = _profile("nomic-embed-text", 4)
+    _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
 
     tenant_id = uuid4()
     powershell = _alert_row(tenant_id, "Suspicious PowerShell execution")
@@ -597,13 +624,27 @@ async def test_the_relevant_alert_ranks_before_the_distractors(monkeypatch):
     scan = _alert_row(tenant_id, "Scheduled vulnerability scan")
     stub = _StubSession(
         embeddings=[
-            _embedding_row(tenant_id, powershell.id, "p", [0.95, 0.20, 0.00, 0.00]),
-            _embedding_row(tenant_id, spraying.id, "p", [0.60, 0.75, 0.20, 0.00]),
-            _embedding_row(tenant_id, privileged.id, "p", [0.20, 0.60, 0.70, 0.10]),
-            _embedding_row(tenant_id, beaconing.id, "p", [0.10, 0.85, 0.30, 0.10]),
-            _embedding_row(tenant_id, malware.id, "p", [0.05, 0.30, 0.20, 0.90]),
-            _embedding_row(tenant_id, maintenance.id, "p", [0.00, 0.10, 0.95, 0.05]),
-            _embedding_row(tenant_id, scan.id, "p", [0.02, 0.05, 0.90, 0.10]),
+            _embedding_row(
+                tenant_id, powershell.id, profile.profile_id, [0.95, 0.20, 0.00, 0.00]
+            ),
+            _embedding_row(
+                tenant_id, spraying.id, profile.profile_id, [0.60, 0.75, 0.20, 0.00]
+            ),
+            _embedding_row(
+                tenant_id, privileged.id, profile.profile_id, [0.20, 0.60, 0.70, 0.10]
+            ),
+            _embedding_row(
+                tenant_id, beaconing.id, profile.profile_id, [0.10, 0.85, 0.30, 0.10]
+            ),
+            _embedding_row(
+                tenant_id, malware.id, profile.profile_id, [0.05, 0.30, 0.20, 0.90]
+            ),
+            _embedding_row(
+                tenant_id, maintenance.id, profile.profile_id, [0.00, 0.10, 0.95, 0.05]
+            ),
+            _embedding_row(
+                tenant_id, scan.id, profile.profile_id, [0.02, 0.05, 0.90, 0.10]
+            ),
         ],
         alerts=[
             powershell,
@@ -658,7 +699,7 @@ async def test_an_embedding_failure_is_not_a_successful_empty_result(monkeypatch
     def _boom(text):
         raise RuntimeError("ollama is unreachable")
 
-    monkeypatch.setattr(search_module, "get_embedding", _boom)
+    monkeypatch.setattr(search_module, "embed_query", _boom)
 
     tenant_id = uuid4()
     stub = _StubSession(embeddings=[], alerts=[])
@@ -682,21 +723,19 @@ async def test_an_index_without_compatible_vectors_is_reported_as_not_ready(
     monkeypatch,
 ):
     """No comparable vector is a different outcome than "no match"."""
-    search_module = _search_module()
     profile = _profile("nomic-embed-text", 4)
-    vector_cls = _require("EmbeddingVector")
-
-    monkeypatch.setattr(
-        search_module,
-        "get_embedding",
-        lambda text: vector_cls([1.0, 0.0, 0.0, 0.0], profile),
-    )
+    _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
 
     tenant_id = uuid4()
     stale = _alert_row(tenant_id, "Alert indexed by an older profile")
     stub = _StubSession(
         embeddings=[
-            _embedding_row(tenant_id, stale.id, "all-MiniLM-L6-v2", [1.0, 0.0, 0.0, 0.0])
+            _embedding_row(
+                tenant_id,
+                stale.id,
+                "ollama:all-MiniLM-L6-v2:384:none:8000",
+                [1.0, 0.0, 0.0, 0.0],
+            )
         ],
         alerts=[stale],
     )
@@ -711,8 +750,8 @@ async def test_an_index_without_compatible_vectors_is_reported_as_not_ready(
 
 
 async def test_a_successful_search_without_a_match_is_ok(monkeypatch):
-    search_module = _search_module()
-    monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    profile = _profile("nomic-embed-text", 4)
+    _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
 
     tenant_id = uuid4()
     stub = _StubSession(embeddings=[], alerts=[])
@@ -728,8 +767,8 @@ async def test_a_successful_search_without_a_match_is_ok(monkeypatch):
 
 async def test_the_route_queries_only_the_tenant_of_the_caller(monkeypatch):
     """The embedding query carries an explicit tenant predicate."""
-    search_module = _search_module()
-    monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    profile = _profile("nomic-embed-text", 4)
+    _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
 
     tenant_id = uuid4()
     stub = _StubSession(embeddings=[], alerts=[])
@@ -762,8 +801,8 @@ async def test_the_route_queries_only_the_tenant_of_the_caller(monkeypatch):
 
 
 async def test_an_overlong_query_is_rejected(monkeypatch):
-    search_module = _search_module()
-    monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    profile = _profile("nomic-embed-text", 4)
+    _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
 
     tenant_id = uuid4()
     stub = _StubSession(embeddings=[], alerts=[])
@@ -776,8 +815,8 @@ async def test_an_overlong_query_is_rejected(monkeypatch):
 
 @pytest.mark.parametrize("limit", [0, -1, 100_000])
 async def test_an_out_of_range_limit_is_rejected(monkeypatch, limit):
-    search_module = _search_module()
-    monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    profile = _profile("nomic-embed-text", 4)
+    _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
 
     tenant_id = uuid4()
     stub = _StubSession(embeddings=[], alerts=[])
@@ -800,13 +839,15 @@ async def test_the_search_does_not_block_the_event_loop(monkeypatch):
     release = threading.Event()
     finished = threading.Event()
 
-    def _blocking_get_embedding(text):
+    profile = _profile("nomic-embed-text", 4)
+
+    def _blocking_embed_query(text):
         started.set()
         release.wait(timeout=5.0)
         finished.set()
-        return [1.0, 0.0, 0.0, 0.0]
+        return _query_result(profile, [1.0, 0.0, 0.0, 0.0])
 
-    monkeypatch.setattr(search_module, "get_embedding", _blocking_get_embedding)
+    monkeypatch.setattr(search_module, "embed_query", _blocking_embed_query)
 
     tenant_id = uuid4()
     stub = _StubSession(embeddings=[], alerts=[])
@@ -830,3 +871,186 @@ async def test_the_search_does_not_block_the_event_loop(monkeypatch):
         "embedding call has to be offloaded"
     )
     assert resp.status_code == 200, resp.text
+
+
+# ---------------------------------------------------------------------------
+# I. the real service-to-route boundary
+# ---------------------------------------------------------------------------
+#
+# The tests above inject a *typed* query result into the route.  The
+# tests below exercise the real boundary: the canonical service is called
+# for real and only the HTTP transport of the Ollama provider is mocked.
+# They are the regression for the defect this follow-up is about: the
+# profile identity of the query was lost between the service and the
+# route, so the route fell back to a dimension-only comparison and could
+# score the vectors of another model.
+
+
+def _activate_profile(monkeypatch, model: str = "nomic-embed-text", dimensions: int = 4):
+    """Make the *configured* (active) profile a small Nomic profile."""
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "ollama_embed_model", model)
+    monkeypatch.setattr(settings, "embedding_dimensions", dimensions)
+    return _require("resolve_profile")(model, dimensions)
+
+
+def _mock_provider(monkeypatch, payload):
+    """Mock only the HTTP transport of the Ollama provider."""
+    svc = _service()
+    transport, calls = _recorded_transport(payload)
+
+    def _client(profile):
+        return svc.OllamaEmbeddingClient(
+            "http://ollama.invalid", profile, transport=transport
+        )
+
+    monkeypatch.setattr(svc, "_default_client", _client)
+    return calls
+
+
+async def test_the_route_scores_only_vectors_of_the_profile_that_generated_the_query(
+    monkeypatch,
+):
+    """The service-to-route boundary, with only the provider mocked.
+
+    The route embeds the query with the *real* canonical service.  The
+    vector that comes back carries the profile that configured the
+    provider request, and only the stored vectors of exactly that profile
+    may be scored -- a vector of another model with the *same* dimension
+    is not a hit.
+    """
+    profile = _activate_profile(monkeypatch)
+    calls = _mock_provider(monkeypatch, {"embeddings": [[1.0, 0.0, 0.0, 0.0]]})
+
+    tenant_id = uuid4()
+    relevant = _alert_row(tenant_id, "Suspicious PowerShell execution")
+    legacy = _alert_row(tenant_id, "Alert indexed by an older profile")
+    stub = _StubSession(
+        embeddings=[
+            # The same profile as the query: eligible.
+            _embedding_row(
+                tenant_id, relevant.id, profile.profile_id, [1.0, 0.0, 0.0, 0.0]
+            ),
+            # Another model, the SAME dimension: incompatible.
+            _embedding_row(
+                tenant_id,
+                legacy.id,
+                "ollama:all-MiniLM-L6-v2:4:none:8000",
+                [0.0, 1.0, 0.0, 0.0],
+            ),
+        ],
+        alerts=[relevant, legacy],
+    )
+
+    async with _search_client(stub, tenant_id) as client:
+        resp = await _post_search(client)
+
+    assert resp.status_code == 200, resp.text
+    titles = [r.get("title") for r in resp.json()["results"]]
+    assert "Suspicious PowerShell execution" in titles
+    assert "Alert indexed by an older profile" not in titles
+
+    # The provider was really called through the modern contract.
+    assert len(calls) == 1
+    body = json.loads(calls[0].read().decode("utf-8"))
+    assert body["model"] == profile.model
+    assert body["input"].startswith("search_query: ")
+
+
+async def test_a_same_dimension_vector_of_another_profile_is_not_ready(
+    monkeypatch,
+):
+    """Only a foreign-profile row: the index is not ready, not a hit."""
+    _activate_profile(monkeypatch)
+    _mock_provider(monkeypatch, {"embeddings": [[1.0, 0.0, 0.0, 0.0]]})
+
+    tenant_id = uuid4()
+    legacy = _alert_row(tenant_id, "Alert indexed by an older profile")
+    stub = _StubSession(
+        embeddings=[
+            _embedding_row(
+                tenant_id,
+                legacy.id,
+                "ollama:all-MiniLM-L6-v2:4:none:8000",
+                [1.0, 0.0, 0.0, 0.0],
+            )
+        ],
+        alerts=[legacy],
+    )
+
+    async with _search_client(stub, tenant_id) as client:
+        resp = await _post_search(client)
+
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["results"] == []
+    assert body.get("status") == "index_not_ready"
+
+
+def test_the_query_helper_carries_the_profile_that_generated_it(monkeypatch):
+    """The result of the production query helper names its vector space.
+
+    The helper returns an ``EmbeddingVector``: the numbers *and* the
+    identity of the space they belong to.  A vector that lost its
+    profile on the way out would leave the retrieval layer with nothing
+    but the dimension to compare.
+    """
+    profile = _activate_profile(monkeypatch)
+    _mock_provider(monkeypatch, {"embeddings": [[1.0, 0.0, 0.0, 0.0]]})
+
+    svc = _service()
+
+    result = svc.embed_query("encoded powershell command")
+    assert result.profile.profile_id == profile.profile_id
+    assert isinstance(result.vector, svc.EmbeddingVector)
+    assert result.vector.profile is result.profile
+    assert result.vector.profile.profile_id == profile.profile_id
+
+    vector = svc.get_embedding("encoded powershell command")
+    assert isinstance(vector, svc.EmbeddingVector)
+    assert vector.profile is not None
+    assert vector.profile.profile_id == profile.profile_id
+    assert list(vector) == [1.0, 0.0, 0.0, 0.0]
+
+
+async def test_a_query_result_without_a_profile_is_refused(monkeypatch):
+    """A result without a known profile identity is a contract failure.
+
+    The route must not silently downgrade to a dimension-only
+    comparison: it answers 503 and scores nothing.
+    """
+    search_module = _search_module()
+    svc = _service()
+    vector_cls = svc.EmbeddingVector
+
+    def _untyped(text):
+        # A vector without the profile: the space is unknown.
+        return svc.EmbeddingResult(
+            vector=vector_cls([1.0, 0.0, 0.0, 0.0], None),
+            profile=None,
+            purpose="query",
+        )
+
+    monkeypatch.setattr(search_module, "embed_query", _untyped)
+
+    tenant_id = uuid4()
+    alert = _alert_row(tenant_id, "Suspicious PowerShell execution")
+    stub = _StubSession(
+        embeddings=[
+            _embedding_row(
+                tenant_id, alert.id, "ollama:nomic-embed-text:4:none:8000",
+                [1.0, 0.0, 0.0, 0.0],
+            )
+        ],
+        alerts=[alert],
+    )
+
+    async with _search_client(stub, tenant_id) as client:
+        resp = await _post_search(client)
+
+    assert resp.status_code == 503, resp.text
+    body = resp.json()
+    assert body["results"] == []
+    assert body.get("status") == "embedding_unavailable"

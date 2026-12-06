@@ -41,29 +41,44 @@ def is_compatible(
     * the **profile identity** has to match -- two different models produce
       incomparable vectors even at the same length.
 
-    When the query vector carries no profile identity (a legacy double that
-    returns a bare list), only the dimension can be verified, and only the
-    dimension is claimed.
+    The comparison fails closed.  A query without a known profile identity
+    is not comparable with anything (its space is unknown, and a
+    dimension-only match would admit the vectors of another model), and a
+    stored row without a known profile identity is a legacy row whose
+    space cannot be established -- it is never scored.
     """
     if not row_vector or not query_vector:
         return False
+    if not query_profile_id:
+        # The space of the query is unknown: nothing may be scored.
+        return False
+    if not row_profile_id:
+        # The space of the stored vector is unknown: a legacy row.
+        return False
     if len(row_vector) != len(query_vector):
         return False
-    if query_profile_id is None:
-        return True
     return row_profile_id == query_profile_id
 
 
 def score_candidates(
     rows,
     query_vector,
-    query_profile_id: str | None = None,
+    query_profile_id: str,
 ) -> list[tuple[UUID, float]]:
     """Score the compatible rows and order them by relevance.
+
+    ``query_profile_id`` is the identity of the query's vector space and
+    is required: without it nothing can be compared safely.
 
     The order is deterministic: the score decides, and equal scores are
     ordered by the alert id.
     """
+    if not query_profile_id:
+        raise ValueError(
+            "the identity of the query's vector space is required to score "
+            "stored vectors: a dimension-only comparison would admit the "
+            "vectors of another model"
+        )
     scored: list[tuple[UUID, float]] = []
     for row in rows:
         vector = row.vector
@@ -144,15 +159,22 @@ class VectorStore:
         tenant_id: UUID,
         query_vector: list[float],
         limit: int = 10,
-        profile=None,
+        profile,
     ) -> list[tuple[UUID, float]]:
         """Brute-force cosine similarity — replace with Qdrant in Phase 3.
 
         Only vectors that are compatible with the query vector are scored.
-        ``profile`` is the identity of the query's vector space; when it is
-        given, only the rows of that exact profile are compared.
+        ``profile`` is the identity of the query's vector space and is
+        required: a query without a known profile would have to be
+        compared by dimension alone, which is exactly the defect this
+        store must not have.
         """
-        query_profile_id = profile.profile_id if profile is not None else None
+        if profile is None:
+            raise ValueError(
+                "the embedding profile of the query is required: without it "
+                "the stored vectors of another model would be scored"
+            )
+        query_profile_id = profile.profile_id
         rows = session.execute(
             select(AlertEmbedding).where(AlertEmbedding.tenant_id == tenant_id)
         ).scalars()

@@ -85,14 +85,44 @@ def seeded(sync_session):
         )
     )
     s.flush()
-    s.add(AlertEmbedding(id=uuid4(), tenant_id=ta, alert_id=aa, model_name="test-model", vector=[1.0, 0.0, 0.0]))
-    s.add(AlertEmbedding(id=uuid4(), tenant_id=tb, alert_id=ab, model_name="test-model", vector=[0.0, 1.0, 0.0]))
+    profile_id = _test_profile_id()
+    s.add(AlertEmbedding(id=uuid4(), tenant_id=ta, alert_id=aa, model_name=profile_id, vector=[1.0, 0.0, 0.0]))
+    s.add(AlertEmbedding(id=uuid4(), tenant_id=tb, alert_id=ab, model_name=profile_id, vector=[0.0, 1.0, 0.0]))
     s.commit()
     return {"tenant_a": ta, "tenant_b": tb, "user_a": ua, "user_b": ub, "alert_a": aa, "alert_b": ab}
 
 
 def _query_vector():
     return [1.0, 0.0, 0.0]
+
+
+def _test_profile():
+    """The embedding profile of the synthetic vectors of this suite.
+
+    The retrieval compares vectors only when the identity of their vector
+    space is the same, so the stored rows and the query vector carry the
+    same profile identity.  The vectors themselves stay synthetic: this
+    suite proves the tenant boundary, not the semantics of a model.
+    """
+    from app.services.embedding import resolve_profile
+
+    return resolve_profile("test-model", 3)
+
+
+def _test_profile_id():
+    return _test_profile().profile_id
+
+
+def _query_result():
+    """The typed result of the canonical service, as the route receives it."""
+    from app.services.embedding import EmbeddingResult, EmbeddingVector
+
+    profile = _test_profile()
+    return EmbeddingResult(
+        vector=EmbeddingVector(_query_vector(), profile),
+        profile=profile,
+        purpose="query",
+    )
 
 
 async def _call_route(monkeypatch, seeded, tenant_key):
@@ -106,7 +136,7 @@ async def _call_route(monkeypatch, seeded, tenant_key):
     from app.core.dependencies import get_current_user, get_db
     from app.main import app
 
-    monkeypatch.setattr(search_module, "get_embedding", lambda text: _query_vector())
+    monkeypatch.setattr(search_module, "embed_query", lambda text: _query_result())
 
     engine = create_async_engine(os.environ["TEST_DATABASE_URL_ASYNC"])
     SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
@@ -165,7 +195,7 @@ def test_vectorstore_upsert_never_updates_cross_tenant(sync_session, seeded):
         )
     ).scalar_one()
     assert row.vector == [1.0, 0.0, 0.0]
-    assert row.model_name == "test-model"
+    assert row.model_name == _test_profile_id()
 
 
 def test_vectorstore_upsert_same_tenant_updates(sync_session, seeded):
@@ -190,7 +220,7 @@ def test_vectorstore_upsert_same_tenant_updates(sync_session, seeded):
     ).scalar_one()
     assert row.vector == [0.5, 0.5, 0.0]
     row.vector = [1.0, 0.0, 0.0]
-    row.model_name = "test-model"
+    row.model_name = _test_profile_id()
     sync_session.commit()
 
 
@@ -198,7 +228,11 @@ def test_vectorstore_semantic_search_scoped(sync_session, seeded):
     from app.vector.store import VectorStore
 
     hits = VectorStore().semantic_search(
-        sync_session, tenant_id=seeded["tenant_b"], query_vector=_query_vector(), limit=10
+        sync_session,
+        tenant_id=seeded["tenant_b"],
+        query_vector=_query_vector(),
+        limit=10,
+        profile=_test_profile(),
     )
     hit_ids = {str(h[0]) for h in hits}
     assert str(seeded["alert_b"]) in hit_ids
@@ -259,7 +293,7 @@ def test_embedding_alert_tenant_mismatch_is_filtered(sync_session, seeded):
     sync_session.add(
         AlertEmbedding(
             id=uuid4(), tenant_id=seeded["tenant_a"], alert_id=stray_alert,
-            model_name="test-model", vector=[1.0, 0.0, 0.0],
+            model_name=_test_profile_id(), vector=[1.0, 0.0, 0.0],
         )
     )
     sync_session.commit()

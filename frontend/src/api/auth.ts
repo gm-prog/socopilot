@@ -35,18 +35,34 @@ const AUTH_BROADCAST_KEY = "socopilot_auth_broadcast";
 const AUTH_EVENT_NAME = "socopilot-auth-event";
 
 /**
- * The storage entries SOCoPilot owns.
+ * The storage entries SOCoPilot owns **and** that a session expiry has to
+ * remove.
  *
  * A session expiry removes exactly these entries -- and nothing else.  The
  * storage of an origin is shared with every other application that runs on
  * it, and a session expiry of this application must not delete the state of
  * an unrelated one.
+ *
+ * The shared sequence counter (`socopilot_auth_sequence`) is deliberately
+ * **not** in this list.  It is ordering metadata, not a credential: it
+ * carries no secret and grants no access.  Removing it would reset the
+ * counter of the whole origin, and a tab that is loaded afterwards would
+ * allocate a sequence that is *older* than the high-water mark of the tabs
+ * that are already running -- their messages would then be dropped as
+ * stale, and the tabs would never agree on an identity again.
  */
 export const SOCOPILOT_AUTH_STORAGE_KEYS = [
   ACCESS_TOKEN_KEY,
   AUTH_BROADCAST_KEY,
-  AUTH_SEQUENCE_KEY,
 ] as const;
+
+/**
+ * The storage entries that a session expiry keeps.
+ *
+ * They describe the *position* of the authentication events of the origin,
+ * not who is authenticated.
+ */
+export const SOCOPILOT_AUTH_ORDERING_KEYS = [AUTH_SEQUENCE_KEY] as const;
 
 /**
  * What a cross-tab authentication message means.
@@ -398,7 +414,7 @@ interface RefreshFlight {
 const refreshFlights = new Map<string, RefreshFlight>();
 
 /** The flight key of a refresh that does not belong to a principal. */
-const ANONYMOUS_FLIGHT_KEY = " anonymous";
+const ANONYMOUS_FLIGHT_KEY = "anonymous";
 
 /**
  * Ask the backend for a new access token.
@@ -668,20 +684,29 @@ export async function fetchWithAuth(
     return response;
   }
 
-  // The refreshed token has to belong to the principal this tab acts as.
+  // The refreshed token may only be used for a request of the principal it
+  // belongs to.
+  //
   // The refresh cookie is shared by the whole origin, so the refreshed token
   // may belong to a principal that took over in another tab; such a token
   // must not be used for a request of this tab.
   //
-  // A tab that acts as *nobody* has no identity that a foreign token could
-  // be confused with.  The token it sends comes from its own session
-  // cookie, and it is used for this request only: it is not adopted,
-  // because an identity has to be verified before it may be adopted.
+  // A tab that acts as *nobody* has no verified identity at all: the token
+  // the refresh returned belongs to whoever the origin-wide refresh cookie
+  // belongs to, and this tab has not verified that identity.  It may
+  // neither be adopted nor sent.  A token that is not stored is not
+  // automatically safe to use -- the request itself is the security
+  // boundary.  The session restoration (`restoreSession()`) is the path
+  // that may establish an identity: it refreshes and then verifies
+  // `/auth/me` before it adopts anything.  A request does not establish
+  // one.
   if (principal) {
     if (!tokenBelongsToPrincipal(outcome.token, principal)) {
       return response;
     }
     publishAccessToken(outcome.token, principal, operation);
+  } else {
+    return response;
   }
 
   const retryHeaders = {

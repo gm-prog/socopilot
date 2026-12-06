@@ -348,7 +348,11 @@ describe("auth client", () => {
 
         expect(localStorage.getItem("socopilot_access_token")).toBeNull();
         expect(localStorage.getItem("socopilot_auth_broadcast")).toBeNull();
-        expect(localStorage.getItem("socopilot_auth_sequence")).toBeNull();
+        // The sequence counter is ordering metadata, not a credential: it
+        // survives the expiry, because a tab that is loaded afterwards has
+        // to be able to allocate a sequence that is not older than the
+        // high-water mark of the tabs that are already running.
+        expect(localStorage.getItem("socopilot_auth_sequence")).toBe("7");
         expect(localStorage.getItem("other-app-setting")).toBe("1");
         expect(sessionStorage.getItem("other-app-session")).toBe("1");
         expect(locationMock.href).toBe("/login");

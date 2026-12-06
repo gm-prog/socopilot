@@ -446,7 +446,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         void (async () => {
           const profile = await resolveProfile(candidate);
-          if (!isAuthOperationCurrent(operation)) return;
+          // The cross-tab epoch, not only the local generation: a newer
+          // cross-tab event that arrived while the profile was loaded has
+          // advanced the epoch, and this verification belongs to an event
+          // that has been replaced.
+          if (!isCrossTabOperationCurrent(operation)) return;
+          if (getStoredAccessToken() !== candidate) {
+            // The candidate was replaced while the profile was loaded. The
+            // profile belongs to a token that is no longer the canonical
+            // one, so it must not be published. The canonical token that
+            // replaced it is verified instead, so that this tab does not
+            // stay in the "loading" state.
+            const current = getStoredAccessToken();
+            if (!current) {
+              applyAuthState(null, null, "unauthenticated", operation);
+              return;
+            }
+            const currentProfile = await resolveProfile(current);
+            if (!isCrossTabOperationCurrent(operation)) return;
+            if (getStoredAccessToken() !== current) return;
+            if (!currentProfile) {
+              applyAuthState(null, null, "unauthenticated", operation);
+              return;
+            }
+            applyAuthState(current, currentProfile, "authenticated", operation);
+            return;
+          }
           if (!profile) {
             applyAuthState(null, null, "unauthenticated", operation);
             return;
@@ -478,6 +503,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void (async () => {
         const profile = await resolveProfile(candidate);
         if (!isCrossTabOperationCurrent(operation)) return;
+        if (getStoredAccessToken() !== candidate) {
+          // The candidate was replaced while the profile was loaded. The
+          // profile belongs to a token that is no longer the canonical one,
+          // so it must not be published: the newer event reconciles this
+          // tab instead.
+          return;
+        }
         if (!profile) {
           const closed = beginCrossTabSupersede("cross-tab", order);
           applyAuthState(null, null, "unauthenticated", closed);

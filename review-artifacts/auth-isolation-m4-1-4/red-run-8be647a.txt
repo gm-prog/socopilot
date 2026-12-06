@@ -1,0 +1,151 @@
+
+ RUN  v1.6.1 /tmp/m414-red/frontend
+
+stderr | src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > A3: a request of an authenticated principal is still retried with the refreshed token of that principal
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m414-red/frontend/src/context/AuthContext.tsx:16:25)
+
+ ❯ src/auth-boundaries.test.tsx  (9 tests | 7 failed) 174ms
+   ❯ src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > A: an anonymous request does not replay a protected endpoint with an unverified refreshed token
+     → expected [ …(2) ] to have a length of 1 but got 2
+   ❯ src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > B1: the session expiry removes the credential and the broadcast state, but not the ordering metadata
+     → expected null to be '500' // Object.is equality
+   ❯ src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > B2: a tab that is loaded after a session expiry still converges with the running tabs
+     → expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality
+   ❯ src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > C: a stale intent verification does not overwrite a newer cross-tab event
+     → expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' not to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+   ❯ src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > C3: an intent whose candidate was replaced in the meantime verifies the canonical candidate instead
+     → expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' not to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+   ❯ src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > C4: an intent verification is rejected when a newer cross-tab event advanced the epoch
+     → expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+   ❯ src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > C2: a verified profile is not applied when the canonical candidate was replaced in the meantime
+     → expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' not to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 7 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > A: an anonymous request does not replay a protected endpoint with an unverified refreshed token
+AssertionError: expected [ …(2) ] to have a length of 1 but got 2
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ src/auth-boundaries.test.tsx:325:43
+    323| 
+    324|         // The protected endpoint was not replayed with B's token.
+    325|         expect(callsTo("/api/v1/alerts")).toHaveLength(1);
+       |                                           ^
+    326|         expect(bearerOf(callsTo("/api/v1/alerts")[0])).toBe("");
+    327| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/7]⎯
+
+ FAIL  src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > B1: the session expiry removes the credential and the broadcast state, but not the ordering metadata
+AssertionError: expected null to be '500' // Object.is equality
+
+- Expected: 
+"500"
+
++ Received: 
+null
+
+ ❯ src/auth-boundaries.test.tsx:429:64
+    427|         // allocates a sequence that is older than the high-water mark…
+    428|         // the tabs that are already running.
+    429|         expect(window.localStorage.getItem(AUTH_SEQUENCE_KEY)).toBe("5…
+       |                                                                ^
+    430|     });
+    431| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/7]⎯
+
+ FAIL  src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > B2: a tab that is loaded after a session expiry still converges with the running tabs
+AssertionError: expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality
+
+- Expected
++ Received
+
+- analyst-b@tenant-b.example
++ analyst-a@tenant-a.example
+
+ ❯ src/auth-boundaries.test.tsx:489:57
+    487| 
+    488|         expect(status()).toBe("authenticated");
+    489|         expect(screen.getByTestId("email").textContent).toBe(PROFILE_B…
+       |                                                         ^
+    490|         expect(getStoredAccessToken()).toBe(tokenB);
+    491|         expect(getAuthCredential()?.token).toBe(tokenB);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/7]⎯
+
+ FAIL  src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > C: a stale intent verification does not overwrite a newer cross-tab event
+AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' not to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+ ❯ src/auth-boundaries.test.tsx:617:40
+    615|         for (const run of [olderFirst, newerFirst]) {
+    616|             // The stale intent did not publish its own candidate.
+    617|             expect(run.afterOlder).not.toBe(candidateA);
+       |                                        ^
+    618|             // The newest applicable event decides the final state, no
+    619|             // matter in which order the profile responses arrived.
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/7]⎯
+
+ FAIL  src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > C3: an intent whose candidate was replaced in the meantime verifies the canonical candidate instead
+AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' not to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+ ❯ src/auth-boundaries.test.tsx:664:37
+    662| 
+    663|         // The stale candidate was not published...
+    664|         expect(renderedToken()).not.toBe(candidateX);
+       |                                     ^
+    665|         expect(getAuthCredential()?.token).not.toBe(candidateX);
+    666| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/7]⎯
+
+ FAIL  src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > C4: an intent verification is rejected when a newer cross-tab event advanced the epoch
+AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+
+- Expected
++ Received
+
+- eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3OTY1ODQxODMsInN1YiI6ImFhYWFhYWFhLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDBhYSIsInRlbmFudF9pZCI6ImFhYWFhYWFhLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwYSIsInJvbGUiOiJhbmFseXN0IiwidHlwZSI6ImFjY2VzcyIsImp0aSI6InRhYi1hIn0.signature
++ eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3OTY1ODQxODMsInN1YiI6ImFhYWFhYWFhLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDBhYSIsInRlbmFudF9pZCI6ImFhYWFhYWFhLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwYSIsInJvbGUiOiJhbmFseXN0IiwidHlwZSI6ImFjY2VzcyIsImp0aSI6ImNhbmRpZGF0ZS15In0.signature
+
+ ❯ src/auth-boundaries.test.tsx:727:33
+    725| 
+    726|         // The stale intent published nothing.
+    727|         expect(renderedToken()).toBe(tokenA);
+       |                                 ^
+    728|         expect(getAuthCredential()?.token).toBe(tokenA);
+    729| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/7]⎯
+
+ FAIL  src/auth-boundaries.test.tsx > M4.1.4 the remaining auth isolation gaps > C2: a verified profile is not applied when the canonical candidate was replaced in the meantime
+AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' not to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+ ❯ src/auth-boundaries.test.tsx:778:37
+    776|         // The profile belongs to a token that is no longer the canoni…
+    777|         // one: it must not be published.
+    778|         expect(renderedToken()).not.toBe(candidateX);
+       |                                     ^
+    779|         expect(getAuthCredential()?.token).not.toBe(candidateX);
+    780|         expect(getStoredAccessToken()).toBe(candidateY);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/7]⎯
+
+ Test Files  1 failed (1)
+      Tests  7 failed | 2 passed (9)
+   Start at  18:09:42
+   Duration  1.07s (transform 134ms, setup 0ms, collect 212ms, tests 174ms, environment 416ms, prepare 67ms)
+

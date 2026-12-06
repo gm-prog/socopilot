@@ -844,7 +844,11 @@ describe("M4.1.3 cross-tab token and refresh isolation", () => {
         // The authentication state of SOCoPilot is gone...
         expect(window.localStorage.getItem(ACCESS_TOKEN_KEY)).toBeNull();
         expect(window.localStorage.getItem(AUTH_BROADCAST_KEY)).toBeNull();
-        expect(window.localStorage.getItem(AUTH_SEQUENCE_KEY)).toBeNull();
+        // ... except the ordering metadata: the sequence counter is not a
+        // credential, and removing it would let a tab that is loaded
+        // afterwards allocate a sequence that is older than the high-water
+        // mark of the tabs that are already running.
+        expect(window.localStorage.getItem(AUTH_SEQUENCE_KEY)).not.toBeNull();
         // ... the state of the other applications is not.
         expect(window.localStorage.getItem("another-app-setting")).toBe("keep-me");
         expect(window.sessionStorage.getItem("another-app-session")).toBe("keep-me");

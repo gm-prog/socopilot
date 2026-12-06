@@ -1,0 +1,26 @@
+
+=== NC-1: an anonymous request does not replay a protected endpoint with an unverified token
+    target: src/auth-boundaries.test.tsx :: A: an anonymous request does not replay a protected endpoint with an unverified refreshed token
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected [ …(2) ] to have a length of 1 but got 2)
+
+=== NC-2: a session expiry keeps the ordering metadata of the origin
+    target: src/auth-boundaries.test.tsx :: B1: the session expiry removes the credential and the broadcast state, but not the ordering metadata
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected null to be '500' // Object.is equality)
+
+=== NC-3: a session expiry keeps the ordering metadata, so a newly loaded tab converges with the running tabs
+    target: src/auth-boundaries.test.tsx :: B2: a tab that is loaded after a session expiry still converges with the running tabs
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality)
+
+=== NC-4: the cross-tab epoch guard of the intent handler
+    target: src/auth-boundaries.test.tsx :: C4: an intent verification is rejected when a newer cross-tab event advanced the epoch
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality)
+
+=== NC-5: the freshness of the candidate in the intent handler
+    target: src/auth-boundaries.test.tsx :: C3: an intent whose candidate was replaced in the meantime verifies the canonical candidate instead
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' not to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality)
+
+=== NC-6: the freshness of the candidate in the login / token_update handler
+    target: src/auth-boundaries.test.tsx :: C2: a verified profile is not applied when the canonical candidate was replaced in the meantime
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' not to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality)
+
+6/6 controls behaved as expected

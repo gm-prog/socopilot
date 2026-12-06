@@ -827,10 +827,12 @@ describe("M4.1.2 authentication operation sequencing", () => {
             await Promise.all([first, second]);
         });
 
-        // One refresh request, and one original request plus one retry per
-        // caller.
+        // One refresh request: the two callers shared it.
         expect(refreshCalls).toBe(1);
-        expect(callsTo("/api/v1/alerts")).toHaveLength(4);
+        // Neither caller replayed its request with the refreshed token.
+        // The callers act as nobody, and a token whose identity was never
+        // verified may not be used for a request (M4.1.4).
+        expect(callsTo("/api/v1/alerts")).toHaveLength(2);
     });
 
     // -----------------------------------------------------------------------

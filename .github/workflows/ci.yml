@@ -9,6 +9,7 @@ on:
       - "stabilization/**"
       - "hardening/**"
       - "fix/**"
+      - "feat/**"
       - "docs/**"
   pull_request:
     branches:
@@ -204,6 +205,25 @@ jobs:
           fi
 
           echo "::notice title=Tenant semantic-search isolation executed::$SUMMARY; skipped=0; collected=$COLLECTED"
+        env:
+          APP_ENV: test
+          TEST_DATABASE_URL: postgresql+psycopg2://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+          TEST_DATABASE_URL_ASYNC: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+          DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+      - name: P1 workspace-login PostgreSQL gate
+        run: |
+          cd backend
+          set -o pipefail
+          pytest -q tests/test_auth_workspace_login_db.py -rs 2>&1 | tee /tmp/p1-login.txt
+          SUMMARY=$(grep -E "^[0-9]+ passed" /tmp/p1-login.txt | tail -1 || true)
+          PASSED=$(printf "%s\n" "$SUMMARY" | grep -oE "^[0-9]+" || true)
+          SKIPPED=$(grep -oE "[0-9]+ skipped" /tmp/p1-login.txt || true)
+          COLLECTED=$(pytest tests/test_auth_workspace_login_db.py --collect-only -q 2>/dev/null | tail -1 | grep -oE "^[0-9]+" || echo 0)
+          if [ -n "$SKIPPED" ] || ! [[ "$COLLECTED" =~ ^[0-9]+$ ]] || [ "$COLLECTED" -lt 1 ] || ! [[ "$PASSED" =~ ^[0-9]+$ ]] || [ "$PASSED" -ne "$COLLECTED" ]; then
+            echo "::error::P1 suite must pass every collected test with zero skips (passed=${PASSED:-0}, collected=$COLLECTED, skipped=${SKIPPED:-0})"
+            exit 1
+          fi
+          echo "P1 workspace-login DB suite executed: $PASSED passed, 0 skipped"
         env:
           APP_ENV: test
           TEST_DATABASE_URL: postgresql+psycopg2://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci

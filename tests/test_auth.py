@@ -18,6 +18,7 @@ async def client():
 async def test_login_success(client: AsyncClient):
     """Test successful login and token generation."""
     login_payload = {
+        "tenant_name": "acme-soc",
         "email": "admin@example.com",
         "password": "changeme123"
     }
@@ -33,6 +34,7 @@ async def test_login_success(client: AsyncClient):
 async def test_get_me_success(client: AsyncClient):
     """Test /auth/me endpoint with a valid Bearer token."""
     login_payload = {
+        "tenant_name": "acme-soc",
         "email": "admin@example.com",
         "password": "changeme123"
     }

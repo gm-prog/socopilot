@@ -1,14 +1,15 @@
 # Phase 1 verification — run after stack is up and migrated
 param(
     [string]$Token = "",
-    [string]$ApiBase = "http://localhost:8000"
+    [string]$ApiBase = "http://localhost:8000",
+    [string]$TenantName = "acme-soc"
 )
 
 $ErrorActionPreference = "Stop"
 
 if (-not $Token) {
     Write-Host "Logging in..." -ForegroundColor Cyan
-        $loginBody = @{ email = "admin@example.com"; password = "changeme123" } | ConvertTo-Json
+        $loginBody = @{ tenant_name = $TenantName; email = "admin@example.com"; password = "changeme123" } | ConvertTo-Json
     try {
         $login = Invoke-RestMethod -Uri "$ApiBase/api/v1/auth/login" -Method POST -Body $loginBody -ContentType "application/json"
         $Token = $login.access_token
@@ -17,8 +18,8 @@ if (-not $Token) {
         $regBody = @{
             email = "admin@example.com"
             password = "changeme123"
-            tenant_name = "acme-soc"
-            role = "admin"
+            tenant_name = $TenantName
+            role = "analyst"
         } | ConvertTo-Json
         $reg = Invoke-RestMethod -Uri "$ApiBase/api/v1/auth/register" -Method POST -Body $regBody -ContentType "application/json"
         $Token = $reg.access_token

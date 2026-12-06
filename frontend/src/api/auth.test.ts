@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+    loginRequest,
     clearStoredAccessToken,
     fetchWithAuth,
     getStoredAccessToken,
@@ -11,6 +12,15 @@ import {
 describe("auth client", () => {
     beforeEach(() => {
         localStorage.clear();
+    });
+
+    it("sends the exact workspace, email, and password", async () => {
+        const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ access_token: "token" }), { status: 200 }));
+        vi.stubGlobal("fetch", fetchMock);
+        try {
+            expect(await loginRequest(" Team ", "user@example.com", "password-a")).toBe("token");
+            expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ tenant_name: " Team ", email: "user@example.com", password: "password-a" });
+        } finally { vi.unstubAllGlobals(); }
     });
 
     it("stores and reads an access token", () => {

@@ -1,5 +1,7 @@
 param(
-    [string]$Command
+    [string]$Command,
+    [string]$TenantName,
+    [string]$Email
 )
 
 $BASE_URL = "http://localhost:8000"
@@ -8,9 +10,14 @@ function Login {
 
     Write-Host "Logging in..."
 
+    if (-not $TenantName) { $TenantName = Read-Host "Exact workspace name" }
+    if (-not $Email) { $Email = Read-Host "Email" }
+    $securePassword = Read-Host "Password" -AsSecureString
+    $credential = [System.Management.Automation.PSCredential]::new($Email, $securePassword)
     $body = @{
-        email = "admin@test.com"
-        password = "admin123"
+        tenant_name = $TenantName
+        email = $Email
+        password = $credential.GetNetworkCredential().Password
     } | ConvertTo-Json
 
     try {
@@ -139,7 +146,7 @@ switch ($Command) {
         Write-Host "Available commands:"
         Write-Host ""
 
-        Write-Host ".\soc.ps1 login"
+        Write-Host ".\soc.ps1 login -TenantName <workspace> -Email <email> (password prompted)"
         Write-Host ".\soc.ps1 me"
         Write-Host ".\soc.ps1 test-ingest"
     }

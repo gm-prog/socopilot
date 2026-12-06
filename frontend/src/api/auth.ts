@@ -182,14 +182,14 @@ export async function refreshAccessToken(): Promise<string | null> {
   return token;
 }
 
-export async function loginRequest(email: string, password: string): Promise<string> {
+export async function loginRequest(tenantName: string, email: string, password: string): Promise<string> {
   const response = await fetch(apiUrl("/api/v1/auth/login"), {
     method: "POST",
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ tenant_name: tenantName, email, password }),
   });
 
   if (!response.ok) {

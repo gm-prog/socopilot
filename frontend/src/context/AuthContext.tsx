@@ -31,7 +31,7 @@ interface AuthContextType {
   token: string | null;
   status: AuthStatus;
   isAuthenticated: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (tenantName: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<string | null>;
 }
@@ -71,10 +71,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return profile;
   }, []);
 
-  const login = useCallback(async (email: string, password: string) => {
+  const login = useCallback(async (tenantName: string, email: string, password: string) => {
     setStatus("loading");
 
-    const accessToken = await loginRequest(email, password);
+    let accessToken: string;
+    try {
+      accessToken = await loginRequest(tenantName, email, password);
+    } catch (error) {
+      setAuthState(null, null, "unauthenticated");
+      throw error;
+    }
     persistAccessToken(accessToken, "login");
     setToken(accessToken);
 

@@ -32,7 +32,7 @@ class FakeSession(SimpleNamespace):
         sql = str(statement)
         if "FROM tenants" in sql:
             return FakeResult(None)
-        if "FROM users" in sql and "WHERE users.email" in sql:
+        if "FROM users JOIN tenants" in sql and "tenants.name" in sql and "users.email" in sql:
             return FakeResult(self.user)
         if "FROM users" in sql and "WHERE users.id" in sql:
             return FakeResult(self.user)
@@ -81,6 +81,7 @@ async def test_auth_register_login_refresh():
         login_resp = await client.post(
             "/api/v1/auth/login",
             json={
+                "tenant_name": "smoke-test-tenant",
                 "email": user.email,
                 "password": "Password123!",
             },
@@ -94,3 +95,39 @@ async def test_auth_register_login_refresh():
         assert refresh_resp.json().get("access_token")
 
     app.dependency_overrides.pop(get_db, None)
+
+
+@pytest.mark.asyncio
+async def test_login_validation_and_generic_failures(monkeypatch):
+    import app.api.v1.auth as auth
+    user = make_user()
+    session = FakeSession(user)
+    async def override():
+        yield session
+    app.dependency_overrides[get_db] = override
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            missing = await client.post('/api/v1/auth/login', json={"email": user.email, "password": "Password123!"})
+            assert missing.status_code == 422
+            session.execute.assert_not_called()
+            for name in ("a", "a" * 256):
+                resp = await client.post('/api/v1/auth/login', json={"tenant_name": name, "email": user.email, "password": "Password123!"})
+                assert resp.status_code == 422
+            monkeypatch.setattr(auth, 'get_password_hash', lambda _: pytest.fail('request generated a hash'))
+            from app.core.security import pwd_context
+            monkeypatch.setattr(pwd_context, 'hash', lambda *a, **kw: pytest.fail('request generated a hash'))
+            real_verify = auth.verify_password
+            from unittest.mock import Mock
+            verifier = Mock(wraps=real_verify)
+            monkeypatch.setattr(auth, 'verify_password', verifier)
+            for mode in ('unknown-workspace', 'unknown-email', 'wrong-password', 'inactive'):
+                session.user = None if mode.startswith('unknown') else user
+                user.is_active = mode != 'inactive'
+                response = await client.post('/api/v1/auth/login', json={"tenant_name": "workspace", "email": user.email, "password": "WrongPassword" if mode == 'wrong-password' else "Password123!"})
+                assert response.status_code == 401
+                assert response.json() == {"detail": "Invalid credentials"}
+            assert verifier.call_count == 4
+            statement = str(session.execute.call_args.args[0])
+            assert 'JOIN tenants' in statement and 'tenants.name' in statement and 'users.email' in statement
+    finally:
+        app.dependency_overrides.pop(get_db, None)

@@ -258,7 +258,7 @@ describe("SOCopilot auth and websocket resilience", () => {
             return (
                 <>
                     <LoggedStatus />
-                    <button data-testid="login" onClick={() => auth.login("admin@test.com", "admin123")}>login</button>
+                    <button data-testid="login" onClick={() => auth.login("workspace", "admin@test.com", "admin123")}>login</button>
                     <button data-testid="refresh" onClick={() => auth.refreshSession()}>refresh</button>
                     <button data-testid="logout" onClick={() => auth.logout()}>logout</button>
                 </>

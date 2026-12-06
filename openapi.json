@@ -1018,9 +1018,16 @@
             "minLength": 8,
             "title": "Password",
             "type": "string"
+          },
+          "tenant_name": {
+            "maxLength": 255,
+            "minLength": 2,
+            "title": "Tenant Name",
+            "type": "string"
           }
         },
         "required": [
+          "tenant_name",
           "email",
           "password"
         ],

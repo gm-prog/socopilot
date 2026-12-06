@@ -27,6 +27,10 @@ settings = get_settings()
 router = APIRouter(prefix="/auth", tags=["auth"])
 logger = get_logger(__name__)
 
+# Fixed valid bcrypt hash, generated once with the default passlib work factor.
+# It is not a credential; it ensures a missing account incurs one verification.
+DUMMY_PASSWORD_HASH = "$2b$12$mNNQr5YxJVZSj8p6pVJ4neGAG6kAGqWwzI1v/zPtokNiHfoB9yDX."
+
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
 async def register(body: RegisterRequest, db: DbSession) -> TokenResponse:
@@ -65,14 +69,16 @@ async def register(body: RegisterRequest, db: DbSession) -> TokenResponse:
 
 @router.post("/login", response_model=TokenResponse)
 async def login(body: LoginRequest, response: Response, db: DbSession) -> TokenResponse:
-    result = await db.execute(select(User).where(User.email == body.email))
+    result = await db.execute(
+        select(User).join(Tenant, User.tenant_id == Tenant.id).where(
+            Tenant.name == body.tenant_name, User.email == body.email
+        )
+    )
     user = result.scalar_one_or_none()
-    if user is None or not verify_password(body.password, user.hashed_password):
+    password_ok = verify_password(body.password, user.hashed_password if user else DUMMY_PASSWORD_HASH)
+    if user is None or not password_ok or not user.is_active:
         logger.info("auth_login_failed", reason="invalid_credentials")
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    if not user.is_active:
-        logger.info("auth_login_failed", reason="account_disabled", user_id=str(user.id))
-        raise HTTPException(status_code=403, detail="Account disabled")
 
     access_token = create_access_token(subject=user.id, tenant_id=user.tenant_id, role=user.role)
     refresh_token = create_refresh_token(subject=user.id)

@@ -27,6 +27,8 @@ class TokenResponse(BaseModel):
 
 
 class LoginRequest(BaseModel):
+    # Exact name, including case and whitespace, as used by registration.
+    tenant_name: str = Field(min_length=2, max_length=255)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
 

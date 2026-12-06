@@ -8,6 +8,7 @@ import { AlertIngestBuffer } from "../lib/alertIngestBuffer";
 import { parseWebSocketAlertFrame } from "../lib/validation/parseWebSocketAlert";
 
 import { useAlertStore } from "../store/alertStore";
+import { getPrincipalGeneration } from "../store/tenantScope";
 import type { AlertSummary } from "../types/alert";
 
 interface UseAlertsStreamOptions {
@@ -39,6 +40,31 @@ interface StreamConsumerConfig {
 
 type StreamListener = () => void;
 
+/**
+ * One in-flight historical-alert request.
+ *
+ * The record carries the principal generation the request belongs to, a
+ * unique identity of the request itself and the request:
+ *
+ * * the **generation** decides who may join the request.  A caller for the
+ *   same principal joins it -- several hook consumers, a re-render or an
+ *   explicit `refetch()` must not send the same history twice.  A caller
+ *   for a different principal does *not* join it: the new principal has to
+ *   load its own history instead of waiting for the request of the
+ *   principal it replaced.
+ * * the **token** decides who may release the slot.  A request of an older
+ *   principal may settle after a newer request has taken the slot over,
+ *   and it must not release the slot of that newer request.
+ */
+interface AlertFetchFlight {
+  /** The principal generation this request belongs to. */
+  principalGeneration: number;
+  /** The unique identity of this request. */
+  token: symbol;
+  /** The request itself. */
+  promise: Promise<void>;
+}
+
 class AlertsStreamController {
   private listeners = new Set<StreamListener>();
   private state: StreamState = {
@@ -54,7 +80,7 @@ class AlertsStreamController {
   private currentConfig: StreamConsumerConfig | null = null;
   private activeConsumers = new Map<number, StreamConsumerConfig>();
   private nextConsumerId = 0;
-  private fetchInFlight: Promise<void> | null = null;
+  private fetchInFlight: AlertFetchFlight | null = null;
 
   subscribe(listener: StreamListener) {
     this.listeners.add(listener);
@@ -131,20 +157,63 @@ class AlertsStreamController {
       return;
     }
 
-    if (this.fetchInFlight) {
-      return this.fetchInFlight;
+    // The principal this request belongs to. If the identity changes while
+    // the request is in flight, its response must not repopulate the alert
+    // cache of the new principal.
+    const generation = getPrincipalGeneration();
+
+    const running = this.fetchInFlight;
+    if (running) {
+      if (running.principalGeneration === generation) {
+        // The same principal: share the request that is already running.
+        return running.promise;
+      }
+
+      // A different principal: it loads its own history instead of
+      // waiting for the request of the principal it replaced. The old
+      // request keeps running -- it is not cancelled -- but its result
+      // stays unusable (the generation checks below) and its finalization
+      // may not release the slot of the new request.
     }
 
     this.updateState({ isLoading: true, error: null });
-    this.fetchInFlight = (async () => {
+
+    const flight = this.startHistoricalFlight(generation, config);
+    return flight.promise;
+  }
+
+  /**
+   * Start the historical-alert request of one principal and install it as
+   * the current flight.
+   *
+   * The body of the request runs in a microtask, so the flight record is
+   * installed *before* the request can settle.  The finalization below
+   * therefore always compares the identity of a request against a slot
+   * that already holds a record -- a request that fails immediately cannot
+   * release a slot that does not belong to it.
+   */
+  private startHistoricalFlight(
+    generation: number,
+    config: StreamConsumerConfig,
+  ): AlertFetchFlight {
+    const token = Symbol("historical-alert-fetch");
+
+    const promise = Promise.resolve().then(async () => {
       try {
         const response = await fetchAlerts({
           page_size: config.maxQueueSize,
         });
 
+        if (generation !== getPrincipalGeneration()) {
+          // The principal changed: the response belongs to somebody else.
+          return;
+        }
         config.setAlerts(response.items);
         this.updateState({ error: null, isLoading: false });
       } catch (err: unknown) {
+        if (generation !== getPrincipalGeneration()) {
+          return;
+        }
         const message =
           err instanceof Error ? err.message : "Initial alert fetch failed";
         config.setAlerts([]);
@@ -153,18 +222,38 @@ class AlertsStreamController {
           isLoading: false,
         });
       } finally {
-        this.fetchInFlight = null;
+        // Only the request that owns the slot may release it. A request of
+        // a superseded principal settles after the request of the current
+        // principal has taken the slot over, and it must not erase it.
+        if (this.fetchInFlight?.token === token) {
+          this.fetchInFlight = null;
+        }
       }
-    })();
+    });
 
-    return this.fetchInFlight;
+    const flight: AlertFetchFlight = {
+      principalGeneration: generation,
+      token,
+      promise,
+    };
+    this.fetchInFlight = flight;
+
+    return flight;
   }
 
   private startStream(config: StreamConsumerConfig) {
+    // The principal this stream belongs to. Frames that arrive after an
+    // identity change are dropped instead of being flushed into the alert
+    // cache of the new principal -- `dispose()` flushes whatever is still
+    // buffered, and that flush happens *after* the logout.
+    const generation = getPrincipalGeneration();
     const buffer = new AlertIngestBuffer({
       flushIntervalMs: config.flushIntervalMs,
       maxQueueSize: config.maxQueueSize,
       onFlush: (batch, queueCap) => {
+        if (generation !== getPrincipalGeneration()) {
+          return;
+        }
         config.addAlertsBatch(batch, queueCap);
       },
     });

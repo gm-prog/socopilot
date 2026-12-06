@@ -1,0 +1,85 @@
+=== GATE 1: focused regression test ===
+
+ RUN  v1.6.1 /home/user/socopilot/frontend
+
+ ✓ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx  (4 tests) 351ms
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  19:12:02
+   Duration  1.28s (transform 184ms, setup 0ms, collect 132ms, tests 351ms, environment 474ms, prepare 74ms)
+
+
+=== GATE 2: existing principal-isolation suite ===
+
+ RUN  v1.6.1 /home/user/socopilot/frontend
+
+stderr | src/store/alertPrincipalIsolation.test.tsx > principal isolation of tenant-scoped state > G: never presents a stale detail after a failed reload
+[SOCopilot] API error 404 on GET /api/v1/alerts/11111111-1111-4111-8111-111111111111: Alert not found
+
+ ✓ src/store/alertPrincipalIsolation.test.tsx  (8 tests) 250ms
+
+ Test Files  1 passed (1)
+      Tests  8 passed (8)
+   Start at  19:12:06
+   Duration  1.30s (transform 199ms, setup 0ms, collect 324ms, tests 250ms, environment 426ms, prepare 70ms)
+
+
+=== GATE 3: full frontend suite (candidate) ===
+ ✓ src/auth-sequencing.test.tsx  (13 tests) 218ms
+ ✓ src/store/alertPrincipalIsolation.test.tsx  (8 tests) 277ms
+ ✓ src/auth-isolation.test.tsx  (9 tests) 238ms
+ ✓ src/auth-boundaries.test.tsx  (9 tests) 178ms
+ ✓ src/auth-context.websocket.test.tsx  (12 tests) 86ms
+ ✓ src/components/AlertDetailDrawer.test.tsx  (12 tests) 489ms
+ ✓ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx  (4 tests) 200ms
+ ✓ src/api/auth.test.ts  (14 tests) 12ms
+ ✓ src/pages/Alerts.test.tsx  (7 tests) 266ms
+ ✓ src/components/Layout.copilot.test.tsx  (7 tests) 184ms
+ ✓ src/hooks/useAlertsStream.pageSize.test.tsx  (3 tests) 116ms
+ ✓ src/components/dashboard/IncidentConsole.test.tsx  (2 tests) 34ms
+ ✓ src/lib/validation/parseWebSocketAlert.test.ts  (4 tests) 5ms
+ ✓ src/components/ThreatGrid.test.tsx  (1 test) 25ms
+ Test Files  14 passed (14)
+      Tests  105 passed (105)
+   Duration  12.40s (transform 446ms, setup 0ms, collect 1.87s, tests 2.33s, environment 5.79s, prepare 741ms)
+
+=== GATE 3b: full frontend suite (baseline, untouched parent 6ff8e50) ===
+ ✓ src/auth-sequencing.test.tsx  (13 tests) 219ms
+ ✓ src/store/alertPrincipalIsolation.test.tsx  (8 tests) 283ms
+ ✓ src/auth-isolation.test.tsx  (9 tests) 238ms
+ ✓ src/auth-boundaries.test.tsx  (9 tests) 183ms
+ ✓ src/auth-context.websocket.test.tsx  (12 tests) 84ms
+ ✓ src/components/AlertDetailDrawer.test.tsx  (12 tests) 430ms
+ ✓ src/api/auth.test.ts  (14 tests) 12ms
+ ✓ src/pages/Alerts.test.tsx  (7 tests) 253ms
+ ✓ src/components/Layout.copilot.test.tsx  (7 tests) 180ms
+ ✓ src/hooks/useAlertsStream.pageSize.test.tsx  (3 tests) 23ms
+ ✓ src/components/dashboard/IncidentConsole.test.tsx  (2 tests) 33ms
+ ✓ src/lib/validation/parseWebSocketAlert.test.ts  (4 tests) 6ms
+ ✓ src/components/ThreatGrid.test.tsx  (1 test) 25ms
+ Test Files  13 passed (13)
+      Tests  101 passed (101)
+   Duration  11.58s (transform 472ms, setup 2ms, collect 1.86s, tests 1.97s, environment 5.50s, prepare 671ms)
+
+=== GATE 4: TypeScript ===
+command: npx tsc --noEmit -p tsconfig.json
+exit: 0
+output: (empty)
+
+=== GATE 5: lint ===
+command: npm run lint
+exit: 0
+
+✖ 17 problems (0 errors, 17 warnings)
+
+
+=== GATE 6: production build ===
+command: npm run build
+exit: 0
+dist/assets/index-Bxxf_cql.js                 190.21 kB │ gzip: 61.88 kB
+✓ built in 2.49s
+
+=== GATE 7: git diff --check ===
+command: git -c core.whitespace=cr-at-eol diff --check
+exit: 0 (no output)

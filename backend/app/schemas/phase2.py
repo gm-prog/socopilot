@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class IOCResponse(BaseModel):
@@ -31,6 +31,25 @@ class EnrichmentResultResponse(BaseModel):
 
 
 class AlertWorkflowUpdate(BaseModel):
+    """Workflow mutation payload for ``PATCH /api/v1/alerts/{alert_id}``.
+
+    Field semantics (omitted vs. explicit null are distinguished by
+    ``model_fields_set`` and handled by the route):
+
+    * ``lifecycle_state`` -- omitted or ``null`` leaves the state unchanged.
+      Any other value must be one of the supported lifecycle states.
+    * ``assigned_to`` -- omitted leaves the current assignee unchanged,
+      ``null`` explicitly unassigns, a user id assigns (or reassigns).
+    * ``tags`` -- omitted leaves the tags unchanged, ``null`` clears them.
+    * ``analyst_notes`` -- omitted leaves the notes unchanged, ``null``
+      clears them.
+
+    Unknown fields are rejected: a typo such as ``lifecycle_stat`` must not
+    turn into a silently ignored update that the caller believes succeeded.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
     lifecycle_state: str | None = Field(
         default=None,
         pattern="^(new|triaged|investigating|contained|resolved|false_positive)$",

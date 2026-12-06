@@ -1,0 +1,46 @@
+
+=== NC-1: a superseded session restoration cannot publish an identity
+    target: src/auth-sequencing.test.tsx :: A: a restoration that resolves after a logout does not resurrect the session
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'authenticated' to be 'unauthenticated' // Object.is equality)
+
+=== NC-2: a superseded login cannot publish a token, a principal or a state change
+    target: src/auth-sequencing.test.tsx :: C: when two logins overlap the newer one wins, even if the older response arrives last
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality)
+
+=== NC-3: login() publishes the access token only after the profile has been verified
+    target: src/auth-sequencing.test.tsx :: K: a login publishes the access token only after the profile is verified
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be null)
+
+=== NC-4: fetchWithAuth() binds the retry to the identity that issued the request
+    target: src/auth-sequencing.test.tsx :: F: a request of a superseded identity is not retried with a newer identity's token
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected [ …(2) ] to have a length of 1 but got 2)
+
+=== NC-5: a superseded cross-tab message cannot publish the token it carries
+    target: src/auth-sequencing.test.tsx :: G2: a superseded cross-tab message cannot publish an outdated token
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality)
+
+=== NC-6: the local logout closes the session without waiting for the server
+    target: src/auth-sequencing.test.tsx :: E: the local logout does not wait for the server request
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'authenticated' to be 'unauthenticated' // Object.is equality)
+
+=== NC-7: refreshAccessToken() does not publish or clear the shared state itself
+    target: src/auth-sequencing.test.tsx :: B: a refresh that resolves after a logout publishes no token and re-authenticates nobody
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be null)
+
+=== NC-8: a same-tab message only adopts the token, it does not re-verify the identity
+    target: src/auth-sequencing.test.tsx :: J: a same-tab message does not re-verify the identity and carries no credential
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 2 to be 1 // Object.is equality)
+
+=== NC-9: a cross-tab message carries no credential
+    target: src/api/auth.test.ts :: broadcasts messages without any credential
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected '{"action":"login","sequence":1,"origi…' not to contain 'super-secret-token')
+
+=== NC-11: a cross-tab identity change supersedes the in-flight work of the receiving tab
+    target: src/auth-sequencing.test.tsx :: G3: a cross-tab identity change supersedes the in-flight work of this tab
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected '' to be 'analyst-b@tenant-b.example' // Object.is equality)
+
+=== NC-10: a cross-tab message that is older than the newest one handled is dropped
+    target: src/api/auth.test.ts :: drops a cross-tab message that is older than the newest one handled
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected "spy" to be called 1 times, but got 2 times)
+
+11/11 controls behaved as expected

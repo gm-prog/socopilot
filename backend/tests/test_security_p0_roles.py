@@ -203,17 +203,52 @@ class _Spy:
         return bool(self.calls)
 
 
+class _FakeResult:
+    """Minimal stand-in for a SQLAlchemy result."""
+
+    def __init__(self, *, scalar_one_or_none=None, scalars=None):
+        self._scalar_one_or_none = scalar_one_or_none
+        self._scalars = scalars
+
+    def scalar_one_or_none(self):
+        return self._scalar_one_or_none
+
+    def scalars(self):
+        return self._scalars if self._scalars is not None else []
+
+    def all(self):
+        return self._scalars if self._scalars is not None else []
+
+
 class _FakeSession:
     """Stands in for the database session.
 
-    Only the two operations the alert-patch handler performs are implemented.
+    It models exactly the operations the alert-patch handler performs:
+
+    * the tenant-scoped alert lookup,
+    * the tenant-scoped assignee lookup,
+    * the audit row the handler appends,
+    * the flush.
+
     Anything else raises, so a handler that silently starts depending on new
     queries fails the test instead of passing on an empty result.
+
+    The doubles are stricter than a plain stub, on purpose:
+
+    * every statement the handler executes must carry the caller's tenant
+      predicate -- a query without it fails the test instead of quietly
+      returning "no rows" and looking like a clean 404;
+    * the audit row the handler appends must carry the authenticated user's
+      tenant and actor id and the canonical alert resource type, so the
+      client can never choose the identity recorded in the audit trail.
     """
 
-    def __init__(self, alert):
+    def __init__(self, alert, tenant_id, user_id):
         self._alert = alert
+        self._tenant_id = tenant_id
+        self._user_id = user_id
         self.flushed = False
+        self.audit_rows = []
 
     async def get(self, model, ident):
         return self._alert
@@ -224,8 +259,42 @@ class _FakeSession:
     async def commit(self):
         pass
 
-    async def execute(self, *args, **kwargs):
-        raise AssertionError("unexpected database access in the no-DB role suite")
+    def add(self, obj):
+        from app.db.models.audit import AuditLog
+
+        assert isinstance(obj, AuditLog), (
+            f"the workflow handler appended an unexpected object: {type(obj)!r}"
+        )
+        assert obj.tenant_id == self._tenant_id, (
+            "the audit row must carry the authenticated user's tenant"
+        )
+        assert obj.actor_id == self._user_id, (
+            "the audit row must carry the authenticated user as actor"
+        )
+        assert obj.resource_type == "normalized_alert", (
+            "normalized alerts must be audited under one canonical resource type"
+        )
+        self.audit_rows.append(obj)
+
+    async def execute(self, statement, *args, **kwargs):
+        from app.db.models.normalized_alert import NormalizedAlert
+        from app.db.models.user import User
+
+        sql = str(statement.compile(compile_kwargs={"literal_binds": True}))
+        # PostgreSQL renders a UUID literal without dashes.
+        tenant_literal = str(self._tenant_id).replace("-", "")
+        assert tenant_literal in sql.replace("-", ""), (
+            f"the handler executed a query without the caller's tenant predicate: {sql}"
+        )
+
+        entity = statement.column_descriptions[0].get("entity")
+        if entity is NormalizedAlert:
+            return _FakeResult(scalar_one_or_none=self._alert)
+        if entity is User:
+            # No assignee is offered by this double; the handler must treat
+            # that as "not found" rather than inventing one.
+            return _FakeResult(scalar_one_or_none=None, scalars=[])
+        raise AssertionError(f"unexpected database access in the no-DB role suite: {sql}")
 
 
 def _alert_detail(alert_id):
@@ -381,7 +450,9 @@ async def _client_for_role(
     * the Celery task behind document ingestion -- also the spy proving the
       handler was or was not reached;
     * ``get_db`` -- replaced with a session that only supports what the
-      alert-patch handler uses, and raises on anything else.
+      alert-patch handler uses, and raises on anything else. The double also
+      asserts that every query the handler issues is tenant-scoped and that
+      the audit row it appends carries the authenticated identity.
 
     ``get_current_user`` is overridden to supply a user with the requested
     role. That is the *inner* user loader: the real ``require_roles`` gate
@@ -437,7 +508,7 @@ async def _client_for_role(
         return user
 
     async def override_db():
-        yield _FakeSession(alert)
+        yield _FakeSession(alert, user.tenant_id, user.id)
 
     app.dependency_overrides[get_current_user] = override_user
     app.dependency_overrides[get_db] = override_db

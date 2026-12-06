@@ -1,0 +1,39 @@
+/* ---------------------------------------------------------------------------
+   Analyst alert queue (live /alerts route).
+
+   The queue is a single full-height column driven entirely by the API. The
+   prototype header statistics (fake event rates, fake analyst counts) were
+   removed with the fixture data: every number rendered here comes from a
+   backend response.
+   --------------------------------------------------------------------------- */
+.alerts-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+    min-height: 0;
+}
+
+.alerts-shell .content {
+    flex: 1;
+    min-height: 0;
+}
+
+.filter-select {
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--bd-2);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--t-1);
+    font-family: var(--ff-ui);
+    font-size: 11px;
+}
+
+.chip:disabled,
+.notes-save-btn:disabled,
+.pg-b:disabled,
+.tb-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}

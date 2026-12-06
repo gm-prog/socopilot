@@ -22,6 +22,7 @@ class AlertSummary(BaseModel):
     fingerprint: str
     time_bucket: str
     assigned_to: UUID | None = None
+    assigned_to_email: str | None = None
     tags: list[str] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
@@ -42,6 +43,48 @@ class AlertDetail(AlertSummary):
 
 class AlertListResponse(BaseModel):
     items: list[AlertSummary]
+    total: int
+    page: int
+    page_size: int
+
+
+class AssigneeResponse(BaseModel):
+    """A user who may hold an alert assignment.
+
+    Deliberately minimal: no password hash, no token, no account internals.
+    """
+
+    id: UUID
+    email: str
+    role: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AssigneeListResponse(BaseModel):
+    items: list[AssigneeResponse]
+
+
+class AuditEventResponse(BaseModel):
+    """One recorded workflow event for a normalized alert.
+
+    ``metadata`` only ever contains the sanitised, bounded representation
+    built by ``app.services.audit``; analyst note bodies and raw payloads
+    are never part of it.
+    """
+
+    id: int
+    action: str
+    resource_type: str
+    resource_id: UUID | None = None
+    actor_id: UUID | None = None
+    actor_email: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class AuditListResponse(BaseModel):
+    items: list[AuditEventResponse]
     total: int
     page: int
     page_size: int

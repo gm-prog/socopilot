@@ -1,0 +1,487 @@
+
+ RUN  v1.6.1 /tmp/m412-red/frontend
+
+stderr | src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > C: when two logins overlap the newer one wins, even if the older response arrives last
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+
+stderr | src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > D: a login that fails after a newer login succeeded does not log the newer session out
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+
+stderr | src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > K: a login publishes the access token only after the profile is verified
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+
+stderr | src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > H: a refresh of the same principal keeps the tenant-scoped state
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+
+stderr | src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > J: a same-tab message does not re-verify the identity and carries no credential
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m412-red/frontend/src/context/AuthContext.tsx:12:25)
+
+ ❯ src/auth-sequencing.test.tsx  (13 tests | 11 failed) 226ms
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > A: a restoration that resolves after a logout does not resurrect the session
+     → expected 'authenticated' to be 'unauthenticated' // Object.is equality
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > B: a refresh that resolves after a logout publishes no token and re-authenticates nobody
+     → expected 'authenticated' to be 'unauthenticated' // Object.is equality
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > C: when two logins overlap the newer one wins, even if the older response arrives last
+     → expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > D: a login that fails after a newer login succeeded does not log the newer session out
+     → expected '' to be 'analyst-b@tenant-b.example' // Object.is equality
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > E: the local logout does not wait for the server request
+     → expected 'authenticated' to be 'unauthenticated' // Object.is equality
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > F: a request of a superseded identity is not retried with a newer identity's token
+     → expected [ …(2) ] to have a length of 1 but got 2
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > G: a superseded cross-tab profile response does not publish an identity
+     → expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > G2: a superseded cross-tab message cannot publish an outdated token
+     → expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > G3: a cross-tab identity change supersedes the in-flight work of this tab
+     → expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > K: a login publishes the access token only after the profile is verified
+     → expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be null
+   ❯ src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > J: a same-tab message does not re-verify the identity and carries no credential
+     → expected 2 to be 1 // Object.is equality
+
+⎯⎯⎯⎯⎯⎯ Failed Tests 11 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > A: a restoration that resolves after a logout does not resurrect the session
+AssertionError: expected 'authenticated' to be 'unauthenticated' // Object.is equality
+
+- Expected
++ Received
+
+- unauthenticated
++ authenticated
+
+ ❯ src/auth-sequencing.test.tsx:337:26
+    335|         });
+    336| 
+    337|         expect(status()).toBe("unauthenticated");
+       |                          ^
+    338|         expect(screen.getByTestId("email").textContent).toBe("");
+    339|         expect(getStoredAccessToken()).toBeNull();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/11]⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > B: a refresh that resolves after a logout publishes no token and re-authenticates nobody
+AssertionError: expected 'authenticated' to be 'unauthenticated' // Object.is equality
+
+- Expected
++ Received
+
+- unauthenticated
++ authenticated
+
+ ❯ src/auth-sequencing.test.tsx:381:26
+    379|         });
+    380| 
+    381|         expect(status()).toBe("unauthenticated");
+       |                          ^
+    382|         expect(getStoredAccessToken()).toBeNull();
+    383|         expect(screen.getByTestId("email").textContent).toBe("");
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/11]⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > C: when two logins overlap the newer one wins, even if the older response arrives last
+AssertionError: expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality
+
+- Expected
++ Received
+
+- analyst-b@tenant-b.example
++ analyst-a@tenant-a.example
+
+ ❯ src/auth-sequencing.test.tsx:440:57
+    438| 
+    439|         // The newer login is still the published one.
+    440|         expect(screen.getByTestId("email").textContent).toBe(PROFILE_B…
+       |                                                         ^
+    441|         expect(screen.getByTestId("token").textContent).toBe(tokenB);
+    442|         expect(getStoredAccessToken()).toBe(tokenB);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/11]⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > D: a login that fails after a newer login succeeded does not log the newer session out
+AssertionError: expected '' to be 'analyst-b@tenant-b.example' // Object.is equality
+
+- Expected
++ Received
+
+- analyst-b@tenant-b.example
+
+ ❯ src/auth-sequencing.test.tsx:499:57
+    497|         // The newer session is untouched.
+    498|         expect(status()).toBe("authenticated");
+    499|         expect(screen.getByTestId("email").textContent).toBe(PROFILE_B…
+       |                                                         ^
+    500|         expect(getStoredAccessToken()).toBe(tokenB);
+    501|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/11]⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > E: the local logout does not wait for the server request
+AssertionError: expected 'authenticated' to be 'unauthenticated' // Object.is equality
+
+- Expected
++ Received
+
+- unauthenticated
++ authenticated
+
+ ❯ src/auth-sequencing.test.tsx:522:26
+    520|         });
+    521| 
+    522|         expect(status()).toBe("unauthenticated");
+       |                          ^
+    523|         expect(getStoredAccessToken()).toBeNull();
+    524|         expect(getPrincipal()).toBeNull();
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/11]⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > F: a request of a superseded identity is not retried with a newer identity's token
+AssertionError: expected [ …(2) ] to have a length of 1 but got 2
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ src/auth-sequencing.test.tsx:577:43
+    575|         // The request was not replayed -- neither with the newer prin…
+    576|         // token nor at all.
+    577|         expect(callsTo("/api/v1/alerts")).toHaveLength(1);
+       |                                           ^
+    578|     });
+    579| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/11]⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > G: a superseded cross-tab profile response does not publish an identity
+AssertionError: expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality
+
+- Expected
++ Received
+
+- analyst-b@tenant-b.example
++ analyst-a@tenant-a.example
+
+ ❯ src/auth-sequencing.test.tsx:623:57
+    621| 
+    622|         expect(status()).toBe("authenticated");
+    623|         expect(screen.getByTestId("email").textContent).toBe(PROFILE_B…
+       |                                                         ^
+    624|     });
+    625| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/11]⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > G2: a superseded cross-tab message cannot publish an outdated token
+AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+
+- Expected
++ Received
+
+- eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3OTY1Nzk2NjQsInN1YiI6ImNyb3NzLXRhYi0zIn0.signature
++ eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3OTY1Nzk2NjQsInN1YiI6ImNyb3NzLXRhYi0yIn0.signature
+
+ ❯ src/auth-sequencing.test.tsx:674:57
+    672|             await flush();
+    673|         });
+    674|         expect(screen.getByTestId("token").textContent).toBe(token3);
+       |                                                         ^
+    675|         expect(getStoredAccessToken()).toBe(token3);
+    676|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/11]⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > G3: a cross-tab identity change supersedes the in-flight work of this tab
+AssertionError: expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality
+
+- Expected
++ Received
+
+- analyst-b@tenant-b.example
++ analyst-a@tenant-a.example
+
+ ❯ src/auth-sequencing.test.tsx:717:57
+    715|             await flush();
+    716|         });
+    717|         expect(screen.getByTestId("email").textContent).toBe(PROFILE_B…
+       |                                                         ^
+    718|         expect(status()).toBe("authenticated");
+    719|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/11]⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > K: a login publishes the access token only after the profile is verified
+AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be null
+ ❯ src/auth-sequencing.test.tsx:748:40
+    746|         // in the other tabs.
+    747|         expect(callsTo("/api/v1/auth/login")).toHaveLength(1);
+    748|         expect(getStoredAccessToken()).toBeNull();
+       |                                        ^
+    749|         expect(status()).not.toBe("authenticated");
+    750| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/11]⎯
+
+ FAIL  src/auth-sequencing.test.tsx > M4.1.2 authentication operation sequencing > J: a same-tab message does not re-verify the identity and carries no credential
+AssertionError: expected 2 to be 1 // Object.is equality
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ src/auth-sequencing.test.tsx:860:30
+    858|         });
+    859|         const profileCalls = callsTo("/api/v1/auth/me").length;
+    860|         expect(profileCalls).toBe(1);
+       |                              ^
+    861| 
+    862|         // The renewal that this tab performs itself must not make the…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[11/11]⎯
+
+ Test Files  1 failed (1)
+      Tests  11 failed | 2 passed (13)
+   Start at  16:54:23
+   Duration  1.13s (transform 143ms, setup 0ms, collect 256ms, tests 226ms, environment 389ms, prepare 61ms)
+

@@ -1,0 +1,10 @@
+
+ RUN  v1.6.1 /tmp/m415-red/frontend
+
+ ✓ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx  (4 tests) 366ms
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  19:11:32
+   Duration  1.19s (transform 182ms, setup 0ms, collect 122ms, tests 366ms, environment 417ms, prepare 63ms)
+

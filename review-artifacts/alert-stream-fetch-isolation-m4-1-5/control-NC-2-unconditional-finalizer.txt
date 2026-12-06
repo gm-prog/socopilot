@@ -1,0 +1,33 @@
+
+ RUN  v1.6.1 /tmp/m415-red/frontend
+
+ ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx  (4 tests | 1 failed) 383ms
+   ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx > principal-scoped historical alert fetches > keeps the flight of the new principal alive when the old request settles
+     → expected [ { …(3) }, { …(3) }, { …(3) } ] to have a length of 2 but got 3
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 3 passed (4)
+   Start at  19:11:44
+   Duration  1.19s (transform 186ms, setup 0ms, collect 132ms, tests 383ms, environment 403ms, prepare 70ms)
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/hooks/useAlertsStream.principalFetchIsolation.test.tsx > principal-scoped historical alert fetches > keeps the flight of the new principal alive when the old request settles
+AssertionError: expected [ { …(3) }, { …(3) }, { …(3) } ] to have a length of 2 but got 3
+
+- Expected
++ Received
+
+- 2
++ 3
+
+ ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx:407:27
+    405|     // A third request would mean that the finalizer of A's request had
+    406|     // erased the slot of B's request.
+    407|     expect(alertRequests).toHaveLength(2);
+       |                           ^
+    408| 
+    409|     // -- B's response populates the queue of B ----------------------…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+

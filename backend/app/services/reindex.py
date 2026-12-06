@@ -1,0 +1,200 @@
+"""Re-indexing of alert embeddings after an embedding-profile change.
+
+An embedding profile is part of the identity of a vector: when the
+provider, the model tag, the dimension or the preprocessing changes, the
+stored vectors belong to a *different* vector space and must not be
+compared with a query of the new space.  The search endpoint refuses to
+score them (``409 index_not_ready``) instead of returning a wrong
+ranking, so the old vectors are harmless -- but the tenant has no usable
+semantic search until its alerts are embedded again.
+
+This module provides the safe way to do that:
+
+* **tenant-scoped** at every read and every write;
+* **idempotent** -- the target is the existing ``alert_embeddings`` row
+  (one row per alert, unique on ``alert_id``), so a second run over the
+  same alert overwrites the same row;
+* **resumable** -- the plan selects the alerts whose stored profile is
+  not the active one, so an interrupted run continues where it stopped;
+* **bounded** -- the work is processed in batches, and a failure of the
+  provider leaves the previous vector untouched;
+* **non-destructive** -- nothing is deleted.  A vector is replaced only
+  when its replacement is committed in the same transaction.
+
+The module deliberately contains no bulk delete and no migration: the
+re-index is an operational run, never part of an Alembic upgrade or of
+an API request.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.models.alert_embedding import AlertEmbedding
+from app.db.models.normalized_alert import NormalizedAlert
+from app.services.embedding import (
+    EmbeddingContractError,
+    EmbeddingProfile,
+    alert_document_text,
+    embed_document,
+)
+from app.vector.store import VectorStore
+
+
+@dataclass(frozen=True)
+class ReindexTarget:
+    """One alert whose stored vector does not belong to the active profile."""
+
+    tenant_id: UUID
+    alert_id: UUID
+    title: str
+    description: str | None
+
+
+@dataclass(frozen=True)
+class ReindexReport:
+    """The outcome of one re-index run."""
+
+    planned: int
+    embedded: int
+    skipped: int
+    failed: int
+
+    @property
+    def ok(self) -> bool:
+        return self.failed == 0
+
+
+def plan_reindex(
+    session: Session,
+    *,
+    profile: EmbeddingProfile,
+    tenant_id: UUID | None = None,
+    batch_size: int = 100,
+    limit: int | None = None,
+) -> list[ReindexTarget]:
+    """The alerts whose stored vector is missing or belongs to another profile.
+
+    The selection is tenant-scoped: with ``tenant_id`` the plan covers
+    exactly that tenant, without it every tenant of the deployment -- but
+    each row keeps its own tenant and is written under it.
+    """
+    if batch_size <= 0:
+        raise ValueError("the batch size must be positive")
+
+    stmt = (
+        select(
+            NormalizedAlert.id,
+            NormalizedAlert.tenant_id,
+            NormalizedAlert.title,
+            NormalizedAlert.description,
+            AlertEmbedding.model_name,
+        )
+        .outerjoin(
+            AlertEmbedding,
+            (AlertEmbedding.alert_id == NormalizedAlert.id)
+            & (AlertEmbedding.tenant_id == NormalizedAlert.tenant_id),
+        )
+        .where(
+            (AlertEmbedding.id.is_(None))
+            | (AlertEmbedding.model_name != profile.profile_id)
+        )
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(NormalizedAlert.tenant_id == tenant_id)
+    stmt = stmt.order_by(NormalizedAlert.tenant_id, NormalizedAlert.id)
+    stmt = stmt.limit(batch_size if limit is None else min(batch_size, limit))
+
+    rows = session.execute(stmt).all()
+    return [
+        ReindexTarget(
+            tenant_id=row.tenant_id,
+            alert_id=row.id,
+            title=row.title or "",
+            description=row.description,
+        )
+        for row in rows
+    ]
+
+
+def count_reindex_targets(
+    session: Session,
+    *,
+    profile: EmbeddingProfile,
+    tenant_id: UUID | None = None,
+) -> int:
+    """The number of alerts the plan would select (the dry-run estimate)."""
+    stmt = (
+        select(NormalizedAlert.id)
+        .outerjoin(
+            AlertEmbedding,
+            (AlertEmbedding.alert_id == NormalizedAlert.id)
+            & (AlertEmbedding.tenant_id == NormalizedAlert.tenant_id),
+        )
+        .where(
+            (AlertEmbedding.id.is_(None))
+            | (AlertEmbedding.model_name != profile.profile_id)
+        )
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(NormalizedAlert.tenant_id == tenant_id)
+    return len(session.execute(stmt).all())
+
+
+def reindex_batch(
+    session: Session,
+    targets: Iterable[ReindexTarget],
+    *,
+    profile: EmbeddingProfile,
+    embed=None,
+) -> ReindexReport:
+    """Embed and store the given alerts under the active profile.
+
+    ``embed`` is the embedding function (injectable for tests); by default
+    it is the canonical document embedding of the embedding service.
+
+    Every alert is processed in its own transaction: a provider failure
+    leaves the previous vector of that alert untouched, and the other
+    alerts of the batch are still processed.  The function returns the
+    report of the batch; it never deletes anything.
+    """
+    if embed is None:
+
+        def embed(text: str):  # type: ignore[misc]
+            return embed_document(text)
+
+    planned = 0
+    embedded = 0
+    skipped = 0
+    failed = 0
+
+    for target in targets:
+        planned += 1
+        text = alert_document_text(target.title, target.description)
+        try:
+            result = embed(text)
+        except EmbeddingContractError:
+            # The provider is unavailable or violated the contract.  The
+            # previous vector stays; the alert is retried by the next run.
+            failed += 1
+            continue
+
+        VectorStore().upsert(
+            session,
+            tenant_id=target.tenant_id,
+            alert_id=target.alert_id,
+            model_name=profile.profile_id,
+            vector=result.vector,
+            profile=profile,
+        )
+        session.commit()
+        embedded += 1
+
+    return ReindexReport(
+        planned=planned, embedded=embedded, skipped=skipped, failed=failed
+    )

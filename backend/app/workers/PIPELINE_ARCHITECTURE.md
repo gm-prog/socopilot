@@ -55,7 +55,7 @@ STAGE 2: PROCESSING (worker-processing)
   
   Purpose:
     - Normalize raw alert into CanonicalAlertSchema
-    - Generate embeddings via Ollama nomic-embed-text model
+    - Generate embeddings via Ollama nomic-embed-text:v1.5 model
     - Deduplicate similar alerts (fingerprinting + time bucketing)
     - Persist to NormalizedAlert table
     - Update status: queued → processing → normalized
@@ -76,11 +76,15 @@ STAGE 2: PROCESSING (worker-processing)
     }
   
   Ollama Integration:
-    - Model: nomic-embed-text (768-dimensional embeddings)
-    - Endpoint: http://ollama:11434/api/embeddings
-    - Timeout: 120s per request
-    - Uses async httpx.AsyncClient (non-blocking)
-    - Fallback: empty embedding on Ollama failure (non-fatal)
+    - Model: nomic-embed-text:v1.5 (768-dimensional embeddings, pinned)
+    - Endpoint: http://ollama:11434/api/embed (modern contract: request
+      `{"model": ..., "input": ...}`, response `{"embeddings": [[...]]}`)
+    - Preprocessing: the model's retrieval prefixes (`search_document: ` for
+      alert documents, `search_query: ` for analyst queries)
+    - Owner: app/services/embedding.py (the one canonical embedding service)
+    - Timeout: EMBEDDING_TIMEOUT_SECONDS per request
+    - Fallback: the embedding is skipped (explicitly logged) on Ollama
+      failure; no vector of an unknown space is ever written
   
   Error Handling:
     - Max 3 retries with exponential backoff (2^retries seconds)
@@ -252,12 +256,12 @@ Failed events are routed to IngestFailure table:
 EXTERNAL INTEGRATIONS
 ══════════════════════
 
-1. OLLAMA (nomic-embed-text + mistral:7b-instruct)
-   ────────────────────────────────────────────────
+1. OLLAMA (nomic-embed-text:v1.5 + mistral:7b-instruct)
+   ────────────────────────────────────────────────────
    
-   Configuration:
      - Endpoint: http://ollama:11434
-     - Models: nomic-embed-text, mistral:7b-instruct
+     - Models: nomic-embed-text:v1.5 (embeddings), mistral:7b-instruct (LLM)
+     - Timeout: EMBEDDING_TIMEOUT_SECONDS per embedding request
      - Timeout: 120s per request
    
    Health Check:
@@ -265,16 +269,20 @@ EXTERNAL INTEGRATIONS
      # Should list available models
    
    Usage in Code:
+     from app.services.embedding import embed_document, embed_query
+     document = embed_document(text)   # search_document: prefix
+     query = embed_query(text)         # search_query: prefix
+
      async with OllamaClient() as client:
-         embedding = await client.get_embedding(text)
          insights = await client.generate_insights(prompt)
    
    Fallback:
-     - Embedding failure → empty vector, logged warning
+     - Embedding failure → the embedding is skipped (logged warning); the
+       search endpoint answers 503 `embedding_unavailable`
      - LLM failure → {"error": "..."}, non-fatal
    
    Performance:
-     - nomic-embed-text: ~50ms per request (CPU)
+    - nomic-embed-text:v1.5: ~50ms per request (CPU)
      - mistral:7b-instruct: ~5-10s per request (GPU-accelerated if available)
 
 2. REDIS (Pub/Sub)

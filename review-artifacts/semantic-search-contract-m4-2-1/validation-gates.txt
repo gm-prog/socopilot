@@ -1,0 +1,152 @@
+M4.2.1 — backend validation gates (semantic search embedding contract)
+======================================================================
+
+Everything below was executed in the Arena sandbox on 2026-12-06.  The
+raw console output of the two runs is kept verbatim:
+
+  validation-gates-baseline.txt   the pristine parent + the new test files
+  validation-gates-candidate.txt  the candidate (this change)
+
+The harness itself is `validation-gates.sh` (in this directory).  It
+mirrors the backend job of `.github/workflows/ci.yml`: the release-gating
+suites run as SEPARATE steps against a disposable PostgreSQL, each with
+the schema migrated to head first.
+
+Environment of the runs
+-----------------------
+
+  interpreter        /tmp/m421-venv/bin/python  -- Python 3.11.2
+                     (backend/pyproject.toml: requires-python = ">=3.11";
+                      the CI backend job runs Python 3.12 -- the hosted CI
+                      run on the new head is the authority for 3.12)
+  database           PostgreSQL with pgvector, bundled by the `pgserver`
+                     package, 127.0.0.1:5433, data directory /tmp/m421-pgdata
+                     (disposable; NOT a production database)
+  schema             `python -m alembic upgrade head` -> head e7c2a91b4d30
+                     (the repository's migration head at the parent)
+  Ollama             NOT REACHABLE (http://localhost:11434 -> http_code=000,
+                     curl exit 7).  No model, no digest, no dimension, no
+                     latency of a real model was observed.  The real-model
+                     check is NOT RUN.
+  Docker             not installed
+  Redis              not reachable
+  secret             SECRET_KEY=ci-test-secret-key-0123456789abcdef,
+                     APP_ENV=test  (the disposable CI value of the workflow)
+
+Deviation from the CI workflow (disclosed, no product code involved)
+-------------------------------------------------------------------
+
+The public schema is dropped and recreated before every DB-backed step,
+and the schema is migrated to head again.  Reason: the repository's
+DB-backed suites drop every table at teardown
+(`backend/tests/test_alert_workflow_db.py:89`,
+`backend/tests/test_security_p0_db.py:92` -> `Base.metadata.drop_all`),
+while `alembic_version` survives; in CI the first `alembic upgrade head`
+runs in the enrichment step -- after those suites -- and therefore
+rebuilds the schema from scratch.  In a local sandbox the version table
+already exists, so the upgrade becomes a no-op and the following step
+would see an empty database.  The reset makes every step independent and
+reproducible.
+
+`TEST_DATABASE_URL` uses the generic `postgresql://` scheme, exactly as
+the CI enrichment step does: the migration-parity test copies it into
+`DATABASE_URL` for a subprocess `alembic upgrade head`, and the settings
+upgrade a generic scheme to the async driver
+(`backend/app/core/config.py`, `database_url`).
+
+
+The steps
+---------
+
+STEP                            BASELINE (parent)                 CANDIDATE
+01  pytest -q (no database)     EXIT 1                            EXIT 0
+                               39 failed, 318 passed,           357 passed,
+                               169 skipped, 3 warnings           169 skipped,
+                               in 12.08 s                       3 warnings
+                                                            in 6.20 s
+02  export_openapi.py --check   EXIT 0                            EXIT 0
+02b export_openapi determinism  EXIT 0 (byte-identical)           EXIT 0
+03  test_security_p0_db.py      EXIT 0   26 passed               EXIT 0   26 passed
+04  test_alert_workflow_db.py   EXIT 0   39 passed               EXIT 0   39 passed
+    + _concurrency.py
+05  test_worker_db_config.py    EXIT 0   22 passed               EXIT 0   22 passed
+    + _session_lifecycle.py            1 warning                     1 warning
+06  test_enrichment_recovery.py EXIT 0   56 passed               EXIT 0   56 passed
+    + _migration.py                   2 warnings                    2 warnings
+    + test_model_migration_parity.py
+07  test_tenant_search_isolation EXIT 0   7 passed                EXIT 0   7 passed
+08  test_embedding_contract.py  EXIT 1   39 failed, 3 passed      EXIT 0   42 passed
+09  test_embedding_reindex_db.py EXIT 1  6 failed                EXIT 0   6 passed
+10  scripts/reindex_embeddings.py --dry-run
+                                EXIT 1 (the command does not      EXIT 0
+                                exist at the parent)             (writes nothing)
+11  test_enrichment_real_broker.py
+                                EXIT 0   8 skipped               EXIT 0   8 skipped
+                                (no Redis in the sandbox;       (same)
+                                 CI marks this step
+                                 continue-on-error)
+
+GATE RESULT (baseline):  A_STEP_FAILED   -- only the new suites fail
+GATE RESULT (candidate): ALL_STEPS_PASSED
+
+
+What the baseline proves
+------------------------
+
+* Every pre-existing suite passes **unchanged** at the pinned parent,
+  with the new test files present: the P0 tenant-isolation suite (26),
+  the analyst alert workflow and its concurrency suite (39), the worker
+  DB suites (22), the enrichment recovery / migration / parity battery
+  (56) and the tenant semantic-search isolation suite (7).
+* The only failures at the parent are the two **new** suites: the
+  embedding-contract suite (39 failed, 3 passed) and the re-index suite
+  (6 failed), plus the re-index command that does not exist yet.
+* The tenant-isolation suite is byte-identical to the parent -- it was
+  not modified, and it still passes (7 passed) with the new scoring
+  rules.
+
+Warnings and skips (candidate)
+-------------------------------
+
+* `PytestDeprecationWarning: The configuration option
+  "asyncio_default_fixture_loop_scope" is unset.` -- emitted by
+  pytest-asyncio in every step; pre-existing, not caused by this change.
+* `static_dir_missing directory=.../backend/app/static` -- emitted by the
+  OpenAPI export in the test environment; pre-existing.
+* `DeprecationWarning: 'caller' is deprecated in Python 3.7+, use
+  'caller_' instead` (Celery) and the `task_routes` deprecation notice in
+  the worker step -- pre-existing.
+* 169 skipped tests in the database-less step: the DB-backed modules skip
+  themselves without `TEST_DATABASE_URL` (the same behaviour as the CI
+  "Backend tests" step).  Six of them are the new re-index module.
+* 8 skipped tests in step 11: the real-broker suite requires a REAL
+  Redis (`REAL_BROKER_TEST_URL`); no Redis is reachable in the sandbox.
+  This is a skip, never counted as a pass -- and CI marks that step
+  `continue-on-error` as well.
+
+NOT RUN (explicitly)
+---------------------
+
+* The real-model check (Ollama version, exact tag/digest, vector
+  dimensions, document/query inputs, cosine ranking, latency): **NOT
+  RUN** -- no Ollama instance, no Docker, no network access to a model
+  registry.  No claim about model quality, digest or runtime behaviour
+  is made anywhere in this change.
+* The hosted GitHub Actions run on the new head: it does not exist yet --
+  the branch is pushed without a pull request, and the PR is created and
+  merged by the user.  The run of the parent commit
+  (`47692047448`, backend job green) is **not** a validation of the
+  candidate.
+
+
+Focused runs (raw output in this directory)
+-------------------------------------------
+
+  red-run-b2192d8.txt     the embedding-contract suite on the pristine
+                          parent b2192d83 -- 39 failed, 3 passed
+  green-run-candidate.txt the embedding-contract suite on the candidate
+                          -- 42 passed
+  green-run-reindex.txt   the re-index suite on the candidate -- 6 passed
+  green-run-full-suite.txt the whole database-less suite on the candidate
+                          -- 357 passed, 169 skipped
+  negative-controls/      the four mutation controls and their output

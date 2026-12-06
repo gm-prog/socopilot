@@ -65,7 +65,35 @@ class Settings(BaseSettings):
 
     ollama_host: str = Field(default="http://localhost:11434", alias="OLLAMA_HOST")
     ollama_llm_model: str = Field(default="mistral:7b-instruct", alias="OLLAMA_LLM_MODEL")
-    ollama_embed_model: str = Field(default="nomic-embed-text", alias="OLLAMA_EMBED_MODEL")
+    # The embedding model is pinned exactly: the tag is part of the
+    # identity of the vector space, so a different tag is a different
+    # (incompatible) profile and forces a re-index.
+    ollama_embed_model: str = Field(
+        default="nomic-embed-text:v1.5", alias="OLLAMA_EMBED_MODEL"
+    )
+    # The dimension of the configured embedding model. `None` means "use the
+    # dimension documented for the configured model family"; a model family
+    # without a documented dimension has to be configured explicitly here,
+    # because guessing it would create a second, incompatible vector space.
+    embedding_dimensions: int | None = Field(default=None, alias="EMBEDDING_DIMENSIONS")
+    # The maximum number of characters that are handed to the embedding
+    # provider. The same bound applies to alert documents and to analyst
+    # queries, so the two paths cannot drift apart.
+    embedding_max_input_chars: int = Field(
+        default=8000, alias="EMBEDDING_MAX_INPUT_CHARS"
+    )
+    # The timeout of one embedding request.
+    embedding_timeout_seconds: float = Field(
+        default=30.0, alias="EMBEDDING_TIMEOUT_SECONDS"
+    )
+    # The maximum number of characters an analyst query may have.
+    semantic_search_max_query_chars: int = Field(
+        default=2000, alias="SEMANTIC_SEARCH_MAX_QUERY_CHARS"
+    )
+    # The maximum number of results one semantic search may return.
+    semantic_search_max_limit: int = Field(
+        default=50, alias="SEMANTIC_SEARCH_MAX_LIMIT"
+    )
 
     elasticsearch_enabled: bool = Field(default=False, alias="ELASTICSEARCH_ENABLED")
     elasticsearch_url: str = Field(default="http://opensearch:9200", alias="ELASTICSEARCH_URL")

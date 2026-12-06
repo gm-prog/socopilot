@@ -1,0 +1,245 @@
+"""Re-index strategy tests (M4.2.1) -- database backed.
+
+The re-index is the operational answer to an embedding-profile change:
+the stored vectors of a tenant belong to the old vector space, and the
+search endpoint refuses to score them (``409 index_not_ready``) until the
+alerts are embedded again.
+
+These tests require a disposable PostgreSQL with the schema migrated
+(``TEST_DATABASE_URL``).  Without it the module is skipped -- a skipped
+test is never reported as a pass.  The gate harness runs this module in
+its own step, like the CI job does for the other DB-backed suites.
+
+The provider is replaced by an injected embedding function: no model is
+contacted, so the tests prove the *strategy* (tenant scoping, idempotence,
+resumability, the preserved previous vector), not the model quality.
+"""
+
+import os
+import sys
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+
+os.environ.setdefault("SECRET_KEY", "ci-test-secret-key-0123456789abcdef")
+os.environ.setdefault("APP_ENV", "test")
+
+BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+
+pytestmark = [
+    pytest.mark.skipif(
+        not os.environ.get("TEST_DATABASE_URL"),
+        reason="requires TEST_DATABASE_URL (disposable PostgreSQL with migrations applied)",
+    ),
+]
+
+
+@pytest.fixture(scope="module")
+def sync_session():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine(os.environ["TEST_DATABASE_URL"])
+    Session = sessionmaker(bind=engine, expire_on_commit=False)
+    with Session() as session:
+        yield session
+    engine.dispose()
+
+
+@pytest.fixture
+def tenant_pair(sync_session):
+    """Two tenants with two alerts each and one stored embedding each."""
+    from app.db.models.alert_embedding import AlertEmbedding
+    from app.db.models.normalized_alert import NormalizedAlert
+    from app.db.models.tenant import Tenant
+
+    ta, tb = uuid4(), uuid4()
+    now = datetime.now(UTC)
+    sync_session.add(Tenant(id=ta, name=f"reindex-a-{ta.hex[:8]}"))
+    sync_session.add(Tenant(id=tb, name=f"reindex-b-{tb.hex[:8]}"))
+    sync_session.flush()
+
+    alerts = []
+    for tenant in (ta, tb):
+        for index in range(2):
+            alert = NormalizedAlert(
+                id=uuid4(),
+                tenant_id=tenant,
+                fingerprint=f"fp-{uuid4().hex[:8]}",
+                time_bucket="2026-12-01T10:00:00Z",
+                source="siem",
+                title=f"Alert {index} of tenant {tenant.hex[:6]}",
+                description="suspicious powershell execution",
+                severity="high",
+                status="NORMALIZED",
+                detected_at=now,
+                normalized_payload={},
+                lifecycle_state="new",
+                tags=[],
+            )
+            sync_session.add(alert)
+            sync_session.flush()
+            # A stored vector of the *old* profile.
+            sync_session.add(
+                AlertEmbedding(
+                    id=uuid4(),
+                    tenant_id=tenant,
+                    alert_id=alert.id,
+                    model_name="legacy-profile:all-MiniLM-L6-v2:384:none:8000",
+                    vector=[0.1, 0.2, 0.3],
+                    text_source=None,
+                )
+            )
+            alerts.append(alert)
+    sync_session.commit()
+    yield ta, tb, alerts
+    for alert in alerts:
+        sync_session.query(AlertEmbedding).filter(
+            AlertEmbedding.alert_id == alert.id
+        ).delete()
+    for alert in alerts:
+        sync_session.delete(alert)
+    sync_session.query(Tenant).filter(Tenant.id.in_([ta, tb])).delete()
+    sync_session.commit()
+
+
+def _profile(model: str = "nomic-embed-text:v1.5", dimensions: int = 3):
+    from app.services.embedding import resolve_profile
+
+    return resolve_profile(model, dimensions)
+
+
+def _embedding_stub(vector):
+    """An embedding function that returns a fixed vector."""
+    from app.services.embedding import EmbeddingResult
+
+    def _embed(text):
+        return EmbeddingResult(vector=list(vector), profile=None, purpose="document")
+
+    return _embed
+
+
+def test_the_plan_selects_the_alerts_of_another_profile(sync_session, tenant_pair):
+    from app.services.reindex import plan_reindex
+
+    ta, tb, _ = tenant_pair
+    profile = _profile()
+
+    targets = plan_reindex(sync_session, profile=profile, batch_size=100)
+
+    assert len(targets) == 4
+    assert {t.tenant_id for t in targets} == {ta, tb}
+
+
+def test_the_plan_is_tenant_scoped(sync_session, tenant_pair):
+    from app.services.reindex import plan_reindex
+
+    ta, tb, _ = tenant_pair
+    profile = _profile()
+
+    targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+
+    assert len(targets) == 2
+    assert {t.tenant_id for t in targets} == {ta}
+
+
+def test_the_run_is_idempotent_and_replaces_the_stored_vector(sync_session, tenant_pair):
+    from app.db.models.alert_embedding import AlertEmbedding
+    from app.services.reindex import plan_reindex, reindex_batch
+
+    ta, tb, alerts = tenant_pair
+    profile = _profile()
+
+    targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+    report = reindex_batch(
+        sync_session, targets, profile=profile, embed=_embedding_stub([1.0, 0.0, 0.0])
+    )
+    assert report.embedded == 2
+    assert report.failed == 0
+
+    rows = (
+        sync_session.query(AlertEmbedding)
+        .filter(AlertEmbedding.tenant_id == ta)
+        .all()
+    )
+    assert len(rows) == 2, "the run must not create a second row per alert"
+    for row in rows:
+        assert row.model_name == profile.profile_id
+        assert list(row.vector) == [1.0, 0.0, 0.0]
+
+    # The plan is empty now: a second run has nothing to do.
+    again = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+    assert again == []
+
+    # Running the second time changes nothing.
+    report = reindex_batch(
+        sync_session, again, profile=profile, embed=_embedding_stub([0.0, 1.0, 0.0])
+    )
+    assert report.planned == 0
+    assert report.embedded == 0
+
+
+def test_the_run_never_touches_another_tenant(sync_session, tenant_pair):
+    from app.db.models.alert_embedding import AlertEmbedding
+    from app.services.reindex import plan_reindex, reindex_batch
+
+    ta, tb, _ = tenant_pair
+    profile = _profile()
+
+    targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+    reindex_batch(
+        sync_session, targets, profile=profile, embed=_embedding_stub([1.0, 0.0, 0.0])
+    )
+
+    other = (
+        sync_session.query(AlertEmbedding)
+        .filter(AlertEmbedding.tenant_id == tb)
+        .all()
+    )
+    assert len(other) == 2
+    for row in other:
+        assert row.model_name == "legacy-profile:all-MiniLM-L6-v2:384:none:8000"
+        assert list(row.vector) == [0.1, 0.2, 0.3]
+
+
+def test_a_failing_provider_keeps_the_previous_vector(sync_session, tenant_pair):
+    from app.db.models.alert_embedding import AlertEmbedding
+    from app.services.embedding import EmbeddingUnavailableError
+    from app.services.reindex import plan_reindex, reindex_batch
+
+    ta, tb, _ = tenant_pair
+    profile = _profile()
+
+    def _broken(text):
+        raise EmbeddingUnavailableError("the provider is unreachable")
+
+    targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+    report = reindex_batch(sync_session, targets, profile=profile, embed=_broken)
+
+    assert report.failed == 2
+    assert report.embedded == 0
+
+    rows = (
+        sync_session.query(AlertEmbedding)
+        .filter(AlertEmbedding.tenant_id == ta)
+        .all()
+    )
+    for row in rows:
+        # The previous vector is still there: a failed re-index destroys
+        # nothing, and the next run retries the alert.
+        assert row.model_name == "legacy-profile:all-MiniLM-L6-v2:384:none:8000"
+        assert list(row.vector) == [0.1, 0.2, 0.3]
+
+
+def test_the_estimate_matches_the_plan(sync_session, tenant_pair):
+    from app.services.reindex import count_reindex_targets, plan_reindex
+
+    ta, tb, _ = tenant_pair
+    profile = _profile()
+
+    estimate = count_reindex_targets(sync_session, profile=profile, tenant_id=ta)
+    targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+    assert estimate == len(targets) == 2

@@ -1,0 +1,1732 @@
+/tmp/m421-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+FFFFFFFFFFFFFFFFFFFFFFFFFFF.FFFF.FFF.FFFFF                               [100%]
+=================================== FAILURES ===================================
+________________ test_embed_request_uses_the_modern_input_field ________________
+
+    def test_embed_request_uses_the_modern_input_field():
+        """POST /api/embed takes ``input``; ``prompt`` is the legacy field."""
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:95: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+_______________ test_embed_request_carries_the_configured_model ________________
+
+    def test_embed_request_carries_the_configured_model():
+>       profile = _profile("nomic-embed-text:v1.5", 4)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:112: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+________________ test_embed_response_is_parsed_from_embeddings _________________
+
+    def test_embed_response_is_parsed_from_embeddings():
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:127: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+______________ test_legacy_single_embedding_response_is_rejected _______________
+
+    def test_legacy_single_embedding_response_is_rejected():
+        """The legacy /api/embeddings shape must not be accepted silently."""
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:140: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+________ test_invalid_embed_payloads_are_rejected[no-embeddings-field] _________
+
+payload = {}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({}, id="no-embeddings-field"),
+            pytest.param({"embeddings": []}, id="empty-embeddings-list"),
+            pytest.param(
+                {"embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]},
+                id="two-embeddings-for-one-input",
+            ),
+            pytest.param({"embeddings": "not-a-list"}, id="embeddings-not-a-list"),
+            pytest.param({"embeddings": [[]]}, id="empty-vector"),
+            pytest.param({"embeddings": [[0.1, 0.2, 0.3]]}, id="wrong-dimension"),
+            pytest.param({"embeddings": [["a", "b", "c", "d"]]}, id="non-numeric"),
+            pytest.param({"embeddings": [[True, False, True, False]]}, id="boolean-values"),
+            pytest.param({"embeddings": [[float("nan")] * 4]}, id="nan"),
+            pytest.param({"embeddings": [[float("inf")] * 4]}, id="infinity"),
+        ],
+    )
+    def test_invalid_embed_payloads_are_rejected(payload):
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+_______ test_invalid_embed_payloads_are_rejected[empty-embeddings-list] ________
+
+payload = {'embeddings': []}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({}, id="no-embeddings-field"),
+            pytest.param({"embeddings": []}, id="empty-embeddings-list"),
+            pytest.param(
+                {"embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]},
+                id="two-embeddings-for-one-input",
+            ),
+            pytest.param({"embeddings": "not-a-list"}, id="embeddings-not-a-list"),
+            pytest.param({"embeddings": [[]]}, id="empty-vector"),
+            pytest.param({"embeddings": [[0.1, 0.2, 0.3]]}, id="wrong-dimension"),
+            pytest.param({"embeddings": [["a", "b", "c", "d"]]}, id="non-numeric"),
+            pytest.param({"embeddings": [[True, False, True, False]]}, id="boolean-values"),
+            pytest.param({"embeddings": [[float("nan")] * 4]}, id="nan"),
+            pytest.param({"embeddings": [[float("inf")] * 4]}, id="infinity"),
+        ],
+    )
+    def test_invalid_embed_payloads_are_rejected(payload):
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+____ test_invalid_embed_payloads_are_rejected[two-embeddings-for-one-input] ____
+
+payload = {'embeddings': [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({}, id="no-embeddings-field"),
+            pytest.param({"embeddings": []}, id="empty-embeddings-list"),
+            pytest.param(
+                {"embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]},
+                id="two-embeddings-for-one-input",
+            ),
+            pytest.param({"embeddings": "not-a-list"}, id="embeddings-not-a-list"),
+            pytest.param({"embeddings": [[]]}, id="empty-vector"),
+            pytest.param({"embeddings": [[0.1, 0.2, 0.3]]}, id="wrong-dimension"),
+            pytest.param({"embeddings": [["a", "b", "c", "d"]]}, id="non-numeric"),
+            pytest.param({"embeddings": [[True, False, True, False]]}, id="boolean-values"),
+            pytest.param({"embeddings": [[float("nan")] * 4]}, id="nan"),
+            pytest.param({"embeddings": [[float("inf")] * 4]}, id="infinity"),
+        ],
+    )
+    def test_invalid_embed_payloads_are_rejected(payload):
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+_______ test_invalid_embed_payloads_are_rejected[embeddings-not-a-list] ________
+
+payload = {'embeddings': 'not-a-list'}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({}, id="no-embeddings-field"),
+            pytest.param({"embeddings": []}, id="empty-embeddings-list"),
+            pytest.param(
+                {"embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]},
+                id="two-embeddings-for-one-input",
+            ),
+            pytest.param({"embeddings": "not-a-list"}, id="embeddings-not-a-list"),
+            pytest.param({"embeddings": [[]]}, id="empty-vector"),
+            pytest.param({"embeddings": [[0.1, 0.2, 0.3]]}, id="wrong-dimension"),
+            pytest.param({"embeddings": [["a", "b", "c", "d"]]}, id="non-numeric"),
+            pytest.param({"embeddings": [[True, False, True, False]]}, id="boolean-values"),
+            pytest.param({"embeddings": [[float("nan")] * 4]}, id="nan"),
+            pytest.param({"embeddings": [[float("inf")] * 4]}, id="infinity"),
+        ],
+    )
+    def test_invalid_embed_payloads_are_rejected(payload):
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+____________ test_invalid_embed_payloads_are_rejected[empty-vector] ____________
+
+payload = {'embeddings': [[]]}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({}, id="no-embeddings-field"),
+            pytest.param({"embeddings": []}, id="empty-embeddings-list"),
+            pytest.param(
+                {"embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]},
+                id="two-embeddings-for-one-input",
+            ),
+            pytest.param({"embeddings": "not-a-list"}, id="embeddings-not-a-list"),
+            pytest.param({"embeddings": [[]]}, id="empty-vector"),
+            pytest.param({"embeddings": [[0.1, 0.2, 0.3]]}, id="wrong-dimension"),
+            pytest.param({"embeddings": [["a", "b", "c", "d"]]}, id="non-numeric"),
+            pytest.param({"embeddings": [[True, False, True, False]]}, id="boolean-values"),
+            pytest.param({"embeddings": [[float("nan")] * 4]}, id="nan"),
+            pytest.param({"embeddings": [[float("inf")] * 4]}, id="infinity"),
+        ],
+    )
+    def test_invalid_embed_payloads_are_rejected(payload):
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+__________ test_invalid_embed_payloads_are_rejected[wrong-dimension] ___________
+
+payload = {'embeddings': [[0.1, 0.2, 0.3]]}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({}, id="no-embeddings-field"),
+            pytest.param({"embeddings": []}, id="empty-embeddings-list"),
+            pytest.param(
+                {"embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]},
+                id="two-embeddings-for-one-input",
+            ),
+            pytest.param({"embeddings": "not-a-list"}, id="embeddings-not-a-list"),
+            pytest.param({"embeddings": [[]]}, id="empty-vector"),
+            pytest.param({"embeddings": [[0.1, 0.2, 0.3]]}, id="wrong-dimension"),
+            pytest.param({"embeddings": [["a", "b", "c", "d"]]}, id="non-numeric"),
+            pytest.param({"embeddings": [[True, False, True, False]]}, id="boolean-values"),
+            pytest.param({"embeddings": [[float("nan")] * 4]}, id="nan"),
+            pytest.param({"embeddings": [[float("inf")] * 4]}, id="infinity"),
+        ],
+    )
+    def test_invalid_embed_payloads_are_rejected(payload):
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+____________ test_invalid_embed_payloads_are_rejected[non-numeric] _____________
+
+payload = {'embeddings': [['a', 'b', 'c', 'd']]}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({}, id="no-embeddings-field"),
+            pytest.param({"embeddings": []}, id="empty-embeddings-list"),
+            pytest.param(
+                {"embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]},
+                id="two-embeddings-for-one-input",
+            ),
+            pytest.param({"embeddings": "not-a-list"}, id="embeddings-not-a-list"),
+            pytest.param({"embeddings": [[]]}, id="empty-vector"),
+            pytest.param({"embeddings": [[0.1, 0.2, 0.3]]}, id="wrong-dimension"),
+            pytest.param({"embeddings": [["a", "b", "c", "d"]]}, id="non-numeric"),
+            pytest.param({"embeddings": [[True, False, True, False]]}, id="boolean-values"),
+            pytest.param({"embeddings": [[float("nan")] * 4]}, id="nan"),
+            pytest.param({"embeddings": [[float("inf")] * 4]}, id="infinity"),
+        ],
+    )
+    def test_invalid_embed_payloads_are_rejected(payload):
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+___________ test_invalid_embed_payloads_are_rejected[boolean-values] ___________
+
+payload = {'embeddings': [[True, False, True, False]]}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({}, id="no-embeddings-field"),
+            pytest.param({"embeddings": []}, id="empty-embeddings-list"),
+            pytest.param(
+                {"embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]},
+                id="two-embeddings-for-one-input",
+            ),
+            pytest.param({"embeddings": "not-a-list"}, id="embeddings-not-a-list"),
+            pytest.param({"embeddings": [[]]}, id="empty-vector"),
+            pytest.param({"embeddings": [[0.1, 0.2, 0.3]]}, id="wrong-dimension"),
+            pytest.param({"embeddings": [["a", "b", "c", "d"]]}, id="non-numeric"),
+            pytest.param({"embeddings": [[True, False, True, False]]}, id="boolean-values"),
+            pytest.param({"embeddings": [[float("nan")] * 4]}, id="nan"),
+            pytest.param({"embeddings": [[float("inf")] * 4]}, id="infinity"),
+        ],
+    )
+    def test_invalid_embed_payloads_are_rejected(payload):
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+________________ test_invalid_embed_payloads_are_rejected[nan] _________________
+
+payload = {'embeddings': [[nan, nan, nan, nan]]}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({}, id="no-embeddings-field"),
+            pytest.param({"embeddings": []}, id="empty-embeddings-list"),
+            pytest.param(
+                {"embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]},
+                id="two-embeddings-for-one-input",
+            ),
+            pytest.param({"embeddings": "not-a-list"}, id="embeddings-not-a-list"),
+            pytest.param({"embeddings": [[]]}, id="empty-vector"),
+            pytest.param({"embeddings": [[0.1, 0.2, 0.3]]}, id="wrong-dimension"),
+            pytest.param({"embeddings": [["a", "b", "c", "d"]]}, id="non-numeric"),
+            pytest.param({"embeddings": [[True, False, True, False]]}, id="boolean-values"),
+            pytest.param({"embeddings": [[float("nan")] * 4]}, id="nan"),
+            pytest.param({"embeddings": [[float("inf")] * 4]}, id="infinity"),
+        ],
+    )
+    def test_invalid_embed_payloads_are_rejected(payload):
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+______________ test_invalid_embed_payloads_are_rejected[infinity] ______________
+
+payload = {'embeddings': [[inf, inf, inf, inf]]}
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            pytest.param({}, id="no-embeddings-field"),
+            pytest.param({"embeddings": []}, id="empty-embeddings-list"),
+            pytest.param(
+                {"embeddings": [[0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7, 0.8]]},
+                id="two-embeddings-for-one-input",
+            ),
+            pytest.param({"embeddings": "not-a-list"}, id="embeddings-not-a-list"),
+            pytest.param({"embeddings": [[]]}, id="empty-vector"),
+            pytest.param({"embeddings": [[0.1, 0.2, 0.3]]}, id="wrong-dimension"),
+            pytest.param({"embeddings": [["a", "b", "c", "d"]]}, id="non-numeric"),
+            pytest.param({"embeddings": [[True, False, True, False]]}, id="boolean-values"),
+            pytest.param({"embeddings": [[float("nan")] * 4]}, id="nan"),
+            pytest.param({"embeddings": [[float("inf")] * 4]}, id="infinity"),
+        ],
+    )
+    def test_invalid_embed_payloads_are_rejected(payload):
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:169: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+______________ test_embed_response_error_is_not_an_unavailability ______________
+
+    def test_embed_response_error_is_not_an_unavailability():
+        """A malformed payload is a contract violation, not a transport outage."""
+>       profile = _profile()
+                  ^^^^^^^^^^
+
+tests/test_embedding_contract.py:181: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+_________________ test_document_and_query_use_the_same_profile _________________
+
+    def test_document_and_query_use_the_same_profile():
+>       document = _require("resolve_profile")("nomic-embed-text", 4)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:198: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+_______________ test_profile_identity_separates_different_models _______________
+
+    def test_profile_identity_separates_different_models():
+>       a = _require("resolve_profile")("nomic-embed-text", 4)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:209: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+_____________ test_profile_identity_separates_different_dimensions _____________
+
+    def test_profile_identity_separates_different_dimensions():
+>       a = _require("resolve_profile")("nomic-embed-text", 4)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:215: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+___________ test_profile_identity_separates_different_preprocessing ____________
+
+    def test_profile_identity_separates_different_preprocessing():
+>       a = _require("resolve_profile")("nomic-embed-text", 4)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:221: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+_________ test_only_one_module_owns_the_ollama_embedding_wire_contract _________
+
+    def test_only_one_module_owns_the_ollama_embedding_wire_contract():
+        """The wire contract lives in exactly one place.
+    
+        A second copy of the request/response handling is how the document
+        path and the query path drift apart in the first place.
+        """
+        import pathlib
+    
+        app_dir = pathlib.Path(BACKEND_DIR) / "app"
+        owners = []
+        for path in app_dir.rglob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            if "/api/embed" in text and "/api/embeddings" not in text:
+                owners.append(str(path.relative_to(app_dir)))
+>       assert owners == ["services/embedding.py"], (
+            "the Ollama embedding wire contract must be owned by exactly one "
+            f"module (app/services/embedding.py); found: {owners}"
+        )
+E       AssertionError: the Ollama embedding wire contract must be owned by exactly one module (app/services/embedding.py); found: ['workers/tasks/phase2.py']
+E       assert ['workers/tasks/phase2.py'] == ['services/embedding.py']
+E         
+E         At index 0 diff: 'workers/tasks/phase2.py' != 'services/embedding.py'
+E         Use -v to get more diff
+
+tests/test_embedding_contract.py:240: AssertionError
+__________ test_no_module_still_calls_the_legacy_embeddings_endpoint ___________
+
+    def test_no_module_still_calls_the_legacy_embeddings_endpoint():
+        import pathlib
+    
+        app_dir = pathlib.Path(BACKEND_DIR) / "app"
+        legacy = [
+            str(path.relative_to(app_dir))
+            for path in app_dir.rglob("*.py")
+            if "/api/embeddings" in path.read_text(encoding="utf-8")
+        ]
+>       assert legacy == [], (
+            "the superseded /api/embeddings endpoint must not be used any more: "
+            f"{legacy}"
+        )
+E       AssertionError: the superseded /api/embeddings endpoint must not be used any more: ['services/ollama_client.py']
+E       assert ['services/ollama_client.py'] == []
+E         
+E         Left contains one more item: 'services/ollama_client.py'
+E         Use -v to get more diff
+
+tests/test_embedding_contract.py:255: AssertionError
+__________ test_nomic_document_input_uses_the_search_document_prefix ___________
+
+    def test_nomic_document_input_uses_the_search_document_prefix():
+>       profile = _profile("nomic-embed-text:v1.5", 4)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:267: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+_____________ test_nomic_query_input_uses_the_search_query_prefix ______________
+
+    def test_nomic_query_input_uses_the_search_query_prefix():
+>       profile = _profile("nomic-embed-text:v1.5", 4)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:283: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+______________ test_document_and_query_prefixes_differ_for_nomic _______________
+
+    def test_document_and_query_prefixes_differ_for_nomic():
+>       profile = _profile("nomic-embed-text:v1.5", 4)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:299: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+__________________ test_an_unknown_model_gets_no_nomic_prefix __________________
+
+    def test_an_unknown_model_gets_no_nomic_prefix():
+        """Nomic prefixes must not be applied to an arbitrary model."""
+>       profile = _require("resolve_profile")("some-other-model", 4)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:307: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+________ test_an_unknown_model_without_explicit_dimensions_is_rejected _________
+
+    def test_an_unknown_model_without_explicit_dimensions_is_rejected():
+        """An unknown model has no documented dimension: the server must not guess."""
+>       with pytest.raises(_require("EmbeddingContractError")):
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:314: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'EmbeddingContractError'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'EmbeddingContractError': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'EmbeddingContractError')
+
+tests/test_embedding_contract.py:58: AssertionError
+_____________ test_cosine_similarity_rejects_a_dimension_mismatch ______________
+
+    def test_cosine_similarity_rejects_a_dimension_mismatch():
+        """A vector-space incompatibility is not a score of zero."""
+        from app.vector.store import _cosine_similarity
+    
+>       with pytest.raises(ValueError):
+E       Failed: DID NOT RAISE ValueError
+
+tests/test_embedding_contract.py:327: Failed
+_______________ test_equal_scores_are_ordered_deterministically ________________
+
+    def test_equal_scores_are_ordered_deterministically():
+        """Two alerts with the same score keep a stable, reproducible order.
+    
+        The secondary key is the alert id, so the same index always produces
+        the same ranking -- an analyst who repeats a search sees the same
+        order.
+        """
+>       from app.vector.store import score_candidates
+E       ImportError: cannot import name 'score_candidates' from 'app.vector.store' (/home/user/socopilot/backend/app/vector/store.py)
+
+tests/test_embedding_contract.py:345: ImportError
+_______________ test_an_incompatible_vector_is_not_scored_at_all _______________
+
+    def test_an_incompatible_vector_is_not_scored_at_all():
+        """A vector of another space is dropped, not scored as 0.0."""
+>       from app.vector.store import score_candidates
+E       ImportError: cannot import name 'score_candidates' from 'app.vector.store' (/home/user/socopilot/backend/app/vector/store.py)
+
+tests/test_embedding_contract.py:373: ImportError
+______ test_a_vector_of_another_dimension_does_not_participate_in_ranking ______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31ca5cf290>
+
+    async def test_a_vector_of_another_dimension_does_not_participate_in_ranking(
+        monkeypatch,
+    ):
+        """A vector of another length is incompatible, not a zero-scoring hit."""
+        search_module = _search_module()
+        monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    
+        tenant_id = uuid4()
+        relevant = _alert_row(tenant_id, "Suspicious PowerShell execution")
+        other = _alert_row(tenant_id, "Scheduled backup maintenance")
+        stub = _StubSession(
+            embeddings=[
+                _embedding_row(tenant_id, relevant.id, "any-model", [1.0, 0.0, 0.0, 0.0]),
+                # A legacy vector of a different length.
+                _embedding_row(tenant_id, other.id, "any-model", [0.0, 1.0, 0.0]),
+            ],
+            alerts=[relevant, other],
+        )
+    
+        async with _search_client(stub, tenant_id) as client:
+            resp = await _post_search(client)
+    
+        assert resp.status_code == 200, resp.text
+        titles = [r.get("title") for r in resp.json()["results"]]
+        assert "Suspicious PowerShell execution" in titles
+>       assert "Scheduled backup maintenance" not in titles
+E       AssertionError: assert 'Scheduled backup maintenance' not in ['Suspicious PowerShell execution', 'Scheduled backup maintenance']
+
+tests/test_embedding_contract.py:538: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-06 20:04:30 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+_______ test_a_vector_of_another_profile_does_not_participate_in_ranking _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31ca5bdc90>
+
+    async def test_a_vector_of_another_profile_does_not_participate_in_ranking(monkeypatch):
+        """A vector of another embedding space is incompatible, not a zero-scoring hit."""
+        search_module = _search_module()
+>       profile = _profile("nomic-embed-text", 4)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:544: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+__________ test_an_embedding_failure_is_not_a_successful_empty_result __________
+  + Exception Group Traceback (most recent call last):
+  |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_utils.py", line 81, in collapse_excgroups
+  |     yield
+  |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 192, in __call__
+  |     async with anyio.create_task_group() as task_group:
+  |   File "/tmp/m421-venv/lib/python3.11/site-packages/anyio/_backends/_asyncio.py", line 871, in __aexit__
+  |     raise BaseExceptionGroup(
+  | ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)
+  +-+---------------- 1 ----------------
+    | Traceback (most recent call last):
+    |   File "/home/user/socopilot/backend/tests/test_embedding_contract.py", line 668, in test_an_embedding_failure_is_not_a_successful_empty_result
+    |     resp = await _post_search(client)
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/home/user/socopilot/backend/tests/test_embedding_contract.py", line 503, in _post_search
+    |     return await client.post(
+    |            ^^^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1859, in post
+    |     return await self.request(
+    |            ^^^^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1540, in request
+    |     return await self.send(request, auth=auth, follow_redirects=follow_redirects)
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1629, in send
+    |     response = await self._send_handling_auth(
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1657, in _send_handling_auth
+    |     response = await self._send_handling_redirects(
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1694, in _send_handling_redirects
+    |     response = await self._send_single_request(request)
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1730, in _send_single_request
+    |     response = await transport.handle_async_request(request)
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_transports/asgi.py", line 170, in handle_async_request
+    |     await self.app(scope, receive, send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/applications.py", line 1159, in __call__
+    |     await super().__call__(scope, receive, send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/applications.py", line 107, in __call__
+    |     await self.middleware_stack(scope, receive, send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/errors.py", line 186, in __call__
+    |     raise exc
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/errors.py", line 164, in __call__
+    |     await self.app(scope, receive, _send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/prometheus_fastapi_instrumentator/middleware.py", line 177, in __call__
+    |     raise exc
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/prometheus_fastapi_instrumentator/middleware.py", line 175, in __call__
+    |     await self.app(scope, receive, send_wrapper)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 191, in __call__
+    |     with recv_stream, send_stream, collapse_excgroups():
+    |   File "/usr/lib/python3.11/contextlib.py", line 155, in __exit__
+    |     self.gen.throw(typ, value, traceback)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_utils.py", line 87, in collapse_excgroups
+    |     raise exc
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 193, in __call__
+    |     response = await self.dispatch_func(request, call_next)
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/home/user/socopilot/backend/app/middleware/pii_redaction.py", line 42, in dispatch
+    |     response = await call_next(request)
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 168, in call_next
+    |     raise app_exc from app_exc.__cause__ or app_exc.__context__
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 144, in coro
+    |     await self.app(scope, receive_or_disconnect, send_no_error)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 191, in __call__
+    |     with recv_stream, send_stream, collapse_excgroups():
+    |   File "/usr/lib/python3.11/contextlib.py", line 155, in __exit__
+    |     self.gen.throw(typ, value, traceback)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_utils.py", line 87, in collapse_excgroups
+    |     raise exc
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 193, in __call__
+    |     response = await self.dispatch_func(request, call_next)
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/home/user/socopilot/backend/app/middleware/correlation.py", line 20, in dispatch
+    |     response = await call_next(request)
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 168, in call_next
+    |     raise app_exc from app_exc.__cause__ or app_exc.__context__
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 144, in coro
+    |     await self.app(scope, receive_or_disconnect, send_no_error)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/cors.py", line 87, in __call__
+    |     await self.app(scope, receive, send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/exceptions.py", line 63, in __call__
+    |     await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    |     raise exc
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 42, in wrapped_app
+    |     await app(scope, receive, sender)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/middleware/asyncexitstack.py", line 18, in __call__
+    |     await self.app(scope, receive, send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/routing.py", line 716, in __call__
+    |     await self.middleware_stack(scope, receive, send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/routing.py", line 736, in app
+    |     await route.handle(scope, receive, send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/routing.py", line 290, in handle
+    |     await self.app(scope, receive, send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py", line 134, in app
+    |     await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    |     raise exc
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 42, in wrapped_app
+    |     await app(scope, receive, sender)
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py", line 120, in app
+    |     response = await f(request)
+    |                ^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py", line 674, in app
+    |     raw_response = await run_endpoint_function(
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py", line 328, in run_endpoint_function
+    |     return await dependant.call(**values)
+    |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/home/user/socopilot/backend/app/api/v1/search.py", line 47, in semantic_search
+    |     vector = get_embedding(body.query)
+    |              ^^^^^^^^^^^^^^^^^^^^^^^^^
+    |   File "/home/user/socopilot/backend/tests/test_embedding_contract.py", line 659, in _boom
+    |     raise RuntimeError("ollama is unreachable")
+    | RuntimeError: ollama is unreachable
+    +------------------------------------
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/home/user/socopilot/backend/tests/test_embedding_contract.py", line 668, in test_an_embedding_failure_is_not_a_successful_empty_result
+    resp = await _post_search(client)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/socopilot/backend/tests/test_embedding_contract.py", line 503, in _post_search
+    return await client.post(
+           ^^^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1859, in post
+    return await self.request(
+           ^^^^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1540, in request
+    return await self.send(request, auth=auth, follow_redirects=follow_redirects)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1629, in send
+    response = await self._send_handling_auth(
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1657, in _send_handling_auth
+    response = await self._send_handling_redirects(
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1694, in _send_handling_redirects
+    response = await self._send_single_request(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py", line 1730, in _send_single_request
+    response = await transport.handle_async_request(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/httpx/_transports/asgi.py", line 170, in handle_async_request
+    await self.app(scope, receive, send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/applications.py", line 1159, in __call__
+    await super().__call__(scope, receive, send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/applications.py", line 107, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/errors.py", line 186, in __call__
+    raise exc
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/prometheus_fastapi_instrumentator/middleware.py", line 177, in __call__
+    raise exc
+  File "/tmp/m421-venv/lib/python3.11/site-packages/prometheus_fastapi_instrumentator/middleware.py", line 175, in __call__
+    await self.app(scope, receive, send_wrapper)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 191, in __call__
+    with recv_stream, send_stream, collapse_excgroups():
+  File "/usr/lib/python3.11/contextlib.py", line 155, in __exit__
+    self.gen.throw(typ, value, traceback)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_utils.py", line 87, in collapse_excgroups
+    raise exc
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 193, in __call__
+    response = await self.dispatch_func(request, call_next)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/socopilot/backend/app/middleware/pii_redaction.py", line 42, in dispatch
+    response = await call_next(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 168, in call_next
+    raise app_exc from app_exc.__cause__ or app_exc.__context__
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 144, in coro
+    await self.app(scope, receive_or_disconnect, send_no_error)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 191, in __call__
+    with recv_stream, send_stream, collapse_excgroups():
+  File "/usr/lib/python3.11/contextlib.py", line 155, in __exit__
+    self.gen.throw(typ, value, traceback)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_utils.py", line 87, in collapse_excgroups
+    raise exc
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 193, in __call__
+    response = await self.dispatch_func(request, call_next)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/socopilot/backend/app/middleware/correlation.py", line 20, in dispatch
+    response = await call_next(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 168, in call_next
+    raise app_exc from app_exc.__cause__ or app_exc.__context__
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py", line 144, in coro
+    await self.app(scope, receive_or_disconnect, send_no_error)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/cors.py", line 87, in __call__
+    await self.app(scope, receive, send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/exceptions.py", line 63, in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    raise exc
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 42, in wrapped_app
+    await app(scope, receive, sender)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/middleware/asyncexitstack.py", line 18, in __call__
+    await self.app(scope, receive, send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/routing.py", line 716, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/routing.py", line 736, in app
+    await route.handle(scope, receive, send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/routing.py", line 290, in handle
+    await self.app(scope, receive, send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py", line 134, in app
+    await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    raise exc
+  File "/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py", line 42, in wrapped_app
+    await app(scope, receive, sender)
+  File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py", line 120, in app
+    response = await f(request)
+               ^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py", line 674, in app
+    raw_response = await run_endpoint_function(
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py", line 328, in run_endpoint_function
+    return await dependant.call(**values)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/socopilot/backend/app/api/v1/search.py", line 47, in semantic_search
+    vector = get_embedding(body.query)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/socopilot/backend/tests/test_embedding_contract.py", line 659, in _boom
+    raise RuntimeError("ollama is unreachable")
+RuntimeError: ollama is unreachable
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/user/socopilot/backend/tests/test_embedding_contract.py", line 670, in test_an_embedding_failure_is_not_a_successful_empty_result
+    pytest.fail(
+Failed: the endpoint must answer an embedding failure explicitly instead of raising: RuntimeError('ollama is unreachable')
+
+The above exception was the direct cause of the following exception:
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31ca500a10>
+
+    async def test_an_embedding_failure_is_not_a_successful_empty_result(monkeypatch):
+        """A broken embedding service must not look like "no alerts found"."""
+        search_module = _search_module()
+    
+        def _boom(text):
+            raise RuntimeError("ollama is unreachable")
+    
+        monkeypatch.setattr(search_module, "get_embedding", _boom)
+    
+        tenant_id = uuid4()
+        stub = _StubSession(embeddings=[], alerts=[])
+    
+        async with _search_client(stub, tenant_id) as client:
+            try:
+>               resp = await _post_search(client)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:668: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:503: in _post_search
+    return await client.post(
+/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py:1859: in post
+    return await self.request(
+/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py:1540: in request
+    return await self.send(request, auth=auth, follow_redirects=follow_redirects)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py:1629: in send
+    response = await self._send_handling_auth(
+/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py:1657: in _send_handling_auth
+    response = await self._send_handling_redirects(
+/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py:1694: in _send_handling_redirects
+    response = await self._send_single_request(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/m421-venv/lib/python3.11/site-packages/httpx/_client.py:1730: in _send_single_request
+    response = await transport.handle_async_request(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/m421-venv/lib/python3.11/site-packages/httpx/_transports/asgi.py:170: in handle_async_request
+    await self.app(scope, receive, send)
+/tmp/m421-venv/lib/python3.11/site-packages/fastapi/applications.py:1159: in __call__
+    await super().__call__(scope, receive, send)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/applications.py:107: in __call__
+    await self.middleware_stack(scope, receive, send)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/errors.py:186: in __call__
+    raise exc
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/errors.py:164: in __call__
+    await self.app(scope, receive, _send)
+/tmp/m421-venv/lib/python3.11/site-packages/prometheus_fastapi_instrumentator/middleware.py:177: in __call__
+    raise exc
+/tmp/m421-venv/lib/python3.11/site-packages/prometheus_fastapi_instrumentator/middleware.py:175: in __call__
+    await self.app(scope, receive, send_wrapper)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py:191: in __call__
+    with recv_stream, send_stream, collapse_excgroups():
+/usr/lib/python3.11/contextlib.py:155: in __exit__
+    self.gen.throw(typ, value, traceback)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/_utils.py:87: in collapse_excgroups
+    raise exc
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py:193: in __call__
+    response = await self.dispatch_func(request, call_next)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+app/middleware/pii_redaction.py:42: in dispatch
+    response = await call_next(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py:168: in call_next
+    raise app_exc from app_exc.__cause__ or app_exc.__context__
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py:144: in coro
+    await self.app(scope, receive_or_disconnect, send_no_error)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py:191: in __call__
+    with recv_stream, send_stream, collapse_excgroups():
+/usr/lib/python3.11/contextlib.py:155: in __exit__
+    self.gen.throw(typ, value, traceback)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/_utils.py:87: in collapse_excgroups
+    raise exc
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py:193: in __call__
+    response = await self.dispatch_func(request, call_next)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+app/middleware/correlation.py:20: in dispatch
+    response = await call_next(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py:168: in call_next
+    raise app_exc from app_exc.__cause__ or app_exc.__context__
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/base.py:144: in coro
+    await self.app(scope, receive_or_disconnect, send_no_error)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/cors.py:87: in __call__
+    await self.app(scope, receive, send)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/middleware/exceptions.py:63: in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py:53: in wrapped_app
+    raise exc
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py:42: in wrapped_app
+    await app(scope, receive, sender)
+/tmp/m421-venv/lib/python3.11/site-packages/fastapi/middleware/asyncexitstack.py:18: in __call__
+    await self.app(scope, receive, send)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/routing.py:716: in __call__
+    await self.middleware_stack(scope, receive, send)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/routing.py:736: in app
+    await route.handle(scope, receive, send)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/routing.py:290: in handle
+    await self.app(scope, receive, send)
+/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py:134: in app
+    await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py:53: in wrapped_app
+    raise exc
+/tmp/m421-venv/lib/python3.11/site-packages/starlette/_exception_handler.py:42: in wrapped_app
+    await app(scope, receive, sender)
+/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py:120: in app
+    response = await f(request)
+               ^^^^^^^^^^^^^^^^
+/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py:674: in app
+    raw_response = await run_endpoint_function(
+/tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py:328: in run_endpoint_function
+    return await dependant.call(**values)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+app/api/v1/search.py:47: in semantic_search
+    vector = get_embedding(body.query)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+text = 'encoded powershell'
+
+    def _boom(text):
+>       raise RuntimeError("ollama is unreachable")
+E       RuntimeError: ollama is unreachable
+
+tests/test_embedding_contract.py:659: RuntimeError
+
+During handling of the above exception, another exception occurred:
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31ca500a10>
+
+    async def test_an_embedding_failure_is_not_a_successful_empty_result(monkeypatch):
+        """A broken embedding service must not look like "no alerts found"."""
+        search_module = _search_module()
+    
+        def _boom(text):
+            raise RuntimeError("ollama is unreachable")
+    
+        monkeypatch.setattr(search_module, "get_embedding", _boom)
+    
+        tenant_id = uuid4()
+        stub = _StubSession(embeddings=[], alerts=[])
+    
+        async with _search_client(stub, tenant_id) as client:
+            try:
+                resp = await _post_search(client)
+            except Exception as exc:  # pragma: no cover - the defect path
+>               pytest.fail(
+                    "the endpoint must answer an embedding failure explicitly "
+                    f"instead of raising: {exc!r}"
+                )
+E               Failed: the endpoint must answer an embedding failure explicitly instead of raising: RuntimeError('ollama is unreachable')
+
+tests/test_embedding_contract.py:670: Failed
+----------------------------- Captured stdout call -----------------------------
+2026-12-06 20:04:30 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+______ test_an_index_without_compatible_vectors_is_reported_as_not_ready _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31c92e5390>
+
+    async def test_an_index_without_compatible_vectors_is_reported_as_not_ready(
+        monkeypatch,
+    ):
+        """No comparable vector is a different outcome than "no match"."""
+        search_module = _search_module()
+>       profile = _profile("nomic-embed-text", 4)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_embedding_contract.py:686: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_embedding_contract.py:85: in _profile
+    return _require("resolve_profile")(model, dimensions)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+name = 'resolve_profile'
+
+    def _require(name: str):
+        """Fetch an attribute of the canonical embedding service.
+    
+        The assertion (rather than an ``AttributeError``) keeps the failure
+        readable: a missing attribute means the embedding contract does not
+        exist yet, which is exactly the defect this suite describes.
+        """
+        svc = _service()
+>       assert hasattr(svc, name), (
+            f"app.services.embedding does not expose {name!r}: the canonical "
+            "embedding contract (one explicit profile shared by alert documents "
+            "and analyst queries) is missing"
+        )
+E       AssertionError: app.services.embedding does not expose 'resolve_profile': the canonical embedding contract (one explicit profile shared by alert documents and analyst queries) is missing
+E       assert False
+E        +  where False = hasattr(<module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>, 'resolve_profile')
+
+tests/test_embedding_contract.py:58: AssertionError
+________________ test_a_successful_search_without_a_match_is_ok ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31c9305390>
+
+    async def test_a_successful_search_without_a_match_is_ok(monkeypatch):
+        search_module = _search_module()
+        monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    
+        tenant_id = uuid4()
+        stub = _StubSession(embeddings=[], alerts=[])
+    
+        async with _search_client(stub, tenant_id) as client:
+            resp = await _post_search(client)
+    
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["results"] == []
+>       assert body.get("status") in {"no_matches", "ok"}
+E       AssertionError: assert None in {'no_matches', 'ok'}
+E        +  where None = <built-in method get of dict object at 0x7f31c9304d00>('status')
+E        +    where <built-in method get of dict object at 0x7f31c9304d00> = {'results': [], 'message': 'Success'}.get
+
+tests/test_embedding_contract.py:726: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-06 20:04:30 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+______________________ test_an_overlong_query_is_rejected ______________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31c9305650>
+
+    async def test_an_overlong_query_is_rejected(monkeypatch):
+        search_module = _search_module()
+        monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    
+        tenant_id = uuid4()
+        stub = _StubSession(embeddings=[], alerts=[])
+    
+        async with _search_client(stub, tenant_id) as client:
+            resp = await _post_search(client, query="a" * 50_000)
+    
+>       assert resp.status_code == 422, resp.text
+E       AssertionError: {"results":[],"message":"Success"}
+E       assert 200 == 422
+E        +  where 200 = <Response [200 OK]>.status_code
+
+tests/test_embedding_contract.py:774: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-06 20:04:30 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+__________________ test_an_out_of_range_limit_is_rejected[0] ___________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31c94ab490>
+limit = 0
+
+    @pytest.mark.parametrize("limit", [0, -1, 100_000])
+    async def test_an_out_of_range_limit_is_rejected(monkeypatch, limit):
+        search_module = _search_module()
+        monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    
+        tenant_id = uuid4()
+        stub = _StubSession(embeddings=[], alerts=[])
+    
+        async with _search_client(stub, tenant_id) as client:
+            resp = await _post_search(client, limit=limit)
+    
+>       assert resp.status_code == 422, resp.text
+E       AssertionError: {"results":[],"message":"Success"}
+E       assert 200 == 422
+E        +  where 200 = <Response [200 OK]>.status_code
+
+tests/test_embedding_contract.py:788: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-06 20:04:30 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+__________________ test_an_out_of_range_limit_is_rejected[-1] __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31c9307e50>
+limit = -1
+
+    @pytest.mark.parametrize("limit", [0, -1, 100_000])
+    async def test_an_out_of_range_limit_is_rejected(monkeypatch, limit):
+        search_module = _search_module()
+        monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    
+        tenant_id = uuid4()
+        stub = _StubSession(embeddings=[], alerts=[])
+    
+        async with _search_client(stub, tenant_id) as client:
+            resp = await _post_search(client, limit=limit)
+    
+>       assert resp.status_code == 422, resp.text
+E       AssertionError: {"results":[],"message":"Success"}
+E       assert 200 == 422
+E        +  where 200 = <Response [200 OK]>.status_code
+
+tests/test_embedding_contract.py:788: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-06 20:04:30 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+________________ test_an_out_of_range_limit_is_rejected[100000] ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31c9305810>
+limit = 100000
+
+    @pytest.mark.parametrize("limit", [0, -1, 100_000])
+    async def test_an_out_of_range_limit_is_rejected(monkeypatch, limit):
+        search_module = _search_module()
+        monkeypatch.setattr(search_module, "get_embedding", lambda text: [1.0, 0.0, 0.0, 0.0])
+    
+        tenant_id = uuid4()
+        stub = _StubSession(embeddings=[], alerts=[])
+    
+        async with _search_client(stub, tenant_id) as client:
+            resp = await _post_search(client, limit=limit)
+    
+>       assert resp.status_code == 422, resp.text
+E       AssertionError: {"results":[],"message":"Success"}
+E       assert 200 == 422
+E        +  where 200 = <Response [200 OK]>.status_code
+
+tests/test_embedding_contract.py:788: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-06 20:04:30 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+________________ test_the_search_does_not_block_the_event_loop _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f31c996d250>
+
+    async def test_the_search_does_not_block_the_event_loop(monkeypatch):
+        """A blocking embedding call must not stall the event loop."""
+        search_module = _search_module()
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+    
+        def _blocking_get_embedding(text):
+            started.set()
+            release.wait(timeout=5.0)
+            finished.set()
+            return [1.0, 0.0, 0.0, 0.0]
+    
+        monkeypatch.setattr(search_module, "get_embedding", _blocking_get_embedding)
+    
+        tenant_id = uuid4()
+        stub = _StubSession(embeddings=[], alerts=[])
+    
+        async with _search_client(stub, tenant_id) as client:
+            task = asyncio.create_task(_post_search(client))
+            await asyncio.to_thread(started.wait, 5.0)
+    
+            progressed = False
+            for _ in range(20):
+                await asyncio.sleep(0.01)
+                if not finished.is_set():
+                    progressed = True
+                    break
+    
+            release.set()
+            resp = await task
+    
+>       assert progressed, (
+            "the event loop was blocked while the embedding was computed: the "
+            "embedding call has to be offloaded"
+        )
+E       AssertionError: the event loop was blocked while the embedding was computed: the embedding call has to be offloaded
+E       assert False
+
+tests/test_embedding_contract.py:828: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-06 20:04:30 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+39 failed, 3 passed in 5.96s

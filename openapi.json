@@ -1268,10 +1268,12 @@
         "properties": {
           "limit": {
             "default": 5,
+            "minimum": 1.0,
             "title": "Limit",
             "type": "integer"
           },
           "query": {
+            "minLength": 1,
             "title": "Query",
             "type": "string"
           }
@@ -1295,6 +1297,17 @@
             },
             "title": "Results",
             "type": "array"
+          },
+          "status": {
+            "default": "ok",
+            "enum": [
+              "ok",
+              "no_matches",
+              "embedding_unavailable",
+              "index_not_ready"
+            ],
+            "title": "Status",
+            "type": "string"
           }
         },
         "required": [
@@ -2681,7 +2694,7 @@
     },
     "/api/v1/search/semantic": {
       "post": {
-        "description": "Tenant-scoped semantic search over alert embeddings.\n\nTenant identity comes exclusively from the authenticated user\n(TenantDep -> get_current_user); the request body cannot override it.\nBoth the embedding query and the alert fetch carry explicit tenant_id\npredicates, and a result is only returned when the embedding's\nreferenced alert belongs to the same tenant.",
+        "description": "Tenant-scoped semantic search over alert embeddings.\n\nTenant identity comes exclusively from the authenticated user\n(TenantDep -> get_current_user); the request body cannot override it.\nBoth the embedding query and the alert fetch carry explicit tenant_id\npredicates, and a result is only returned when the embedding's\nreferenced alert belongs to the same tenant.\n\nThe query vector and the stored vectors must belong to the same\nembedding profile.  A vector of another profile or of another length is\nincompatible and is not scored -- it is not a low-scoring hit.",
         "operationId": "semantic_search_api_v1_search_semantic_post",
         "requestBody": {
           "content": {
@@ -2704,6 +2717,9 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "description": "The tenant's semantic index holds no comparable vector."
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2713,6 +2729,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "The embedding service is unavailable or violated its contract."
           }
         },
         "security": [

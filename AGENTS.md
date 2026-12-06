@@ -33,7 +33,9 @@ SOCoPilot is an AI-assisted security-operations (SOC) alert triage platform.
   (`pgvector/pgvector:pg16` in CI and the full Compose stack; normalized alerts
   carry a vector embedding column with an HNSW index). Redis backs the Celery
   broker and result backend. Ollama provides local LLM and embedding models
-  (`mistral:7b-instruct`, `nomic-embed-text`, configured via `OLLAMA_HOST`).
+  (`mistral:7b-instruct`, `nomic-embed-text:v1.5`, configured via
+  `OLLAMA_HOST`; the embedding model tag is pinned exactly and is part of
+  the vector-space identity — see `backend/app/services/embedding.py`).
   OpenSearch and Elasticsearch integrations exist but are feature-flagged off
   by default (`OPENSEARCH_ENABLED`, `ELASTICSEARCH_ENABLED` in
   `backend/app/core/config.py`).

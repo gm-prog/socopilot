@@ -1,36 +1,79 @@
-from fastapi import APIRouter
-from pydantic import BaseModel
+from fastapi import APIRouter, Response, status
+from pydantic import BaseModel, Field, field_validator
 from uuid import UUID
-from typing import Optional
+from typing import Literal, Optional
 
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 
+from app.core.config import get_settings
 from app.core.dependencies import CurrentUserDep, DbSession, TenantDep
-from app.services.embedding import get_embedding
+from app.core.logging import get_logger
+from app.services.embedding import EmbeddingContractError, get_embedding
 from app.db.models.alert_embedding import AlertEmbedding
 from app.db.models.normalized_alert import NormalizedAlert
+from app.vector.store import score_candidates
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/search", tags=["search"])
 
+#: The outcome of one semantic search.  The distinction matters: "no alert
+#: matched" is a successful search, while an unusable embedding service or
+#: an index that holds no comparable vector is not.
+SearchStatus = Literal["ok", "no_matches", "embedding_unavailable", "index_not_ready"]
+
+
 class SemanticSearchRequest(BaseModel):
-    query: str
-    limit: int = 5
+    query: str = Field(min_length=1)
+    limit: int = Field(default=5, ge=1)
+
+    @field_validator("query")
+    @classmethod
+    def _bound_query(cls, value: str) -> str:
+        """Reject an unbounded analyst text before it reaches the provider."""
+        max_chars = get_settings().semantic_search_max_query_chars
+        if len(value) > max_chars:
+            raise ValueError(
+                f"the query must not be longer than {max_chars} characters"
+            )
+        return value
+
+    @field_validator("limit")
+    @classmethod
+    def _bound_limit(cls, value: int) -> int:
+        max_limit = get_settings().semantic_search_max_limit
+        if value > max_limit:
+            raise ValueError(f"the limit must not be greater than {max_limit}")
+        return value
+
 
 class SemanticSearchResult(BaseModel):
     alert_id: UUID
     score: float
     title: Optional[str] = None
 
+
 class SemanticSearchResponse(BaseModel):
     results: list[SemanticSearchResult]
     message: str = "Success"
+    status: SearchStatus = "ok"
 
-@router.post("/semantic", response_model=SemanticSearchResponse)
+
+@router.post(
+    "/semantic",
+    response_model=SemanticSearchResponse,
+    responses={
+        409: {"description": "The tenant's semantic index holds no comparable vector."},
+        503: {"description": "The embedding service is unavailable or violated its contract."},
+    },
+)
 async def semantic_search(
     body: SemanticSearchRequest,
     db: DbSession,
     tenant_id: TenantDep,
     current_user: CurrentUserDep,
+    response: Response,
 ) -> SemanticSearchResponse:
     """Tenant-scoped semantic search over alert embeddings.
 
@@ -39,14 +82,48 @@ async def semantic_search(
     Both the embedding query and the alert fetch carry explicit tenant_id
     predicates, and a result is only returned when the embedding's
     referenced alert belongs to the same tenant.
-    """
-    from app.vector.store import _cosine_similarity
 
+    The query vector and the stored vectors must belong to the same
+    embedding profile.  A vector of another profile or of another length is
+    incompatible and is not scored -- it is not a low-scoring hit.
+    """
     tenant_uuid = UUID(str(tenant_id))
 
-    vector = get_embedding(body.query)
-    if not vector:
-        return SemanticSearchResponse(results=[], message="Embedding generation failed")
+    # The embedding call is a blocking HTTP round trip.  A synchronous call
+    # in an async route blocks the event loop for every other request, so
+    # it is offloaded to the thread pool.
+    try:
+        vector = await run_in_threadpool(get_embedding, body.query)
+    except EmbeddingContractError as exc:
+        logger.warning("semantic_search_embedding_unavailable error=%s", exc)
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return SemanticSearchResponse(
+            results=[],
+            message="Embedding service unavailable",
+            status="embedding_unavailable",
+        )
+    except Exception as exc:
+        # The provider failed in a way the contract does not classify.  The
+        # tenant must see an explicit "the embedding service is unavailable"
+        # and not an empty result list that would look like "no alert
+        # matched"; the traceback stays in the log.
+        logger.exception("semantic_search_embedding_failed error=%s", exc)
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return SemanticSearchResponse(
+            results=[],
+            message="Embedding service unavailable",
+            status="embedding_unavailable",
+        )
+
+    # The identity of the query's vector space.  A vector without a profile
+    # has an unknown space: only its dimension can be verified then.
+    query_profile = getattr(vector, "profile", None)
+    query_profile_id = query_profile.profile_id if query_profile is not None else None
+    if query_profile_id is None:
+        logger.warning(
+            "semantic_search_query_profile_unknown "
+            "embedding_space=unverified comparison=dimension_only"
+        )
 
     # Explicit tenant predicate: never scan other tenants' embeddings.
     res = await db.execute(
@@ -54,17 +131,25 @@ async def semantic_search(
     )
     rows = res.scalars().all()
 
-    scored = []
-    for row in rows:
-        db_vector = row.vector
-        if isinstance(db_vector, str):
-            import json
-            db_vector = json.loads(db_vector)
+    scored = score_candidates(rows, vector, query_profile_id)
+    if not scored:
+        if rows:
+            # The tenant holds vectors, but none of them belongs to the
+            # vector space of this query: the index was written by another
+            # embedding profile and has to be re-indexed.  That is not
+            # "no alert matched".
+            response.status_code = status.HTTP_409_CONFLICT
+            return SemanticSearchResponse(
+                results=[],
+                message="Semantic index is not ready for this tenant",
+                status="index_not_ready",
+            )
+        # Nothing has been indexed for this tenant at all: the search
+        # itself succeeded and there is simply nothing to match.
+        return SemanticSearchResponse(
+            results=[], message="No matching alerts", status="no_matches"
+        )
 
-        score = _cosine_similarity(vector, db_vector)
-        scored.append((row.alert_id, score))
-
-    scored.sort(key=lambda x: x[1], reverse=True)
     matches = scored[: body.limit]
 
     results: list[SemanticSearchResult] = []
@@ -90,6 +175,11 @@ async def semantic_search(
                 score=round(score, 4),
                 title=alert.title,
             )
+        )
+
+    if not results:
+        return SemanticSearchResponse(
+            results=[], message="No matching alerts", status="no_matches"
         )
 
     return SemanticSearchResponse(results=results)

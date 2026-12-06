@@ -16,7 +16,7 @@ if (-not $Token) {
         exit 1
     }
     Write-Host "Logging in..." -ForegroundColor Cyan
-    $loginBody = @{ email = $Email; password = $Password } | ConvertTo-Json
+    $loginBody = @{ tenant_name = $TenantName; email = $Email; password = $Password } | ConvertTo-Json
     try {
         $login = Invoke-RestMethod -Uri "$ApiBase/api/v1/auth/login" -Method POST -Body $loginBody -ContentType "application/json"
         $Token = $login.access_token

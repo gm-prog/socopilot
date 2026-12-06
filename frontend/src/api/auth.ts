@@ -182,19 +182,22 @@ export async function refreshAccessToken(): Promise<string | null> {
   return token;
 }
 
-export async function loginRequest(email: string, password: string): Promise<string> {
+export async function loginRequest(tenantName: string, email: string, password: string): Promise<string> {
   const response = await fetch(apiUrl("/api/v1/auth/login"), {
     method: "POST",
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ tenant_name: tenantName, email, password }),
   });
 
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.detail || "Login failed");
+    // Keep failures generic: the API answers every credential/workspace/account
+    // problem with the same detail; anything else (e.g. schema errors) also
+    // collapses to the generic message.
+    throw new Error(typeof body.detail === "string" ? body.detail : "Login failed");
   }
 
   const body = await response.json();

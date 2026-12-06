@@ -11,6 +11,9 @@ class TokenResponse(BaseModel):
 
 
 class LoginRequest(BaseModel):
+    # Workspace selector, same vocabulary and bounds as RegisterRequest /
+    # Tenant.name. Required: login must never fall back to a global lookup.
+    tenant_name: str = Field(min_length=2, max_length=255)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
 

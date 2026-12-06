@@ -1,6 +1,8 @@
 """Authentication endpoints (JWT with refresh cookie)."""
 
 import time
+from uuid import uuid4
+
 from fastapi import APIRouter, HTTPException, status, Response, Request
 from sqlalchemy import select
 
@@ -53,16 +55,42 @@ async def register(request: Request, body: RegisterRequest, db: DbSession) -> To
     return TokenResponse(access_token=token)
 
 
+# Dummy hash for the no-match login path: every login attempt performs
+# exactly one bcrypt verification, so unknown-account and wrong-password
+# failures cost the same and cannot be distinguished by timing. The hash
+# belongs to a random throwaway secret, never to a real account.
+_DUMMY_PASSWORD_HASH: str | None = None
+
+
+def _verify_dummy_password(plain: str) -> bool:
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        _DUMMY_PASSWORD_HASH = get_password_hash(uuid4().hex)
+    return verify_password(plain, _DUMMY_PASSWORD_HASH)
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(body: LoginRequest, response: Response, db: DbSession) -> TokenResponse:
-    result = await db.execute(select(User).where(User.email == body.email))
+    # Workspace-scoped lookup: constrain the user row to the tenant named in
+    # the request. Unknown workspace, unknown email in that workspace, wrong
+    # password and disabled accounts all fail identically so the endpoint
+    # cannot be used to enumerate workspaces or accounts.
+    result = await db.execute(
+        select(User)
+        .join(Tenant, User.tenant_id == Tenant.id)
+        .where(Tenant.name == body.tenant_name, User.email == body.email)
+    )
     user = result.scalar_one_or_none()
-    if user is None or not verify_password(body.password, user.hashed_password):
+    if user is None:
+        _verify_dummy_password(body.password)
+        logger.info("auth_login_failed", reason="invalid_credentials")
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    if not verify_password(body.password, user.hashed_password):
         logger.info("auth_login_failed", reason="invalid_credentials")
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not user.is_active:
         logger.info("auth_login_failed", reason="account_disabled", user_id=str(user.id))
-        raise HTTPException(status_code=403, detail="Account disabled")
+        raise HTTPException(status_code=401, detail="Invalid credentials")
 
     access_token = create_access_token(subject=user.id, tenant_id=user.tenant_id, role=user.role)
     refresh_token = create_refresh_token(subject=user.id)

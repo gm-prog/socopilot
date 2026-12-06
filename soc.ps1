@@ -1,14 +1,15 @@
 param(
     [string]$Command,
     [string]$Email,
-    [string]$Password
+    [string]$Password,
+    [string]$TenantName
 )
 
 $BASE_URL = "http://localhost:8000"
 
 function Login {
-    if (-not $Email -or -not $Password) {
-        Write-Host "Usage: .\soc.ps1 login -Email <email> -Password <password>"
+    if (-not $Email -or -not $Password -or -not $TenantName) {
+        Write-Host "Usage: .\soc.ps1 login -TenantName <workspace> -Email <email> -Password <password>"
         Write-Host "Credentials are no longer hardcoded in this script."
         return
     }
@@ -16,6 +17,7 @@ function Login {
     Write-Host "Logging in..."
 
     $body = @{
+        tenant_name = $TenantName
         email = $Email
         password = $Password
     } | ConvertTo-Json

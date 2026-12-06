@@ -1,0 +1,54 @@
+
+ RUN  v1.6.1 /tmp/m415-red/frontend
+
+ ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx  (4 tests | 2 failed) 356ms
+   ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx > principal-scoped historical alert fetches > keeps the flight of the new principal alive when the old request settles
+     → expected [ { …(3) }, { …(3) }, { …(3) } ] to have a length of 2 but got 3
+   ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx > principal-scoped historical alert fetches > shares one request between the consumers and the refetches of the same principal
+     → expected [ { …(3) }, { …(3) }, { …(3) }, …(2) ] to have a length of 1 but got 5
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 2 passed (4)
+   Start at  19:11:53
+   Duration  1.18s (transform 158ms, setup 0ms, collect 127ms, tests 356ms, environment 414ms, prepare 58ms)
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/hooks/useAlertsStream.principalFetchIsolation.test.tsx > principal-scoped historical alert fetches > keeps the flight of the new principal alive when the old request settles
+AssertionError: expected [ { …(3) }, { …(3) }, { …(3) } ] to have a length of 2 but got 3
+
+- Expected
++ Received
+
+- 2
++ 3
+
+ ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx:407:27
+    405|     // A third request would mean that the finalizer of A's request had
+    406|     // erased the slot of B's request.
+    407|     expect(alertRequests).toHaveLength(2);
+       |                           ^
+    408| 
+    409|     // -- B's response populates the queue of B ----------------------…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  src/hooks/useAlertsStream.principalFetchIsolation.test.tsx > principal-scoped historical alert fetches > shares one request between the consumers and the refetches of the same principal
+AssertionError: expected [ { …(3) }, { …(3) }, { …(3) }, …(2) ] to have a length of 1 but got 5
+
+- Expected
++ Received
+
+- 1
++ 5
+
+ ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx:445:27
+    443| 
+    444|     // Same principal, same generation: one request, no duplicate.
+    445|     expect(alertRequests).toHaveLength(1);
+       |                           ^
+    446| 
+    447|     await act(async () => {
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+

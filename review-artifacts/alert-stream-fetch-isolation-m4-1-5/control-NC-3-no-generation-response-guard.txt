@@ -1,0 +1,58 @@
+
+ RUN  v1.6.1 /tmp/m415-red/frontend
+
+ ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx  (4 tests | 2 failed) 382ms
+   ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx > principal-scoped historical alert fetches > starts an independent history request for the new principal while the old one is pending
+     → expected [ 'PRINCIPAL-A-HISTORY-MARKER' ] to deeply equal [ 'PRINCIPAL-B-HISTORY-MARKER' ]
+   ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx > principal-scoped historical alert fetches > keeps the flight of the new principal alive when the old request settles
+     → expected [ 'PRINCIPAL-A-HISTORY-MARKER' ] to deeply equal []
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 2 passed (4)
+   Start at  19:11:49
+   Duration  1.20s (transform 186ms, setup 0ms, collect 116ms, tests 382ms, environment 416ms, prepare 69ms)
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/hooks/useAlertsStream.principalFetchIsolation.test.tsx > principal-scoped historical alert fetches > starts an independent history request for the new principal while the old one is pending
+AssertionError: expected [ 'PRINCIPAL-A-HISTORY-MARKER' ] to deeply equal [ 'PRINCIPAL-B-HISTORY-MARKER' ]
+
+- Expected
++ Received
+
+  Array [
+-   "PRINCIPAL-B-HISTORY-MARKER",
++   "PRINCIPAL-A-HISTORY-MARKER",
+  ]
+
+ ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx:372:27
+    370|     });
+    371| 
+    372|     expect(alertTitles()).toEqual([B_TITLE]);
+       |                           ^
+    373|     expect(alertTitles()).not.toContain(A_TITLE);
+    374|     expect(document.body.textContent).not.toContain(A_TITLE);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  src/hooks/useAlertsStream.principalFetchIsolation.test.tsx > principal-scoped historical alert fetches > keeps the flight of the new principal alive when the old request settles
+AssertionError: expected [ 'PRINCIPAL-A-HISTORY-MARKER' ] to deeply equal []
+
+- Expected
++ Received
+
+- Array []
++ Array [
++   "PRINCIPAL-A-HISTORY-MARKER",
++ ]
+
+ ❯ src/hooks/useAlertsStream.principalFetchIsolation.test.tsx:395:27
+    393| 
+    394|     // The stale response changes nothing of the current principal.
+    395|     expect(alertTitles()).toEqual([]);
+       |                           ^
+    396|     expect(screen.getByTestId("primary-loading").textContent).toBe("lo…
+    397|     expect(screen.getByTestId("primary-error").textContent).toBe("none…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+

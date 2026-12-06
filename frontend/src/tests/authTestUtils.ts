@@ -32,6 +32,31 @@ export async function flushPromises(): Promise<void> {
     await Promise.resolve();
 }
 
+/**
+ * A promise whose settlement the test controls.
+ *
+ * The authentication lifecycle is asynchronous, so a deterministic test
+ * has to be able to decide *when* a response arrives.  A deferred promise
+ * is the barrier: the test starts the operation, waits for the request to
+ * be sent, performs the competing action and only then releases the
+ * response.
+ */
+export interface Deferred<T> {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+    reject: (reason: unknown) => void;
+}
+
+export function createDeferred<T>(): Deferred<T> {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
 export function waitForStateChanges(): Promise<void> {
     return new Promise((resolve) => queueMicrotask(resolve));
 }

@@ -7,16 +7,27 @@ import React, {
   useState,
 } from "react";
 import {
+  broadcastAuthIntent,
   fetchProfile,
+  getAuthTabOrigin,
   getStoredAccessToken,
+  handleSessionExpired,
   loginRequest,
   logoutRequest,
-  persistAccessToken,
+  publishAccessToken,
   refreshAccessToken,
+  revokeAccessToken,
   subscribeToAuthEvents,
-  clearStoredAccessToken,
 } from "../api/auth";
-import { setPrincipal } from "../store/tenantScope";
+import {
+  beginAuthOperation,
+  beginCrossTabOperation,
+  captureAuthOperation,
+  isAuthOperationCurrent,
+  isCrossTabOperationCurrent,
+  type AuthOperation,
+} from "../api/authOperation";
+import { principalKey, setPrincipal } from "../store/tenantScope";
 import type { PrincipalIdentity } from "../store/tenantScope";
 
 export interface UserProfile {
@@ -58,11 +69,30 @@ const principalOf = (user: UserProfile | null): PrincipalIdentity | null =>
     ? { tenantId: user.tenant_id, userId: user.id, role: user.role }
     : null;
 
+/** The published authentication state of the tab. */
+interface AuthState {
+  token: string | null;
+  user: UserProfile | null;
+  status: AuthStatus;
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [token, setToken] = useState<string | null>(getStoredAccessToken());
+  const [token, setToken] = useState<string | null>(() => getStoredAccessToken());
   const [status, setStatus] = useState<AuthStatus>("loading");
   const mountedRef = useRef(true);
+
+  /**
+   * The state of the tab as it is *now*.
+   *
+   * A callback that resumes after an `await` has to see what the session
+   * looks like at that moment, not what it looked like when the callback
+   * was created -- the render that created the callback may be several
+   * operations old.  Every mutation of the session goes through
+   * `applyAuthState`, `applyTokenOnly` or `updateStatus`, so this ref
+   * always mirrors the published state.
+   */
+  const stateRef = useRef<AuthState>({ token, user, status });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -87,9 +117,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
    * `setPrincipal` is a no-op when the principal did not change, so a
    * normal token refresh for the same user keeps the analyst workspace
    * (no flicker, no lost queue).
+   *
+   * The optional `operation` is the guard: an operation that has been
+   * superseded must not publish an identity.  It is checked here, at the
+   * single place where the identity becomes visible, so that no call site
+   * can forget it.
    */
   const applyAuthState = useCallback(
-    (nextToken: string | null, nextUser: UserProfile | null, nextStatus: AuthStatus) => {
+    (
+      nextToken: string | null,
+      nextUser: UserProfile | null,
+      nextStatus: AuthStatus,
+      operation?: AuthOperation,
+    ) => {
+      if (operation && !isAuthOperationCurrent(operation)) {
+        return;
+      }
+
+      stateRef.current = { token: nextToken, user: nextUser, status: nextStatus };
       // The principal transition is announced even when the provider is
       // already unmounted: tenant-scoped state must never outlive the
       // identity it belongs to.
@@ -103,6 +148,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   /**
+   * Adopt a token without touching the principal.
+   *
+   * A token renewal keeps the identity: the tenant-scoped caches must stay.
+   * The guard is the same as in `applyAuthState`.
+   */
+  const applyTokenOnly = useCallback(
+    (nextToken: string | null, operation?: AuthOperation) => {
+      if (operation && !isAuthOperationCurrent(operation)) {
+        return;
+      }
+
+      stateRef.current = { ...stateRef.current, token: nextToken };
+      if (!mountedRef.current) return;
+      setToken(nextToken);
+    },
+    [],
+  );
+
+  /** Publish the loading state without touching the identity. */
+  const updateStatus = useCallback((nextStatus: AuthStatus) => {
+    stateRef.current = { ...stateRef.current, status: nextStatus };
+    setStatus(nextStatus);
+  }, []);
+
+  /**
    * Fetch the profile of a token. It does **not** change any state: the
    * caller decides what the profile means (a new principal, the same
    * principal, or no principal at all).
@@ -113,141 +183,261 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const login = useCallback(async (email: string, password: string) => {
-    setStatus("loading");
+    const operation = beginAuthOperation("login");
+    updateStatus("loading");
+
+    // Another tab has to learn that a newer authentication operation
+    // exists, so that a response it already has in flight is not published
+    // afterwards. The message carries no credential and establishes no
+    // identity.
+    broadcastAuthIntent();
 
     // The previous principal's tenant-scoped state is dropped *before* the
     // new identity is resolved: the previous tenant's data must not stay
     // on screen while the next user's profile is loading.
     setPrincipal(null);
 
-    const accessToken = await loginRequest(email, password);
-    persistAccessToken(accessToken, "login");
+    let accessToken: string;
+    try {
+      accessToken = await loginRequest(email, password);
+    } catch (err) {
+      // The credentials were rejected. The session stays closed, but the
+      // "loading" state must not survive the failure.
+      applyAuthState(null, null, "unauthenticated", operation);
+      throw err;
+    }
 
+    // The profile is verified **before** the access token is published and
+    // before the principal is established. An identity that was never
+    // verified must not become visible -- neither in this tab nor in the
+    // other tabs.
     const profile = await resolveProfile(accessToken);
+
+    if (!isAuthOperationCurrent(operation)) {
+      // A newer intent won while this login was in flight: this login must
+      // not publish a token, a principal or a state change.
+      return;
+    }
+
     if (!profile) {
-      clearStoredAccessToken();
-      applyAuthState(null, null, "unauthenticated");
+      revokeAccessToken(operation);
+      applyAuthState(null, null, "unauthenticated", operation);
       throw new Error("Failed to load authenticated identity");
     }
 
-    applyAuthState(accessToken, profile, "authenticated");
-  }, [applyAuthState, resolveProfile]);
+    if (!publishAccessToken(accessToken, operation, "login")) {
+      return;
+    }
+
+    applyAuthState(accessToken, profile, "authenticated", operation);
+  }, [applyAuthState, resolveProfile, updateStatus]);
 
   const logout = useCallback(async () => {
+    const operation = beginAuthOperation("logout");
+
+    // The local logout happens *now*: the token is revoked, the
+    // tenant-scoped state is dropped and the session is closed
+    // synchronously, without waiting for the network. The server call
+    // below can never restore local state -- this operation is the newest
+    // intent, and nothing that happens afterwards is allowed to publish.
+    revokeAccessToken(operation);
+    applyAuthState(null, null, "unauthenticated", operation);
+
     try {
       await logoutRequest();
     } catch {
-      // swallow network problems and still clear local state
+      // swallow network problems: the local session is already closed
     }
-    clearStoredAccessToken();
-    applyAuthState(null, null, "unauthenticated");
   }, [applyAuthState]);
 
   const refreshSession = useCallback(async (): Promise<string | null> => {
-    setStatus("loading");
-    const accessToken = await refreshAccessToken();
-    if (!accessToken) {
-      applyAuthState(null, null, "unauthenticated");
-      return null;
+    // A refresh does not declare a new intent: it renews the token of the
+    // session that is already established.  Two concurrent refreshes must
+    // therefore not supersede each other -- they share one request and
+    // both receive its result.  A refresh that was started before a newer
+    // intent (a login, a logout, a cross-tab identity change) is still
+    // rejected by the guard below.
+    const operation = captureAuthOperation("refresh");
+    updateStatus("loading");
+
+    const outcome = await refreshAccessToken();
+
+    if (!isAuthOperationCurrent(operation)) {
+      // A newer intent won. The session may well be alive -- the newer
+      // intent may have been a login or a refresh -- so this is *not* a
+      // failure: report the current session instead of logging the user
+      // out.
+      const current = stateRef.current;
+      return current.status === "authenticated" ? current.token : null;
     }
 
-    setToken(accessToken);
-    setStatus("authenticated");
+    if (!outcome.token) {
+      if (outcome.unauthorized) {
+        handleSessionExpired(operation);
+      }
+      applyAuthState(null, null, "unauthenticated", operation);
+      return null;
+    }
 
     if (!user) {
       // The session is being restored from storage: this establishes the
       // principal for the first time.
-      const profile = await resolveProfile(accessToken);
+      const profile = await resolveProfile(outcome.token);
+      if (!isAuthOperationCurrent(operation)) return null;
       if (!profile) {
-        applyAuthState(null, null, "unauthenticated");
+        applyAuthState(null, null, "unauthenticated", operation);
         return null;
       }
-      applyAuthState(accessToken, profile, "authenticated");
-      return accessToken;
+      if (!publishAccessToken(outcome.token, operation, "token_update")) return null;
+      applyAuthState(outcome.token, profile, "authenticated", operation);
+      return outcome.token;
     }
 
     // Same principal, new token: the tenant-scoped caches stay. A refresh
     // must not clear the analyst queue.
+    if (!publishAccessToken(outcome.token, operation, "token_update")) return null;
+    applyTokenOnly(outcome.token, operation);
+    updateStatus("authenticated");
     setPrincipal(principalOf(user));
-    return accessToken;
-  }, [applyAuthState, resolveProfile, user]);
+    return outcome.token;
+  }, [applyAuthState, applyTokenOnly, resolveProfile, updateStatus, user]);
 
   const restoreSession = useCallback(async () => {
-    setStatus("loading");
+    const operation = beginAuthOperation("restore");
+    updateStatus("loading");
 
     const storedToken = getStoredAccessToken();
+
     if (storedToken) {
       const profile = await resolveProfile(storedToken);
+      if (!isAuthOperationCurrent(operation)) return;
       if (profile) {
-        applyAuthState(storedToken, profile, "authenticated");
-        return;
-      }
-
-      const refreshedToken = await refreshAccessToken();
-      if (refreshedToken) {
-        const profileFromRefresh = await resolveProfile(refreshedToken);
-        if (profileFromRefresh) {
-          applyAuthState(refreshedToken, profileFromRefresh, "authenticated");
-          return;
-        }
-      }
-    } else {
-      const refreshedToken = await refreshAccessToken();
-      if (refreshedToken) {
-        const profileFromRefresh = await resolveProfile(refreshedToken);
-        if (profileFromRefresh) {
-          applyAuthState(refreshedToken, profileFromRefresh, "authenticated");
+        if (getStoredAccessToken() !== storedToken) {
+          // The canonical token was replaced while the profile was loaded:
+          // the profile belongs to a token that is no longer the current
+          // one. The refresh below establishes the current identity.
+        } else {
+          applyAuthState(storedToken, profile, "authenticated", operation);
           return;
         }
       }
     }
 
-    applyAuthState(null, null, "unauthenticated");
-  }, [applyAuthState, resolveProfile, refreshAccessToken]);
+    const outcome = await refreshAccessToken();
+    if (!isAuthOperationCurrent(operation)) return;
+
+    if (outcome.token) {
+      const profile = await resolveProfile(outcome.token);
+      if (!isAuthOperationCurrent(operation)) return;
+      if (profile) {
+        if (!publishAccessToken(outcome.token, operation, "token_update")) return;
+        applyAuthState(outcome.token, profile, "authenticated", operation);
+        return;
+      }
+    }
+
+    applyAuthState(null, null, "unauthenticated", operation);
+  }, [applyAuthState, resolveProfile, updateStatus]);
 
   useEffect(() => {
     restoreSession();
   }, [restoreSession]);
 
   useEffect(() => {
-    const unsubscribe = subscribeToAuthEvents(async (message) => {
+    const unsubscribe = subscribeToAuthEvents((message) => {
+      if (message.origin === getAuthTabOrigin()) {
+        // This tab's own message. The operation that produced it is
+        // running here, so there is nothing to reconcile: only the token
+        // itself may need to be adopted (a renewal that the API layer
+        // performed).
+        if (message.action === "logout" || message.action === "intent") return;
+        applyTokenOnly(getStoredAccessToken(), captureAuthOperation("cross-tab"));
+        return;
+      }
+
       if (message.action === "logout") {
         // A logout in another tab: the tenant-scoped state is dropped
         // immediately, exactly as for a local logout.
-        applyAuthState(null, null, "unauthenticated");
+        const operation = beginAuthOperation("cross-tab");
+        applyAuthState(null, null, "unauthenticated", operation);
         return;
       }
 
-      const storedToken = getStoredAccessToken();
-      if (!storedToken) {
-        applyAuthState(null, null, "unauthenticated");
-        return;
-      }
-
-      if (storedToken === token && user) {
-        return;
-      }
-
-      const profile = await resolveProfile(storedToken);
-      if (profile) {
-        // A token refresh keeps the same principal, so this does not clear
-        // the tenant-scoped state; a login of a different user does.
-        applyAuthState(storedToken, profile, "authenticated");
-      } else {
-        const refreshedToken = await refreshAccessToken();
-        if (refreshedToken) {
-          const refreshedProfile = await resolveProfile(refreshedToken);
-          if (refreshedProfile) {
-            applyAuthState(refreshedToken, refreshedProfile, "authenticated");
+      if (message.action === "intent") {
+        // Another tab started an authentication operation. Whatever this
+        // tab was doing is superseded, and the state is re-derived from the
+        // canonical storage so that the tab never stays in the "loading"
+        // state. The message carries no credential: the identity is always
+        // read from the storage and verified against the backend.
+        const operation = beginAuthOperation("cross-tab");
+        const storedToken = getStoredAccessToken();
+        if (!storedToken) {
+          applyAuthState(null, null, "unauthenticated", operation);
+          return;
+        }
+        void (async () => {
+          const profile = await resolveProfile(storedToken);
+          if (!isAuthOperationCurrent(operation)) return;
+          if (!profile) {
+            applyAuthState(null, null, "unauthenticated", operation);
             return;
           }
-        }
-        applyAuthState(null, null, "unauthenticated");
+          applyAuthState(storedToken, profile, "authenticated", operation);
+        })();
+        return;
       }
+
+      // "login" or "token_update": a token was committed in another tab.
+      // The message carries no credential -- the canonical state in the
+      // storage is read instead, and the identity is verified against the
+      // backend before it is published.
+      const operation = beginCrossTabOperation("cross-tab");
+      const storedToken = getStoredAccessToken();
+
+      if (!storedToken) {
+        const closed = beginAuthOperation("cross-tab");
+        applyAuthState(null, null, "unauthenticated", closed);
+        return;
+      }
+
+      if (storedToken === stateRef.current.token && stateRef.current.status === "authenticated") {
+        // The canonical token is the one this tab already uses: nothing
+        // changed.
+        return;
+      }
+
+      void (async () => {
+        const profile = await resolveProfile(storedToken);
+        if (!isCrossTabOperationCurrent(operation)) return;
+        if (!profile) {
+          const closed = beginAuthOperation("cross-tab");
+          applyAuthState(null, null, "unauthenticated", closed);
+          return;
+        }
+
+        const currentPrincipal = principalOf(stateRef.current.user);
+        const nextPrincipal = principalOf(profile);
+        const identityChanged =
+          !currentPrincipal ||
+          !nextPrincipal ||
+          principalKey(currentPrincipal) !== principalKey(nextPrincipal);
+
+        if (identityChanged) {
+          // A different identity: it supersedes whatever this tab was
+          // doing.
+          const changed = beginAuthOperation("cross-tab");
+          applyAuthState(storedToken, profile, "authenticated", changed);
+          return;
+        }
+
+        // The same identity with a new token: the tenant-scoped caches
+        // stay, exactly as for a local renewal.
+        applyAuthState(storedToken, profile, "authenticated", operation);
+      })();
     });
 
     return unsubscribe;
-  }, [token, user, applyAuthState, resolveProfile]);
+  }, [applyAuthState, applyTokenOnly, resolveProfile]);
 
   return (
     <AuthContext.Provider

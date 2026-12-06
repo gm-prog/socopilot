@@ -1,12 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-    clearStoredAccessToken,
     fetchWithAuth,
+    getAuthSequence,
     getStoredAccessToken,
     isJwtExpired,
-    persistAccessToken,
+    publishAccessToken,
+    revokeAccessToken,
     subscribeToAuthEvents,
 } from "./auth";
+import {
+    beginAuthOperation,
+    captureAuthOperation,
+} from "./authOperation";
 
 describe("auth client", () => {
     beforeEach(() => {
@@ -14,7 +19,12 @@ describe("auth client", () => {
     });
 
     it("stores and reads an access token", () => {
-        persistAccessToken("token-123", "login");
+        const published = publishAccessToken(
+            "token-123",
+            captureAuthOperation("login"),
+            "login",
+        );
+        expect(published).toBe(true);
         expect(getStoredAccessToken()).toBe("token-123");
     });
 
@@ -22,11 +32,14 @@ describe("auth client", () => {
         const listener = vi.fn();
         const unsubscribe = subscribeToAuthEvents(listener);
 
-        persistAccessToken("token-abc", "login");
-        clearStoredAccessToken();
+        publishAccessToken("token-abc", captureAuthOperation("login"), "login");
+        const revoked = revokeAccessToken(captureAuthOperation("logout"));
 
+        expect(revoked).toBe(true);
         expect(getStoredAccessToken()).toBeNull();
         expect(listener).toHaveBeenCalled();
+        const messages = listener.mock.calls.map((call) => call[0]);
+        expect(messages.map((message) => message.action)).toContain("logout");
 
         unsubscribe();
     });
@@ -63,5 +76,78 @@ describe("auth client", () => {
         expect(locationMock.href).toBe("/login");
 
         vi.unstubAllGlobals();
+    });
+
+    // -----------------------------------------------------------------------
+    // M4.1.2: the token has one controlled owner and every publication is
+    // bound to an authentication operation.
+    // -----------------------------------------------------------------------
+
+    it("does not publish or revoke a token for a superseded operation", () => {
+        const stale = captureAuthOperation("login");
+        // A newer intent supersedes the operation above.
+        beginAuthOperation("logout");
+
+        expect(publishAccessToken("token-stale", stale, "login")).toBe(false);
+        expect(getStoredAccessToken()).toBeNull();
+
+        const current = captureAuthOperation("login");
+        expect(publishAccessToken("token-current", current, "login")).toBe(true);
+        expect(getStoredAccessToken()).toBe("token-current");
+
+        const staleRevoke = captureAuthOperation("logout");
+        beginAuthOperation("login");
+        expect(revokeAccessToken(staleRevoke)).toBe(false);
+        expect(getStoredAccessToken()).toBe("token-current");
+    });
+
+    it("broadcasts messages without any credential", () => {
+        const listener = vi.fn();
+        const unsubscribe = subscribeToAuthEvents(listener);
+
+        publishAccessToken("super-secret-token", captureAuthOperation("login"), "login");
+
+        expect(listener).toHaveBeenCalledTimes(1);
+        const message = listener.mock.calls[0][0];
+        expect(message.action).toBe("login");
+        expect(JSON.stringify(message)).not.toContain("super-secret-token");
+        expect(Object.keys(message).sort()).toEqual(
+            expect.arrayContaining(["action", "sequence", "origin", "timestamp"]),
+        );
+        expect(Object.keys(message)).not.toContain("token");
+        expect(Object.keys(message)).not.toContain("access_token");
+
+        unsubscribe();
+    });
+
+    it("drops a cross-tab message that is older than the newest one handled", () => {
+        const listener = vi.fn();
+        const unsubscribe = subscribeToAuthEvents(listener);
+
+        const sequence = getAuthSequence() + 1;
+        const stale = {
+            action: "login",
+            sequence: sequence - 1,
+            origin: "another-tab",
+            timestamp: Date.now(),
+        };
+        const fresh = {
+            action: "login",
+            sequence,
+            origin: "another-tab",
+            timestamp: Date.now(),
+        };
+
+        window.dispatchEvent(
+            new CustomEvent("socopilot-auth-event", { detail: fresh }),
+        );
+        window.dispatchEvent(
+            new CustomEvent("socopilot-auth-event", { detail: stale }),
+        );
+
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(listener.mock.calls[0][0].sequence).toBe(sequence);
+
+        unsubscribe();
     });
 });

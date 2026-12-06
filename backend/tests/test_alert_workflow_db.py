@@ -229,6 +229,24 @@ def seed(schema):
                 metadata_={"from": "new", "to": "resolved"},
             )
         )
+        # A legacy row written before the metadata sanitiser existed: it
+        # carries keys the write path would now drop. Reading it back must
+        # not hand those values to a client.
+        s.add(
+            AuditLog(
+                tenant_id=tenant_a,
+                actor_id=analyst_a,
+                action="alert.notes_changed",
+                resource_type="normalized_alert",
+                resource_id=alert_other,
+                metadata_={
+                    "to_length": 12,
+                    "note": "legacy secret note body",
+                    "api_key": "sk-live-legacy-key",
+                    "raw_payload": {"secret": "legacy"},
+                },
+            )
+        )
         s.commit()
 
     return {
@@ -786,6 +804,61 @@ async def test_cross_tenant_audit_access_is_denied(client_factory, seed):
     resp = await client.get(f"/api/v1/alerts/{seed['alert_foreign']}/audit")
 
     assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_audit_read_sanitises_legacy_metadata(client_factory, seed):
+    """Stored metadata is projected through the sanitiser on read as well.
+
+    The write path already drops unsafe keys, but a row written by an
+    older writer (or by any other code path) is read straight from the
+    database. The response must therefore be sanitised again on the way
+    out, so a legacy row cannot disclose a note body, an API key or a raw
+    payload.
+    """
+    client = client_factory(seed["analyst_a"], seed["tenant_a"], "analyst")
+
+    resp = await client.get(f"/api/v1/alerts/{seed['alert_other']}/audit")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    serialized = str(body)
+    assert "legacy secret note body" not in serialized
+    assert "sk-live-legacy-key" not in serialized
+    assert "raw_payload" not in serialized
+
+    legacy = [
+        event for event in body["items"] if event["action"] == "alert.notes_changed"
+    ]
+    assert len(legacy) == 1
+    metadata = legacy[0]["metadata"]
+    # The harmless part of the metadata survives ...
+    assert metadata.get("to_length") == 12
+    # ... and the unsafe keys are gone.
+    assert "note" not in metadata
+    assert "api_key" not in metadata
+    assert "raw_payload" not in metadata
+
+
+@pytest.mark.asyncio
+async def test_workflow_audit_metadata_is_not_damaged_by_the_read_sanitiser(
+    client_factory, seed
+):
+    """The read-side projection must not drop legitimate workflow metadata."""
+    client = client_factory(seed["analyst_a"], seed["tenant_a"], "analyst")
+
+    resp = await client.patch(
+        f"/api/v1/alerts/{seed['alert_plain']}",
+        json={"lifecycle_state": "triaged", "tags": ["apt"]},
+    )
+    assert resp.status_code == 200
+
+    resp = await client.get(f"/api/v1/alerts/{seed['alert_plain']}/audit")
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    metadata = {event["action"]: event["metadata"] for event in items}
+    assert metadata["alert.lifecycle_changed"] == {"from": "new", "to": "triaged"}
+    assert metadata["alert.tags_changed"] == {"from_count": 0, "to_count": 1}
 
 
 @pytest.mark.asyncio

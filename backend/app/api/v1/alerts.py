@@ -194,7 +194,12 @@ async def list_alert_audit(
             resource_id=entry.resource_id,
             actor_id=entry.actor_id,
             actor_email=actor_email,
-            metadata=entry.metadata_ or {},
+            # Read-side projection: the write path already sanitises the
+            # metadata, but audit rows can also come from an older writer or
+            # a legacy row. Re-applying the sanitiser on read means a stored
+            # key such as "note", "payload" or "api_key" can never be
+            # handed to a client, whatever wrote the row.
+            metadata=audit.safe_audit_metadata(entry.metadata_),
             created_at=entry.created_at,
         )
         for entry, actor_email in rows
@@ -234,9 +239,18 @@ async def update_alert_workflow(
     * The audit rows are written by ``app.services.audit`` in the same
       transaction as the change. If the audit write fails, the change is
       rolled back with it.
+    * The alert row is locked (``SELECT ... FOR UPDATE``) before the
+      previous state is read. Two analysts mutating the same alert are
+      therefore serialised: the second writer blocks until the first
+      transaction ends and then reads the committed row, so the recorded
+      transition chain reflects what really happened instead of two
+      transitions claiming the same stale "from" value.
     """
     repo = AlertRepository(db)
-    alert = await repo.get_alert(current_user.tenant_id, alert_id)
+    # Mutation-only read: the row lock is what serialises concurrent
+    # workflow changes. It carries the same tenant predicate as the plain
+    # read, so a foreign alert is still a 404.
+    alert = await repo.get_alert_for_update(current_user.tenant_id, alert_id)
     if alert is None:
         raise HTTPException(status_code=404, detail="Alert not found")
 

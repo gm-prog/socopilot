@@ -70,6 +70,10 @@ export default function AlertsPage() {
   const queueLifecycle = useAlertStore((state) => state.queueLifecycle);
   const queueLoading = useAlertStore((state) => state.queueLoading);
   const queueError = useAlertStore((state) => state.queueError);
+  // The queue is emptied when the authenticated principal changes. The
+  // generation makes the page fetch the new principal's queue instead of
+  // showing an empty list until someone presses refresh.
+  const principalGeneration = useAlertStore((state) => state.principalGeneration);
 
   const loadAlertQueue = useAlertStore((state) => state.loadAlertQueue);
   const setQueuePage = useAlertStore((state) => state.setQueuePage);
@@ -79,7 +83,7 @@ export default function AlertsPage() {
 
   useEffect(() => {
     void loadAlertQueue();
-  }, [loadAlertQueue]);
+  }, [loadAlertQueue, principalGeneration]);
 
   const totalPages = Math.max(1, Math.ceil(queueTotal / queuePageSize));
   const hasFilters = Boolean(queueSeverity || queueLifecycle);

@@ -8,6 +8,7 @@ import { AlertIngestBuffer } from "../lib/alertIngestBuffer";
 import { parseWebSocketAlertFrame } from "../lib/validation/parseWebSocketAlert";
 
 import { useAlertStore } from "../store/alertStore";
+import { getPrincipalGeneration } from "../store/tenantScope";
 import type { AlertSummary } from "../types/alert";
 
 interface UseAlertsStreamOptions {
@@ -135,6 +136,11 @@ class AlertsStreamController {
       return this.fetchInFlight;
     }
 
+    // The principal this request belongs to. If the identity changes while
+    // the request is in flight, its response must not repopulate the alert
+    // cache of the new principal.
+    const generation = getPrincipalGeneration();
+
     this.updateState({ isLoading: true, error: null });
     this.fetchInFlight = (async () => {
       try {
@@ -142,9 +148,16 @@ class AlertsStreamController {
           page_size: config.maxQueueSize,
         });
 
+        if (generation !== getPrincipalGeneration()) {
+          // The principal changed: the response belongs to somebody else.
+          return;
+        }
         config.setAlerts(response.items);
         this.updateState({ error: null, isLoading: false });
       } catch (err: unknown) {
+        if (generation !== getPrincipalGeneration()) {
+          return;
+        }
         const message =
           err instanceof Error ? err.message : "Initial alert fetch failed";
         config.setAlerts([]);
@@ -161,10 +174,18 @@ class AlertsStreamController {
   }
 
   private startStream(config: StreamConsumerConfig) {
+    // The principal this stream belongs to. Frames that arrive after an
+    // identity change are dropped instead of being flushed into the alert
+    // cache of the new principal -- `dispose()` flushes whatever is still
+    // buffered, and that flush happens *after* the logout.
+    const generation = getPrincipalGeneration();
     const buffer = new AlertIngestBuffer({
       flushIntervalMs: config.flushIntervalMs,
       maxQueueSize: config.maxQueueSize,
       onFlush: (batch, queueCap) => {
+        if (generation !== getPrincipalGeneration()) {
+          return;
+        }
         config.addAlertsBatch(batch, queueCap);
       },
     });

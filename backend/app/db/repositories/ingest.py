@@ -147,3 +147,41 @@ class AlertRepository:
       )
     )
     return result.scalar_one_or_none()
+
+  async def get_alert_for_update(
+    self, tenant_id: UUID, alert_id: UUID
+  ) -> NormalizedAlert | None:
+    """Load one alert for mutation, holding a tenant-scoped row lock.
+
+    This is the *mutation-only* counterpart of :meth:`get_alert`. It issues
+    ``SELECT ... FOR UPDATE`` so PostgreSQL serialises concurrent workflow
+    mutations of the same alert row: the second writer blocks until the
+    first transaction commits or rolls back, and then reads the row that was
+    actually committed instead of the value it read before the lock was
+    available.
+
+    Properties that matter for the audit trail:
+
+    * the tenant predicate is part of the SQL, so a foreign alert is
+      invisible here exactly as it is in the read path (the caller answers
+      404, never "locked");
+    * ``skip_locked`` is deliberately **not** used: an interactive workflow
+      mutation must wait for the current writer rather than silently treat
+      a locked alert as missing;
+    * ``populate_existing`` refreshes the identity-map entry with the
+      locked row, so the handler never reads a stale cached copy of the
+      alert from an earlier query in the same session;
+    * no eager relationships and no joins -- exactly one row is locked;
+    * the lock is held until the caller's transaction ends; nothing here
+      commits.
+    """
+    result = await self.session.execute(
+      select(NormalizedAlert)
+      .where(
+        NormalizedAlert.id == alert_id,
+        NormalizedAlert.tenant_id == tenant_id,
+      )
+      .with_for_update()
+      .execution_options(populate_existing=True)
+    )
+    return result.scalar_one_or_none()

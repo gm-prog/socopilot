@@ -84,8 +84,11 @@ export default function AlertDetailDrawer() {
 
   const auditEvents = useAlertStore((state) => state.auditEvents);
   const auditTotal = useAlertStore((state) => state.auditTotal);
+  const auditPage = useAlertStore((state) => state.auditPage);
+  const auditPageSize = useAlertStore((state) => state.auditPageSize);
   const auditLoading = useAlertStore((state) => state.auditLoading);
   const auditError = useAlertStore((state) => state.auditError);
+  const setAuditPage = useAlertStore((state) => state.setAuditPage);
 
   const mutationPending = useAlertStore((state) => state.mutationPending);
   const mutationError = useAlertStore((state) => state.mutationError);
@@ -139,6 +142,21 @@ export default function AlertDetailDrawer() {
   const hasEnrichment =
     Boolean(enrichmentSummary) && Object.keys(enrichmentSummary ?? {}).length > 0;
 
+  /**
+   * The drawer only ever renders a detail that belongs to the alert that is
+   * currently selected. A detail object left over from another alert -- or
+   * from another principal -- is not rendered at all, and an error state
+   * replaces it instead of being shown next to stale content.
+   */
+  const detailMatchesSelection = Boolean(
+    alert && selectedAlertId && alert.id === selectedAlertId
+  );
+  const showDetail = detailMatchesSelection && !error;
+
+  const auditPageCount = Math.max(1, Math.ceil(auditTotal / auditPageSize));
+  const auditFirst = auditEvents.length > 0 ? (auditPage - 1) * auditPageSize + 1 : 0;
+  const auditLast = auditFirst + auditEvents.length - 1;
+
   const handleAssign = async () => {
     if (!assigneeChoice) return;
     await assignAlert(assigneeChoice);
@@ -162,7 +180,7 @@ export default function AlertDetailDrawer() {
         <div className="dp-hdr">
           <div className="dp-top">
             <div className="dp-title" data-testid="drawer-title">
-              {alert?.title || "Alert detail"}
+              {showDetail && alert ? alert.title : "Alert detail"}
             </div>
             <button
               type="button"
@@ -175,7 +193,7 @@ export default function AlertDetailDrawer() {
             </button>
           </div>
           <div className="dp-meta">
-            {alert && (
+            {showDetail && alert && (
               <>
                 <span className={`sev-pill ${alert.severity.toUpperCase()}`}>
                   {alert.severity}
@@ -212,7 +230,7 @@ export default function AlertDetailDrawer() {
             </div>
           )}
 
-          {alert && (
+          {showDetail && alert && (
             <>
               <div className="dp-sec">
                 <div className="dp-sec-lbl">Overview</div>
@@ -335,9 +353,20 @@ export default function AlertDetailDrawer() {
                         </span>
                       )}
                       {assigneesError && (
-                        <span className="dp-empty-s" data-testid="assignees-error">
-                          {assigneesError}
-                        </span>
+                        <>
+                          <span className="dp-empty-s" data-testid="assignees-error">
+                            {assigneesError}
+                          </span>
+                          <button
+                            type="button"
+                            className="notes-save-btn"
+                            data-testid="assignees-retry"
+                            disabled={assigneesLoading}
+                            onClick={() => void loadAssignees()}
+                          >
+                            <i className="ti ti-refresh" /> Retry
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -479,7 +508,37 @@ export default function AlertDetailDrawer() {
                       </div>
                     ))}
                     {!auditLoading && !auditError && auditTotal > 0 && (
-                      <div className="dp-empty-s">{auditTotal} recorded events</div>
+                      <div
+                        className="dp-empty-s"
+                        data-testid="audit-range"
+                      >
+                        Showing {auditFirst}–{auditLast} of {auditTotal} recorded
+                        events (page {auditPage} of {auditPageCount})
+                      </div>
+                    )}
+                    {!auditLoading && !auditError && auditTotal > auditPageSize && (
+                      <div
+                        style={{ display: "flex", gap: "8px", marginTop: "6px" }}
+                      >
+                        <button
+                          type="button"
+                          className="pg-b"
+                          data-testid="audit-prev"
+                          disabled={auditPage <= 1}
+                          onClick={() => setAuditPage(auditPage - 1)}
+                        >
+                          <i className="ti ti-chevron-left" /> Newer
+                        </button>
+                        <button
+                          type="button"
+                          className="pg-b"
+                          data-testid="audit-next"
+                          disabled={auditPage >= auditPageCount}
+                          onClick={() => setAuditPage(auditPage + 1)}
+                        >
+                          Older <i className="ti ti-chevron-right" />
+                        </button>
+                      </div>
                     )}
                   </div>
                 ) : (

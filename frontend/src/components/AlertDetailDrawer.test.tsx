@@ -476,4 +476,106 @@ describe("alert detail drawer", () => {
 
     expect(await screen.findByTestId("mutation-success")).toBeTruthy();
   });
+
+  it("labels the audit history as a bounded page and loads older events on demand", async () => {
+    const TOTAL = 120;
+    const PAGE_SIZE = 50;
+
+    const eventsFor = (page: number) => {
+      const count = page === 3 ? TOTAL - 2 * PAGE_SIZE : PAGE_SIZE;
+      return Array.from({ length: count }, (_, index) => ({
+        id: (page - 1) * PAGE_SIZE + index + 1,
+        action: "alert.lifecycle_changed",
+        resource_type: "normalized_alert",
+        resource_id: ALERT_ID,
+        actor_id: "77777777-7777-4777-8777-777777777777",
+        actor_email: "analyst@example.com",
+        metadata: { from: "new", to: "triaged" },
+        created_at: "2026-12-01T11:00:00Z",
+      }));
+    };
+
+    installFetch((url) => {
+      if (url.includes("/audit")) {
+        const params = new URLSearchParams(url.split("?")[1] ?? "");
+        const page = Number(params.get("page") ?? "1");
+        return jsonResponse({
+          items: eventsFor(page),
+          total: TOTAL,
+          page,
+          page_size: PAGE_SIZE,
+        });
+      }
+      if (url.includes("/assignees")) {
+        return jsonResponse({ items: ASSIGNEES });
+      }
+      if (url.includes("/enrichment/")) return jsonResponse([]);
+      if (url.startsWith("/api/v1/alerts?")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 25 });
+      }
+      return jsonResponse(makeDetail());
+    });
+
+    renderDrawer();
+
+    fireEvent.click(await screen.findByTestId("drawer-tab-audit"));
+
+    // The visible history is a bounded page, and the drawer says so.
+    const range = await screen.findByTestId("audit-range");
+    expect(range.textContent).toContain("Showing 1–50 of 120 recorded events");
+    expect(range.textContent).toContain("page 1 of 3");
+
+    // Older events are reachable on demand, not claimed to be loaded.
+    fireEvent.click(screen.getByTestId("audit-next"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("audit-range").textContent).toContain(
+        "Showing 51–100 of 120 recorded events"
+      );
+    });
+    expect(
+      calls.some((call) => call.url.includes("/audit?") && call.url.includes("page=2"))
+    ).toBe(true);
+
+    fireEvent.click(screen.getByTestId("audit-prev"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("audit-range").textContent).toContain(
+        "Showing 1–50 of 120 recorded events"
+      );
+    });
+  });
+
+  it("offers a retry after a failed assignee request", async () => {
+    let attempts = 0;
+    installFetch((url) => {
+      if (url.includes("/assignees")) {
+        attempts += 1;
+        if (attempts === 1) {
+          return jsonResponse({ detail: "boom" }, 500);
+        }
+        return jsonResponse({ items: ASSIGNEES });
+      }
+      if (url.includes("/audit")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 100 });
+      }
+      if (url.includes("/enrichment/")) return jsonResponse([]);
+      if (url.startsWith("/api/v1/alerts?")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 25 });
+      }
+      return jsonResponse(makeDetail());
+    });
+
+    renderDrawer();
+
+    expect(await screen.findByTestId("assignees-error")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("assignees-retry"));
+
+    const select = (await screen.findByTestId(
+      "assignee-select"
+    )) as HTMLSelectElement;
+    await waitFor(() => expect(select.options).toHaveLength(3));
+    expect(screen.queryByTestId("assignees-error")).toBeNull();
+  });
 });

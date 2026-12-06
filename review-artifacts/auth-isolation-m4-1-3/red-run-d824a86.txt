@@ -1,0 +1,215 @@
+
+ RUN  v1.6.1 /tmp/m413-red/frontend
+
+stderr | src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > D: two cross-tab messages with the same counter resolve deterministically
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m413-red/frontend/src/context/AuthContext.tsx:14:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m413-red/frontend/src/context/AuthContext.tsx:14:25)
+Warning: An update to AuthProvider inside a test was not wrapped in act(...).
+
+When testing, code that causes React state updates should be wrapped into act(...):
+
+act(() => {
+  /* fire events that update state */
+});
+/* assert on the output */
+
+This ensures that you're testing the behavior the user would see in the browser. Learn more at https://reactjs.org/link/wrap-tests-with-act
+    at AuthProvider (/tmp/m413-red/frontend/src/context/AuthContext.tsx:14:25)
+
+ ❯ src/auth-isolation.test.tsx  (9 tests | 8 failed) 240ms
+   ❯ src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > A: a receiving tab does not use another tab's shared token before it verified the identity
+     → expected 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6Ik…' to be 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6Ik…' // Object.is equality
+   ❯ src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > B: a refresh that is in flight when another principal takes over is not consumed by the new principal
+     → expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+   ❯ src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > B2: the unauthorized verdict of a stale refresh does not expire the session of the new principal
+     → expected 'unauthenticated' to be 'authenticated' // Object.is equality
+   ❯ src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > C: a request is not replayed with the token of another principal
+     → expected [ …(2) ] to have a length of 1 but got 2
+   ❯ src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > D: two cross-tab messages with the same counter resolve deterministically
+     → expected 'unauthenticated' to be 'authenticated' // Object.is equality
+   ❯ src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > E: a duplicate delivery of a cross-tab message is applied once
+     → expected [ …(3) ] to have a length of 2 but got 3
+   ❯ src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > G: a local intent and a foreign intent that overlap resolve to one deterministic identity
+     → expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality
+   ❯ src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > H: an expired session removes the SOCoPilot-owned state only
+     → expected null to be 'keep-me' // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 8 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > A: a receiving tab does not use another tab's shared token before it verified the identity
+AssertionError: expected 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6Ik…' to be 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6Ik…' // Object.is equality
+
+- Expected
++ Received
+
+- Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3OTY1ODIyMTAsInN1YiI6ImFhYWFhYWFhLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDBhYSIsInRlbmFudF9pZCI6ImFhYWFhYWFhLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwYSIsInJvbGUiOiJhbmFseXN0IiwidHlwZSI6ImFjY2VzcyIsImp0aSI6InRhYi1hIn0.signature
++ Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3OTY1ODIyMTAsInN1YiI6ImJiYmJiYmJiLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDBiYiIsInRlbmFudF9pZCI6ImJiYmJiYmJiLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwYiIsInJvbGUiOiJhbmFseXN0IiwidHlwZSI6ImFjY2VzcyIsImp0aSI6InRhYi1iIn0.signature
+
+ ❯ src/auth-isolation.test.tsx:370:47
+    368| 
+    369|         const request = callsTo("/api/v1/alerts")[0];
+    370|         expect(request.headers.Authorization).toBe(`Bearer ${tokenA}`);
+       |                                               ^
+    371|         expect(request.headers.Authorization).not.toContain(tokenB);
+    372| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/8]⎯
+
+ FAIL  src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > B: a refresh that is in flight when another principal takes over is not consumed by the new principal
+AssertionError: expected 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality
+
+- Expected
++ Received
+
+- eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3OTY1ODIyMTAsInN1YiI6ImJiYmJiYmJiLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDBiYiIsInRlbmFudF9pZCI6ImJiYmJiYmJiLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwYiIsInJvbGUiOiJhbmFseXN0IiwidHlwZSI6ImFjY2VzcyIsImp0aSI6InJlZnJlc2hlZC1iIn0.signature
++ eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3OTY1ODIyMTAsInN1YiI6ImFhYWFhYWFhLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDBhYSIsInRlbmFudF9pZCI6ImFhYWFhYWFhLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwYSIsInJvbGUiOiJhbmFseXN0IiwidHlwZSI6ImFjY2VzcyIsImp0aSI6InJlZnJlc2hlZC1hIn0.signature
+
+ ❯ src/auth-isolation.test.tsx:444:40
+    442|         // The token of the old principal must not be published: the t…
+    443|         // acts as the new principal.
+    444|         expect(getStoredAccessToken()).toBe(refreshedB);
+       |                                        ^
+    445|         expect(screen.getByTestId("token").textContent).toBe(refreshed…
+    446|         expect(getPrincipal()?.userId).toBe(USER_B);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/8]⎯
+
+ FAIL  src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > B2: the unauthorized verdict of a stale refresh does not expire the session of the new principal
+AssertionError: expected 'unauthenticated' to be 'authenticated' // Object.is equality
+
+- Expected
++ Received
+
+- authenticated
++ unauthenticated
+
+ ❯ src/auth-isolation.test.tsx:511:26
+    509|         // The verdict of the stale refresh says nothing about the ses…
+    510|         // of the new principal: it must not be expired.
+    511|         expect(status()).toBe("authenticated");
+       |                          ^
+    512|         expect(screen.getByTestId("email").textContent).toBe(PROFILE_B…
+    513|         expect(getStoredAccessToken()).toBe(refreshedB);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/8]⎯
+
+ FAIL  src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > C: a request is not replayed with the token of another principal
+AssertionError: expected [ …(2) ] to have a length of 1 but got 2
+
+- Expected
++ Received
+
+- 1
++ 2
+
+ ❯ src/auth-isolation.test.tsx:554:43
+    552|         // The request was not replayed with the token of the other
+    553|         // principal.
+    554|         expect(callsTo("/api/v1/alerts")).toHaveLength(1);
+       |                                           ^
+    555|         expect(getStoredAccessToken()).toBe(tokenA);
+    556|         expect(getPrincipal()?.userId).toBe(USER_A);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/8]⎯
+
+ FAIL  src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > D: two cross-tab messages with the same counter resolve deterministically
+AssertionError: expected 'unauthenticated' to be 'authenticated' // Object.is equality
+
+- Expected
++ Received
+
+- authenticated
++ unauthenticated
+
+ ❯ src/auth-isolation.test.tsx:618:28
+    616|         // The order in which the two messages arrive does not decide …
+    617|         // one wins: the origin breaks the tie.
+    618|         expect(loginFirst).toBe(logoutFirst);
+       |                            ^
+    619|         expect(loginFirst).toBe("unauthenticated");
+    620|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/8]⎯
+
+ FAIL  src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > E: a duplicate delivery of a cross-tab message is applied once
+AssertionError: expected [ …(3) ] to have a length of 2 but got 3
+
+- Expected
++ Received
+
+- 2
++ 3
+
+ ❯ src/auth-isolation.test.tsx:659:44
+    657| 
+    658|         // The identity is verified once, not twice.
+    659|         expect(callsTo("/api/v1/auth/me")).toHaveLength(2);
+       |                                            ^
+    660|     });
+    661| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/8]⎯
+
+ FAIL  src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > G: a local intent and a foreign intent that overlap resolve to one deterministic identity
+AssertionError: expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality
+
+- Expected
++ Received
+
+- analyst-b@tenant-b.example
++ analyst-a@tenant-a.example
+
+ ❯ src/auth-isolation.test.tsx:803:28
+    801|         // different identities, and the order in which the responses …
+    802|         // must not decide the outcome.
+    803|         expect(localFirst).toBe(foreignFirst);
+       |                            ^
+    804|         expect(foreignFirst).toBe(PROFILE_A.email);
+    805|     });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/8]⎯
+
+ FAIL  src/auth-isolation.test.tsx > M4.1.3 cross-tab token and refresh isolation > H: an expired session removes the SOCoPilot-owned state only
+AssertionError: expected null to be 'keep-me' // Object.is equality
+
+- Expected: 
+"keep-me"
+
++ Received: 
+null
+
+ ❯ src/auth-isolation.test.tsx:849:68
+    847|         expect(window.localStorage.getItem(AUTH_SEQUENCE_KEY)).toBeNul…
+    848|         // ... the state of the other applications is not.
+    849|         expect(window.localStorage.getItem("another-app-setting")).toB…
+       |                                                                    ^
+    850|         expect(window.sessionStorage.getItem("another-app-session")).t…
+    851|         expect(locationMock.href).toBe("/login");
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/8]⎯
+
+ Test Files  1 failed (1)
+      Tests  8 failed | 1 passed (9)
+   Start at  17:36:49
+   Duration  1.12s (transform 87ms, setup 0ms, collect 170ms, tests 240ms, environment 398ms, prepare 65ms)
+

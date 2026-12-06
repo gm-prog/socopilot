@@ -1,0 +1,42 @@
+
+=== NC-1: a request never sends the credential of a principal the tab does not act as
+    target: src/api/auth.test.ts :: does not send the credential of a previous identity
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6Ik…' to be undefined)
+
+=== NC-2: the request path uses the tab-local credential, not the shared canonical candidate
+    target: src/auth-isolation.test.tsx :: A: a receiving tab does not use another tab's shared token before it verified the identity
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6Ik…' to be 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6Ik…' // Object.is equality)
+
+=== NC-3: a refresh flight is keyed by the principal
+    target: src/api/auth.test.ts :: does not share a refresh flight between two principals
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected "spy" to be called 2 times, but got 1 times)
+
+=== NC-4: the outcome of a refresh is scoped to the principal it was started for
+    target: src/api/auth.test.ts :: does not let another principal consume the outcome of a refresh
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected true to be false // Object.is equality)
+
+=== NC-5: a stale refresh may not expire the session of the new principal
+    target: src/auth-isolation.test.tsx :: B2: the unauthorized verdict of a stale refresh does not expire the session of the new principal
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected null to be 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…' // Object.is equality)
+
+=== NC-6: a refreshed token is not replayed for a principal it does not belong to
+    target: src/auth-isolation.test.tsx :: C: a request is not replayed with the token of another principal
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected [ …(2) ] to have a length of 1 but got 2)
+
+=== NC-7: two cross-tab messages with the same counter are ordered by their origin
+    target: src/auth-isolation.test.tsx :: D: two cross-tab messages with the same counter resolve deterministically
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'authenticated' to be 'unauthenticated' // Object.is equality)
+
+=== NC-8: a duplicate delivery of a cross-tab message is dropped
+    target: src/auth-isolation.test.tsx :: E: a duplicate delivery of a cross-tab message is applied once
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected [ …(3) ] to have a length of 2 but got 3)
+
+=== NC-9: a cross-tab identity change supersedes the local work of the tab
+    target: src/auth-isolation.test.tsx :: G: a local intent and a foreign intent that overlap resolve to one deterministic identity
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected 'analyst-a@tenant-a.example' to be 'analyst-b@tenant-b.example' // Object.is equality)
+
+=== NC-10: an expired session removes only the state SOCoPilot owns
+    target: src/auth-isolation.test.tsx :: H: an expired session removes the SOCoPilot-owned state only
+    RESULT: ok -- the targeted test failed as expected (AssertionError: expected null to be 'keep-me' // Object.is equality)
+
+10/10 controls behaved as expected

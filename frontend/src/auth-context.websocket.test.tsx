@@ -12,6 +12,9 @@ import {
     flushPromises,
     type FetchRouteDefinition,
 } from "./tests/authTestUtils";
+import { __resetAuthOperationsForTests } from "./api/authOperation";
+import { __resetAuthOrderForTests } from "./api/authOrder";
+import { __resetAuthCredentialForTests } from "./api/authCredential";
 
 function AuthStatusDisplay() {
     const { status, isAuthenticated } = useAuth();
@@ -44,6 +47,24 @@ function AlertsStreamWatcher({ enabled = true }: { enabled?: boolean }) {
     );
 }
 
+/**
+ * Build the message another tab would send.
+ *
+ * The message carries no credential -- only the fact that something
+ * changed and the position of the event in the total order of the origin
+ * (the sequence and the origin of the sending tab).
+ */
+function foreignAuthEvent(action: string): CustomEvent {
+    const key = "socopilot_auth_sequence";
+    const raw = window.localStorage.getItem(key);
+    const current = raw ? Number.parseInt(raw, 10) : 0;
+    const sequence = (Number.isFinite(current) ? current : 0) + 1;
+    window.localStorage.setItem(key, String(sequence));
+    return new CustomEvent("socopilot-auth-event", {
+        detail: { action, sequence, origin: "another-tab", timestamp: Date.now() },
+    });
+}
+
 function createResponse(body: unknown, status = 200) {
     return new Response(JSON.stringify(body), {
         status,
@@ -62,6 +83,9 @@ describe("SOCopilot auth and websocket resilience", () => {
             }
         } as unknown as typeof WebSocket;
         window.localStorage.clear();
+        __resetAuthOperationsForTests();
+        __resetAuthOrderForTests();
+        __resetAuthCredentialForTests();
     });
 
     afterEach(() => {
@@ -427,13 +451,13 @@ it("synchronizes logout and refresh events across tabs via auth broadcast events
 
     act(() => {
         window.localStorage.setItem("socopilot_access_token", token);
-        window.dispatchEvent(new CustomEvent("socopilot-auth-event", { detail: { action: "login", timestamp: Date.now() } }));
+        window.dispatchEvent(foreignAuthEvent("login"));
     });
 
     await waitFor(() => expect(screen.getByTestId("auth-status").textContent).toBe("authenticated"));
 
     act(() => {
-        window.dispatchEvent(new CustomEvent("socopilot-auth-event", { detail: { action: "logout", timestamp: Date.now() } }));
+        window.dispatchEvent(foreignAuthEvent("logout"));
     });
 
     await waitFor(() => expect(screen.getByTestId("auth-status").textContent).toBe("unauthenticated"));

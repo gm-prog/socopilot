@@ -1,15 +1,52 @@
 import { apiUrl } from "../config/api";
-import { getPrincipalGeneration } from "../store/tenantScope";
+import {
+  getPrincipal,
+  getPrincipalGeneration,
+  principalKey,
+  type PrincipalIdentity,
+} from "../store/tenantScope";
 import {
   captureAuthOperation,
+  getAuthOperationGeneration,
   isAuthOperationCurrent,
+  isAuthOrderApplicable,
+  recordAuthOrder,
   type AuthOperation,
 } from "./authOperation";
+import {
+  AUTH_SEQUENCE_KEY,
+  allocateAuthOrder,
+  getAuthSequence,
+  getAuthTabOrigin,
+  type AuthOrderKey,
+} from "./authOrder";
+import {
+  clearAuthCredential,
+  decodeJwtPayload,
+  getAuthCredential,
+  getCredentialToken,
+  principalOfToken,
+  setAuthCredential,
+  tokenBelongsToPrincipal,
+} from "./authCredential";
 
 const ACCESS_TOKEN_KEY = "socopilot_access_token";
 const AUTH_BROADCAST_KEY = "socopilot_auth_broadcast";
-const AUTH_SEQUENCE_KEY = "socopilot_auth_sequence";
 const AUTH_EVENT_NAME = "socopilot-auth-event";
+
+/**
+ * The storage entries SOCoPilot owns.
+ *
+ * A session expiry removes exactly these entries -- and nothing else.  The
+ * storage of an origin is shared with every other application that runs on
+ * it, and a session expiry of this application must not delete the state of
+ * an unrelated one.
+ */
+export const SOCOPILOT_AUTH_STORAGE_KEYS = [
+  ACCESS_TOKEN_KEY,
+  AUTH_BROADCAST_KEY,
+  AUTH_SEQUENCE_KEY,
+] as const;
 
 /**
  * What a cross-tab authentication message means.
@@ -31,7 +68,8 @@ export interface AuthBroadcastMessage {
    *
    * A message with a lower sequence than the newest message the tab has
    * already handled is stale: it describes an operation that a newer one
-   * has replaced.
+   * has replaced.  A message with the *same* sequence is neither newer nor
+   * older: the origin of the message breaks the tie (see `authOrder.ts`).
    */
   sequence: number;
   /** The tab that produced the message. */
@@ -49,35 +87,17 @@ export interface UserProfile {
 const isBrowser = typeof window !== "undefined";
 
 /**
- * Identifies this tab.
+ * The identity of this tab and the newest sequence of the origin.
  *
- * A tab has to be able to tell its own messages from the ones of another
- * tab: its own commit is already applied here, while a foreign commit has
- * to be reconciled with the canonical state in `localStorage`.
+ * Both are owned by `authOrder.ts`, which holds the total order and with it
+ * the identity of the tab that creates the events.
  */
-const TAB_ORIGIN = `tab-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
-
-/** The identity of this tab, as it appears in the broadcast messages. */
-export function getAuthTabOrigin(): string {
-  return TAB_ORIGIN;
-}
+export { getAuthTabOrigin, getAuthSequence };
 
 function safeJsonParse<T>(value: string | null): T | null {
   if (!value) return null;
   try {
     return JSON.parse(value) as T;
-  } catch {
-    return null;
-  }
-}
-
-function decodeJwtPayload(token: string): Record<string, unknown> | null {
-  const parts = token.split(".");
-  if (parts.length !== 3) return null;
-  try {
-    const payload = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const decoded = atob(payload);
-    return JSON.parse(decoded);
   } catch {
     return null;
   }
@@ -104,67 +124,39 @@ function getRequestUrl(input: RequestInfo): string {
   return input.url;
 }
 
+/**
+ * Whether a cross-tab message changes the identity.
+ *
+ * A token renewal does not: it renews the token of the principal that is
+ * already established, and it must therefore not supersede a local
+ * operation.
+ */
+function isIdentityAffectingAction(action: string): boolean {
+  return action !== "token_update";
+}
+
 // ---------------------------------------------------------------------------
 // Cross-tab ordering
 // ---------------------------------------------------------------------------
 
 /**
- * The newest authentication sequence of this origin.
- *
- * The counter lives in `localStorage`, so it is shared by all tabs of the
- * origin.  It orders the *client side* authentication operations of the
- * tabs; it says nothing about the order in which the browser applies the
- * `Set-Cookie` headers of concurrent responses.
- */
-function readAuthSequence(): number {
-  if (!isBrowser) return 0;
-  try {
-    const raw = window.localStorage.getItem(AUTH_SEQUENCE_KEY);
-    const parsed = raw ? Number.parseInt(raw, 10) : 0;
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
-  } catch {
-    return 0;
-  }
-}
-
-/**
- * The newest sequence this tab has used.
- *
- * The shared counter in `localStorage` can disappear -- the whole storage
- * is wiped when the session expires -- but the ordering of the messages
- * must not go backwards while that happens, so the tab keeps its own
- * high-water mark.
- */
-let localSequence = 0;
-
-/** The newest authentication sequence of this origin. */
-export function getAuthSequence(): number {
-  return Math.max(readAuthSequence(), localSequence);
-}
-
-function nextAuthSequence(): number {
-  const next = getAuthSequence() + 1;
-  localSequence = next;
-  try {
-    window.localStorage.setItem(AUTH_SEQUENCE_KEY, String(next));
-  } catch {
-    // ignore storage failures
-  }
-  return next;
-}
-
-/**
  * Send an authentication message to the other tabs.
  *
  * The message never carries a credential.  The other tabs learn *that*
- * something changed and reconcile with the canonical state in
- * `localStorage`; they never learn a token from the message itself.
+ * something changed and reconcile with the canonical state; they never
+ * learn a token from the message itself.
+ *
+ * The message carries the position of the event in the total order of the
+ * origin (the sequence and the origin of the tab).  Two events that raced
+ * for the same sequence number are ordered by their origin, so every tab
+ * that observes both reaches the same conclusion.
  */
 function broadcastAuthEvent(action: AuthBroadcastAction): AuthBroadcastMessage {
+  const order = allocateAuthOrder();
   const message: AuthBroadcastMessage = {
     action,
-    sequence: nextAuthSequence(),
-    origin: TAB_ORIGIN,
+    sequence: order.sequence,
+    origin: order.origin,
     timestamp: Date.now(),
   };
 
@@ -196,9 +188,21 @@ export function broadcastAuthIntent(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Access token: one controlled owner
+// The canonical published token and the tab-local credential
 // ---------------------------------------------------------------------------
 
+/**
+ * The canonical access token of the origin.
+ *
+ * This is the value one tab publishes so that the other tabs can learn
+ * *that* the identity changed.  It is a **candidate**, not a credential:
+ * it may only be used after it has been verified against the backend
+ * (`GET /auth/me`), and the verification is what puts a token into the
+ * tab-local credential vault (`authCredential.ts`).
+ *
+ * The request path never reads this value -- it reads the credential of
+ * the tab, which is bound to the identity the tab has verified.
+ */
 export function getStoredAccessToken(): string | null {
   if (!isBrowser) return null;
   try {
@@ -216,10 +220,16 @@ export function getStoredAccessToken(): string | null {
  * operation must not write a token, must not broadcast a success and must
  * not make a token visible to another tab.
  *
+ * The publication has two effects: the token becomes the credential of
+ * *this* tab (bound to the principal it was verified for), and the token
+ * becomes the canonical value the other tabs reconcile with.
+ *
+ * @param principal the principal the token was verified for.
  * @returns whether the token was published.
  */
 export function publishAccessToken(
   token: string,
+  principal: PrincipalIdentity,
   operation: AuthOperation,
   action: Extract<AuthBroadcastAction, "login" | "token_update"> = "token_update",
 ): boolean {
@@ -232,6 +242,7 @@ export function publishAccessToken(
     return false;
   }
 
+  setAuthCredential(token, principal);
   broadcastAuthEvent(action);
   return true;
 }
@@ -250,6 +261,7 @@ export function revokeAccessToken(operation: AuthOperation): boolean {
   if (!isBrowser) return false;
   if (!isAuthOperationCurrent(operation)) return false;
 
+  clearAuthCredential();
   try {
     window.localStorage.removeItem(ACCESS_TOKEN_KEY);
   } catch {
@@ -263,19 +275,27 @@ export function revokeAccessToken(operation: AuthOperation): boolean {
 /**
  * The session is gone: the backend rejected the stored refresh cookie.
  *
- * The storage wipe and the redirect are bound to an authentication
- * operation.  A refresh that was superseded must not be able to clear the
- * storage of a newer session or to navigate away from it.
+ * The cleanup and the redirect are bound to an authentication operation.  A
+ * refresh that was superseded must not be able to clear the state of a
+ * newer session or to navigate away from it.
+ *
+ * Only the storage entries SOCoPilot owns are removed.  The storage of an
+ * origin is shared with every other application that runs on it, and an
+ * expired session of this application must not delete the state of an
+ * unrelated one.
  */
 export function handleSessionExpired(operation: AuthOperation): void {
   if (!isBrowser) return;
   if (!isAuthOperationCurrent(operation)) return;
 
-  try {
-    window.localStorage.clear();
-    window.sessionStorage.clear();
-  } catch {
-    // ignore storage failures
+  clearAuthCredential();
+  for (const key of SOCOPILOT_AUTH_STORAGE_KEYS) {
+    try {
+      window.localStorage.removeItem(key);
+      window.sessionStorage.removeItem(key);
+    } catch {
+      // ignore storage failures
+    }
   }
 
   window.location.href = "/login";
@@ -284,22 +304,30 @@ export function handleSessionExpired(operation: AuthOperation): void {
 /**
  * Subscribe to the authentication messages of this origin.
  *
- * A message that is older than the newest message the subscription has
- * already handled is stale and is dropped: it describes an authentication
- * operation that a newer one has replaced.
+ * A message that is not newer than the newest message the subscription has
+ * already handled is dropped: in the total order of the origin it is
+ * either a duplicate delivery or an event that a newer one has replaced.
  */
 export function subscribeToAuthEvents(
   listener: (payload: AuthBroadcastMessage) => void,
 ): () => void {
   if (!isBrowser) return () => { };
 
-  let lastHandledSequence = 0;
-
   const handle = (payload: AuthBroadcastMessage | null | undefined) => {
     if (!payload || typeof payload.action !== "string") return;
     const sequence = typeof payload.sequence === "number" ? payload.sequence : 0;
-    if (sequence < lastHandledSequence) return;
-    lastHandledSequence = sequence;
+    const origin = typeof payload.origin === "string" ? payload.origin : "";
+    const order: AuthOrderKey = { sequence, origin };
+
+    if (payload.origin === getAuthTabOrigin()) {
+      // This tab's own event. It was applied here already, and it must not
+      // invalidate the operation that produced it.
+      listener(payload);
+      return;
+    }
+
+    if (!isAuthOrderApplicable(order)) return;
+    recordAuthOrder(order, isIdentityAffectingAction(payload.action));
     listener(payload);
   };
 
@@ -338,9 +366,39 @@ export interface AuthRefreshOutcome {
   token: string | null;
   /** The backend rejected the refresh cookie (HTTP 401). */
   unauthorized: boolean;
+  /**
+   * The principal the refresh flight was started for (`null` when the tab
+   * did not act as anybody yet).
+   *
+   * The scope travels with the result so that a consumer can check that
+   * the outcome belongs to the principal it acts as.  A result of another
+   * principal must never be consumed.
+   */
+  scopePrincipal: string | null;
+  /**
+   * The authentication-operation generation the refresh flight was started
+   * in.  A result of a superseded operation must never be consumed.
+   */
+  scopeGeneration: number;
 }
 
-let refreshPromise: Promise<AuthRefreshOutcome> | null = null;
+/**
+ * One in-flight refresh request.
+ *
+ * A flight belongs to exactly one principal and to exactly one
+ * authentication-operation generation.  A caller may only join a flight
+ * that was started for its own principal in its own generation.
+ */
+interface RefreshFlight {
+  principal: string | null;
+  generation: number;
+  promise: Promise<AuthRefreshOutcome>;
+}
+
+const refreshFlights = new Map<string, RefreshFlight>();
+
+/** The flight key of a refresh that does not belong to a principal. */
+const ANONYMOUS_FLIGHT_KEY = " anonymous";
 
 /**
  * Ask the backend for a new access token.
@@ -353,12 +411,26 @@ let refreshPromise: Promise<AuthRefreshOutcome> | null = null;
  * longer tell the other tabs that a new token was issued and no longer
  * clear the storage.
  *
- * Concurrent callers share a single request.
+ * Concurrent callers of the **same** principal share a single request.
+ * A caller of a **different** principal neither joins nor consumes the
+ * flight of another principal: the flight is keyed by the principal, and
+ * the result carries its scope so that the consumer can reject a result
+ * that belongs to somebody else.
  */
-export async function refreshAccessToken(): Promise<AuthRefreshOutcome> {
-  if (refreshPromise) return refreshPromise;
+export async function refreshAccessToken(
+  principal: PrincipalIdentity | null,
+): Promise<AuthRefreshOutcome> {
+  const scopePrincipal = principal ? principalKey(principal) : null;
+  const key = scopePrincipal ?? ANONYMOUS_FLIGHT_KEY;
+  const generation = getAuthOperationGeneration();
 
-  refreshPromise = (async (): Promise<AuthRefreshOutcome> => {
+  const existing = refreshFlights.get(key);
+  if (existing && existing.generation === generation) {
+    // Same principal, same authentication operation: share the request.
+    return existing.promise;
+  }
+
+  const promise = (async (): Promise<AuthRefreshOutcome> => {
     try {
       const response = await fetch(apiUrl("/api/v1/auth/refresh"), {
         method: "POST",
@@ -369,25 +441,72 @@ export async function refreshAccessToken(): Promise<AuthRefreshOutcome> {
       });
 
       if (!response.ok) {
-        return { token: null, unauthorized: response.status === 401 };
+        return {
+          token: null,
+          unauthorized: response.status === 401,
+          scopePrincipal,
+          scopeGeneration: generation,
+        };
       }
 
       const body = await response.json();
       const accessToken = body.access_token as string | undefined;
       if (!accessToken) {
-        return { token: null, unauthorized: false };
+        return {
+          token: null,
+          unauthorized: false,
+          scopePrincipal,
+          scopeGeneration: generation,
+        };
       }
 
-      return { token: accessToken, unauthorized: false };
+      return {
+        token: accessToken,
+        unauthorized: false,
+        scopePrincipal,
+        scopeGeneration: generation,
+      };
     } catch (err) {
       console.warn("[refreshAccessToken] Token refresh failed:", err instanceof Error ? err.message : err);
-      return { token: null, unauthorized: false };
-    } finally {
-      refreshPromise = null;
+      return {
+        token: null,
+        unauthorized: false,
+        scopePrincipal,
+        scopeGeneration: generation,
+      };
     }
   })();
 
-  return refreshPromise;
+  const flight: RefreshFlight = { principal: scopePrincipal, generation, promise };
+  refreshFlights.set(key, flight);
+
+  try {
+    return await promise;
+  } finally {
+    if (refreshFlights.get(key) === flight) {
+      refreshFlights.delete(key);
+    }
+  }
+}
+
+/**
+ * Whether a refresh result may be consumed by the caller.
+ *
+ * The result belongs to the principal and to the authentication operation
+ * the caller acts as.  A result of another principal -- for example the
+ * result of a refresh that was still in flight when another principal took
+ * over -- must be discarded: its token belongs to somebody else, and its
+ * "unauthorized" verdict says nothing about the session of the caller.
+ */
+export function isRefreshOutcomeConsumable(
+  outcome: AuthRefreshOutcome,
+  principal: PrincipalIdentity | null,
+  operation: AuthOperation,
+): boolean {
+  const scope = principal ? principalKey(principal) : null;
+  if (outcome.scopePrincipal !== scope) return false;
+  if (outcome.scopeGeneration !== operation.generation) return false;
+  return isAuthOperationCurrent(operation);
 }
 
 // ---------------------------------------------------------------------------
@@ -454,13 +573,15 @@ function unauthorizedResponse(): Response {
 /**
  * Perform an authenticated request.
  *
- * The request is bound to the identity that issued it.  Both the
- * principal generation and the authentication-operation generation are
- * captured before the request is sent, and the retry after a 401 is only
- * performed when both are still the same.  A request that was started by
- * one principal is therefore never replayed with the token of another one,
- * and a request of a superseded session never triggers a refresh, a
- * publication or a redirect.
+ * The request is bound to the identity that issued it.  The credential
+ * comes from the tab-local vault, so it is the token this tab has verified
+ * for the principal it acts as -- never a token that another tab published.
+ * Both the principal generation and the authentication-operation
+ * generation are captured before the request is sent, and the retry after a
+ * 401 is only performed when both are still the same.  A request that was
+ * started by one principal is therefore never replayed with the token of
+ * another one, and a request of a superseded session never triggers a
+ * refresh, a publication or a redirect.
  */
 export async function fetchWithAuth(
   input: RequestInfo,
@@ -470,13 +591,14 @@ export async function fetchWithAuth(
   const requestHeaders = normalizeHeaders(init.headers);
   const operation = captureAuthOperation("request");
   const principalGeneration = getPrincipalGeneration();
-  let token = getStoredAccessToken();
+  const principal = getPrincipal();
+  let token = getCredentialToken(principal);
 
   const identityChanged = () =>
     !isAuthOperationCurrent(operation) || principalGeneration !== getPrincipalGeneration();
 
   if (token && isJwtExpired(token, 30)) {
-    const outcome = await refreshAccessToken();
+    const outcome = await refreshAccessToken(principal);
 
     if (identityChanged()) {
       // The session changed while the refresh was in flight.  The request
@@ -485,9 +607,22 @@ export async function fetchWithAuth(
       return unauthorizedResponse();
     }
 
+    if (!isRefreshOutcomeConsumable(outcome, principal, operation)) {
+      // The refresh belonged to another principal or to a superseded
+      // operation.
+      return unauthorizedResponse();
+    }
+
     if (outcome.token) {
+      if (!principal || !tokenBelongsToPrincipal(outcome.token, principal)) {
+        // The refreshed token belongs to somebody else: it must not be used
+        // for this request.
+        return unauthorizedResponse();
+      }
       token = outcome.token;
-      publishAccessToken(token, operation);
+      if (!publishAccessToken(outcome.token, principal, operation)) {
+        return unauthorizedResponse();
+      }
     } else if (outcome.unauthorized) {
       handleSessionExpired(operation);
       return unauthorizedResponse();
@@ -514,10 +649,12 @@ export async function fetchWithAuth(
     return response;
   }
 
-  const outcome = await refreshAccessToken();
+  const outcome = await refreshAccessToken(principal);
 
   if (!outcome.token) {
-    if (outcome.unauthorized) handleSessionExpired(operation);
+    if (outcome.unauthorized && isRefreshOutcomeConsumable(outcome, principal, operation)) {
+      handleSessionExpired(operation);
+    }
     return response;
   }
 
@@ -527,7 +664,25 @@ export async function fetchWithAuth(
     return response;
   }
 
-  publishAccessToken(outcome.token, operation);
+  if (!isRefreshOutcomeConsumable(outcome, principal, operation)) {
+    return response;
+  }
+
+  // The refreshed token has to belong to the principal this tab acts as.
+  // The refresh cookie is shared by the whole origin, so the refreshed token
+  // may belong to a principal that took over in another tab; such a token
+  // must not be used for a request of this tab.
+  //
+  // A tab that acts as *nobody* has no identity that a foreign token could
+  // be confused with.  The token it sends comes from its own session
+  // cookie, and it is used for this request only: it is not adopted,
+  // because an identity has to be verified before it may be adopted.
+  if (principal) {
+    if (!tokenBelongsToPrincipal(outcome.token, principal)) {
+      return response;
+    }
+    publishAccessToken(outcome.token, principal, operation);
+  }
 
   const retryHeaders = {
     ...requestHeaders,
@@ -540,3 +695,12 @@ export async function fetchWithAuth(
     headers: retryHeaders,
   });
 }
+
+/**
+ * The principal a token was issued for, or `null` when the token carries
+ * no usable claims.
+ *
+ * Exported for the callers that have to decide whether a token belongs to
+ * the identity they act as.
+ */
+export { principalOfToken, getAuthCredential };

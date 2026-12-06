@@ -12,6 +12,7 @@ import {
   getAuthTabOrigin,
   getStoredAccessToken,
   handleSessionExpired,
+  isRefreshOutcomeConsumable,
   loginRequest,
   logoutRequest,
   publishAccessToken,
@@ -22,11 +23,19 @@ import {
 import {
   beginAuthOperation,
   beginCrossTabOperation,
+  beginCrossTabSupersede,
   captureAuthOperation,
   isAuthOperationCurrent,
   isCrossTabOperationCurrent,
   type AuthOperation,
 } from "../api/authOperation";
+import type { AuthOrderKey } from "../api/authOrder";
+import {
+  clearAuthCredential,
+  getAuthCredential,
+  setAuthCredential,
+  tokenBelongsToPrincipal,
+} from "../api/authCredential";
 import { principalKey, setPrincipal } from "../store/tenantScope";
 import type { PrincipalIdentity } from "../store/tenantScope";
 
@@ -78,7 +87,9 @@ interface AuthState {
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [token, setToken] = useState<string | null>(() => getStoredAccessToken());
+  const [token, setToken] = useState<string | null>(
+    () => getAuthCredential()?.token ?? null,
+  );
   const [status, setStatus] = useState<AuthStatus>("loading");
   const mountedRef = useRef(true);
 
@@ -118,6 +129,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
    * normal token refresh for the same user keeps the analyst workspace
    * (no flicker, no lost queue).
    *
+   * The credential of the tab follows the identity: the token that this tab
+   * may send is the token it has verified for the principal it acts as.  A
+   * transition therefore revokes the previous credential in the same
+   * synchronous step in which the principal changes.
+   *
    * The optional `operation` is the guard: an operation that has been
    * superseded must not publish an identity.  It is checked here, at the
    * single place where the identity becomes visible, so that no call site
@@ -134,11 +150,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       }
 
+      const nextPrincipal = principalOf(nextUser);
+      if (nextToken && nextPrincipal) {
+        setAuthCredential(nextToken, nextPrincipal);
+      } else {
+        clearAuthCredential();
+      }
+
       stateRef.current = { token: nextToken, user: nextUser, status: nextStatus };
       // The principal transition is announced even when the provider is
       // already unmounted: tenant-scoped state must never outlive the
       // identity it belongs to.
-      setPrincipal(principalOf(nextUser));
+      setPrincipal(nextPrincipal);
       if (!mountedRef.current) return;
       setToken(nextToken);
       setUser(nextUser);
@@ -225,7 +248,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error("Failed to load authenticated identity");
     }
 
-    if (!publishAccessToken(accessToken, operation, "login")) {
+    const principal = principalOf(profile);
+    if (!principal) {
+      applyAuthState(null, null, "unauthenticated", operation);
+      throw new Error("Failed to load authenticated identity");
+    }
+
+    if (!publishAccessToken(accessToken, principal, operation, "login")) {
       return;
     }
 
@@ -252,15 +281,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const refreshSession = useCallback(async (): Promise<string | null> => {
     // A refresh does not declare a new intent: it renews the token of the
-    // session that is already established.  Two concurrent refreshes must
-    // therefore not supersede each other -- they share one request and
-    // both receive its result.  A refresh that was started before a newer
-    // intent (a login, a logout, a cross-tab identity change) is still
-    // rejected by the guard below.
+    // session that is already established.  Two concurrent refreshes of the
+    // same principal must therefore not supersede each other -- they share
+    // one request and both receive its result.  A refresh that was started
+    // before a newer intent (a login, a logout, a cross-tab identity
+    // change) is still rejected by the guard below.
     const operation = captureAuthOperation("refresh");
+    const previousStatus = stateRef.current.status;
     updateStatus("loading");
 
-    const outcome = await refreshAccessToken();
+    // The principal is read from the ref, not from the closure: the
+    // closure may describe an identity that has already been replaced.
+    const currentUser = stateRef.current.user;
+    const principal = principalOf(currentUser);
+    const outcome = await refreshAccessToken(principal);
 
     if (!isAuthOperationCurrent(operation)) {
       // A newer intent won. The session may well be alive -- the newer
@@ -271,6 +305,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return current.status === "authenticated" ? current.token : null;
     }
 
+    if (!isRefreshOutcomeConsumable(outcome, principal, operation)) {
+      // The refresh belonged to another principal or to a superseded
+      // operation. Its token is not this tab's token, and its "unauthorized"
+      // verdict says nothing about the session of this tab.
+      updateStatus(previousStatus === "authenticated" ? "authenticated" : "unauthenticated");
+      return null;
+    }
+
     if (!outcome.token) {
       if (outcome.unauthorized) {
         handleSessionExpired(operation);
@@ -279,7 +321,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return null;
     }
 
-    if (!user) {
+    if (!currentUser) {
       // The session is being restored from storage: this establishes the
       // principal for the first time.
       const profile = await resolveProfile(outcome.token);
@@ -288,51 +330,71 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         applyAuthState(null, null, "unauthenticated", operation);
         return null;
       }
-      if (!publishAccessToken(outcome.token, operation, "token_update")) return null;
+      const restored = principalOf(profile);
+      if (!restored) {
+        applyAuthState(null, null, "unauthenticated", operation);
+        return null;
+      }
+      if (!publishAccessToken(outcome.token, restored, operation, "token_update")) return null;
       applyAuthState(outcome.token, profile, "authenticated", operation);
       return outcome.token;
     }
 
     // Same principal, new token: the tenant-scoped caches stay. A refresh
     // must not clear the analyst queue.
-    if (!publishAccessToken(outcome.token, operation, "token_update")) return null;
+    //
+    // The refreshed token has to belong to the principal this tab acts as.
+    // The refresh cookie is shared by the whole origin, so the refreshed
+    // token may belong to a principal that took over in another tab; such
+    // a token must not be adopted here.
+    if (!principal || !tokenBelongsToPrincipal(outcome.token, principal)) {
+      updateStatus(previousStatus === "authenticated" ? "authenticated" : "unauthenticated");
+      return null;
+    }
+
+    if (!publishAccessToken(outcome.token, principal, operation, "token_update")) return null;
     applyTokenOnly(outcome.token, operation);
     updateStatus("authenticated");
-    setPrincipal(principalOf(user));
+    setPrincipal(principal);
     return outcome.token;
-  }, [applyAuthState, applyTokenOnly, resolveProfile, updateStatus, user]);
+  }, [applyAuthState, applyTokenOnly, resolveProfile, updateStatus]);
 
   const restoreSession = useCallback(async () => {
     const operation = beginAuthOperation("restore");
     updateStatus("loading");
 
-    const storedToken = getStoredAccessToken();
+    // The canonical token is a *candidate*: it may only be used after it
+    // has been verified against the backend. Until then this tab has no
+    // credential, and no request may carry a token.
+    const candidate = getStoredAccessToken();
 
-    if (storedToken) {
-      const profile = await resolveProfile(storedToken);
+    if (candidate) {
+      const profile = await resolveProfile(candidate);
       if (!isAuthOperationCurrent(operation)) return;
       if (profile) {
-        if (getStoredAccessToken() !== storedToken) {
+        if (getStoredAccessToken() !== candidate) {
           // The canonical token was replaced while the profile was loaded:
           // the profile belongs to a token that is no longer the current
           // one. The refresh below establishes the current identity.
         } else {
-          applyAuthState(storedToken, profile, "authenticated", operation);
+          applyAuthState(candidate, profile, "authenticated", operation);
           return;
         }
       }
     }
 
-    const outcome = await refreshAccessToken();
+    const outcome = await refreshAccessToken(null);
     if (!isAuthOperationCurrent(operation)) return;
 
-    if (outcome.token) {
+    if (outcome.token && isRefreshOutcomeConsumable(outcome, null, operation)) {
       const profile = await resolveProfile(outcome.token);
       if (!isAuthOperationCurrent(operation)) return;
       if (profile) {
-        if (!publishAccessToken(outcome.token, operation, "token_update")) return;
-        applyAuthState(outcome.token, profile, "authenticated", operation);
-        return;
+        const restored = principalOf(profile);
+        if (restored && publishAccessToken(outcome.token, restored, operation, "token_update")) {
+          applyAuthState(outcome.token, profile, "authenticated", operation);
+          return;
+        }
       }
     }
 
@@ -351,14 +413,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // itself may need to be adopted (a renewal that the API layer
         // performed).
         if (message.action === "logout" || message.action === "intent") return;
-        applyTokenOnly(getStoredAccessToken(), captureAuthOperation("cross-tab"));
+        applyTokenOnly(getAuthCredential()?.token ?? null, captureAuthOperation("cross-tab"));
         return;
       }
+
+      // The position of the message in the total order of the origin. It
+      // is what makes a local operation and a foreign message comparable.
+      const order: AuthOrderKey = {
+        sequence: message.sequence,
+        origin: message.origin,
+      };
 
       if (message.action === "logout") {
         // A logout in another tab: the tenant-scoped state is dropped
         // immediately, exactly as for a local logout.
-        const operation = beginAuthOperation("cross-tab");
+        const operation = beginCrossTabSupersede("cross-tab", order);
         applyAuthState(null, null, "unauthenticated", operation);
         return;
       }
@@ -369,20 +438,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // canonical storage so that the tab never stays in the "loading"
         // state. The message carries no credential: the identity is always
         // read from the storage and verified against the backend.
-        const operation = beginAuthOperation("cross-tab");
-        const storedToken = getStoredAccessToken();
-        if (!storedToken) {
+        const operation = beginCrossTabSupersede("cross-tab", order);
+        const candidate = getStoredAccessToken();
+        if (!candidate) {
           applyAuthState(null, null, "unauthenticated", operation);
           return;
         }
         void (async () => {
-          const profile = await resolveProfile(storedToken);
+          const profile = await resolveProfile(candidate);
           if (!isAuthOperationCurrent(operation)) return;
           if (!profile) {
             applyAuthState(null, null, "unauthenticated", operation);
             return;
           }
-          applyAuthState(storedToken, profile, "authenticated", operation);
+          applyAuthState(candidate, profile, "authenticated", operation);
         })();
         return;
       }
@@ -391,26 +460,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // The message carries no credential -- the canonical state in the
       // storage is read instead, and the identity is verified against the
       // backend before it is published.
-      const operation = beginCrossTabOperation("cross-tab");
-      const storedToken = getStoredAccessToken();
+      const operation = beginCrossTabOperation("cross-tab", order);
+      const candidate = getStoredAccessToken();
 
-      if (!storedToken) {
-        const closed = beginAuthOperation("cross-tab");
+      if (!candidate) {
+        const closed = beginCrossTabSupersede("cross-tab", order);
         applyAuthState(null, null, "unauthenticated", closed);
         return;
       }
 
-      if (storedToken === stateRef.current.token && stateRef.current.status === "authenticated") {
+      if (candidate === stateRef.current.token && stateRef.current.status === "authenticated") {
         // The canonical token is the one this tab already uses: nothing
         // changed.
         return;
       }
 
       void (async () => {
-        const profile = await resolveProfile(storedToken);
+        const profile = await resolveProfile(candidate);
         if (!isCrossTabOperationCurrent(operation)) return;
         if (!profile) {
-          const closed = beginAuthOperation("cross-tab");
+          const closed = beginCrossTabSupersede("cross-tab", order);
           applyAuthState(null, null, "unauthenticated", closed);
           return;
         }
@@ -425,14 +494,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (identityChanged) {
           // A different identity: it supersedes whatever this tab was
           // doing.
-          const changed = beginAuthOperation("cross-tab");
-          applyAuthState(storedToken, profile, "authenticated", changed);
+          const changed = beginCrossTabSupersede("cross-tab", order);
+          applyAuthState(candidate, profile, "authenticated", changed);
           return;
         }
 
         // The same identity with a new token: the tenant-scoped caches
         // stay, exactly as for a local renewal.
-        applyAuthState(storedToken, profile, "authenticated", operation);
+        applyAuthState(candidate, profile, "authenticated", operation);
       })();
     });
 

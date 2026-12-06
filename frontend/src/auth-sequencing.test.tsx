@@ -49,8 +49,8 @@ import {
     getPrincipalGeneration,
 } from "./store/tenantScope";
 import {
+    createAccessToken,
     createDeferred,
-    createJwt,
     flushPromises,
     type Deferred,
 } from "./tests/authTestUtils";
@@ -82,11 +82,18 @@ const PROFILE_B = {
     tenant_id: TENANT_B,
 };
 
-function tokenFor(marker: string): string {
-    return createJwt({
-        exp: Math.floor(Date.now() / 1000) + 3600,
-        sub: marker,
-    });
+/**
+ * Mint an access token for a principal.
+ *
+ * The token carries the claims the backend issues (`sub`, `tenant_id`,
+ * `role`), so that the authentication layer can bind it to the identity it
+ * was verified for.  The marker keeps the tokens of a test distinguishable.
+ */
+function tokenFor(
+    marker: string,
+    profile: { id: string; tenant_id: string; role: string } = PROFILE_A,
+): string {
+    return createAccessToken(profile, { marker });
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -388,8 +395,8 @@ describe("M4.1.2 authentication operation sequencing", () => {
         const loginA: Deferred<Response> = createDeferred<Response>();
         const loginB: Deferred<Response> = createDeferred<Response>();
         const profiles = new ProfileGate();
-        const tokenA = tokenFor("login-a");
-        const tokenB = tokenFor("login-b");
+        const tokenA = tokenFor("login-a", PROFILE_A);
+        const tokenB = tokenFor("login-b", PROFILE_B);
 
         routes = [
             {
@@ -447,8 +454,8 @@ describe("M4.1.2 authentication operation sequencing", () => {
         const loginA: Deferred<Response> = createDeferred<Response>();
         const loginB: Deferred<Response> = createDeferred<Response>();
         const profiles = new ProfileGate();
-        const tokenA = tokenFor("login-a");
-        const tokenB = tokenFor("login-b");
+        const tokenA = tokenFor("login-a", PROFILE_A);
+        const tokenB = tokenFor("login-b", PROFILE_B);
 
         routes = [
             {
@@ -539,7 +546,7 @@ describe("M4.1.2 authentication operation sequencing", () => {
             { matcher: (url) => url.endsWith("/api/v1/auth/refresh"), handler: () => refresh.promise },
             {
                 matcher: (url) => url.endsWith("/api/v1/auth/login"),
-                handler: () => jsonResponse({ access_token: tokenFor("login-b") }),
+                handler: () => jsonResponse({ access_token: tokenFor("login-b", PROFILE_B) }),
             },
             { matcher: (url) => url.endsWith("/api/v1/auth/me"), handler: () => jsonResponse(PROFILE_B) },
         ];
@@ -566,7 +573,7 @@ describe("M4.1.2 authentication operation sequencing", () => {
 
         // The refresh of the superseded request resolves.
         await act(async () => {
-            refresh.resolve(jsonResponse({ access_token: tokenFor("refreshed") }));
+            refresh.resolve(jsonResponse({ access_token: tokenFor("refreshed", PROFILE_B) }));
             await flush();
         });
 

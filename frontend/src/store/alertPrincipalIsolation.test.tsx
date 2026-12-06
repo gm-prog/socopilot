@@ -290,10 +290,10 @@ beforeEach(() => {
   // B's. The bearer token tells the two apart.
   handler = (url, _method, _body, headers) => {
     if (url.includes("/auth/refresh")) {
-      return jsonResponse({ access_token: createExpiringJwt(3600) });
+      return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
     }
     if (url.includes("/auth/login")) {
-      return jsonResponse({ access_token: createExpiringJwt(3600) });
+      return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
     }
     if (url.includes("/auth/me")) {
       const auth = headers.Authorization ?? "";
@@ -350,10 +350,10 @@ describe("principal isolation of tenant-scoped state", () => {
 
     handler = (url, _method, _body, _headers) => {
       if (url.includes("/auth/refresh")) {
-        return jsonResponse({ access_token: createExpiringJwt(3600) });
+        return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
       }
       if (url.includes("/auth/login")) {
-        return jsonResponse({ access_token: createExpiringJwt(3600) });
+        return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
       }
       if (url.includes("/auth/me")) {
         return jsonResponse(currentProfile);
@@ -420,10 +420,10 @@ describe("principal isolation of tenant-scoped state", () => {
     currentProfile = PROFILE_B;
     handler = (url, _method, _body, _headers) => {
       if (url.includes("/auth/refresh")) {
-        return jsonResponse({ access_token: createExpiringJwt(3600) });
+        return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
       }
       if (url.includes("/auth/login")) {
-        return jsonResponse({ access_token: createExpiringJwt(3600) });
+        return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
       }
       if (url.includes("/auth/me")) {
         return jsonResponse(currentProfile);
@@ -495,13 +495,13 @@ describe("principal isolation of tenant-scoped state", () => {
     handler = (url, _method, _body, _headers) => {
       if (url.includes("/auth/")) {
         if (url.includes("/auth/login")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         if (url.includes("/auth/me")) {
           return jsonResponse(currentProfile);
         }
         if (url.includes("/auth/refresh")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         return jsonResponse({ detail: "Session revoked" });
       }
@@ -561,13 +561,13 @@ describe("principal isolation of tenant-scoped state", () => {
     handler = (url, _method, _body, _headers) => {
       if (url.includes("/auth/")) {
         if (url.includes("/auth/login")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         if (url.includes("/auth/me")) {
           return jsonResponse(currentProfile);
         }
         if (url.includes("/auth/refresh")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         return jsonResponse({ detail: "Session revoked" });
       }
@@ -641,13 +641,13 @@ describe("principal isolation of tenant-scoped state", () => {
     handler = (url, _method, _body, _headers) => {
       if (url.includes("/auth/")) {
         if (url.includes("/auth/login")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         if (url.includes("/auth/me")) {
           return jsonResponse(currentProfile);
         }
         if (url.includes("/auth/refresh")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         return jsonResponse({ detail: "Session revoked" });
       }
@@ -710,13 +710,13 @@ describe("principal isolation of tenant-scoped state", () => {
     handler = (url, method, _body, _headers) => {
       if (url.includes("/auth/")) {
         if (url.includes("/auth/login")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         if (url.includes("/auth/me")) {
           return jsonResponse(currentProfile);
         }
         if (url.includes("/auth/refresh")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         return jsonResponse({ detail: "Session revoked" });
       }
@@ -794,13 +794,13 @@ describe("principal isolation of tenant-scoped state", () => {
     handler = (url, _method, _body, _headers) => {
       if (url.includes("/auth/")) {
         if (url.includes("/auth/login")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         if (url.includes("/auth/me")) {
           return jsonResponse(currentProfile);
         }
         if (url.includes("/auth/refresh")) {
-          return jsonResponse({ access_token: createExpiringJwt(7200) });
+          return jsonResponse({ access_token: createExpiringJwt(7200, currentProfile) });
         }
         return jsonResponse({ detail: "Session revoked" });
       }
@@ -860,13 +860,13 @@ describe("principal isolation of tenant-scoped state", () => {
     handler = (url, _method, _body, _headers) => {
       if (url.includes("/auth/")) {
         if (url.includes("/auth/login")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         if (url.includes("/auth/me")) {
           return jsonResponse(currentProfile);
         }
         if (url.includes("/auth/refresh")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         return jsonResponse({ detail: "Session revoked" });
       }
@@ -922,13 +922,13 @@ describe("principal isolation of tenant-scoped state", () => {
     handler = (url, _method, _body, _headers) => {
       if (url.includes("/auth/")) {
         if (url.includes("/auth/login")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         if (url.includes("/auth/me")) {
           return jsonResponse(currentProfile);
         }
         if (url.includes("/auth/refresh")) {
-          return jsonResponse({ access_token: createExpiringJwt(3600) });
+          return jsonResponse({ access_token: createExpiringJwt(3600, currentProfile) });
         }
         return jsonResponse({ detail: "Session revoked" });
       }

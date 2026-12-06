@@ -21,6 +21,7 @@ function makeAlert(id: string, enrichmentSummary: unknown): AlertSummary & { enr
     fingerprint: `fp-${id}`,
     time_bucket: "2026-01-01T12:00:00Z",
     assigned_to: null,
+    assigned_to_email: null,
     tags: [],
     enrichment_summary: enrichmentSummary,
   };

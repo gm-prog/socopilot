@@ -26,7 +26,7 @@ export interface UserProfile {
 
 export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
 
-interface AuthContextType {
+export interface AuthContextType {
   user: UserProfile | null;
   token: string | null;
   status: AuthStatus;
@@ -36,7 +36,12 @@ interface AuthContextType {
   refreshSession: () => Promise<string | null>;
 }
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+/**
+ * Exported so components that need the caller's role (for example to hide
+ * mutation controls for `readonly` users) can read it without the
+ * `useAuth()` hook, which throws when no provider is mounted.
+ */
+export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserProfile | null>(null);

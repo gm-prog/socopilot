@@ -130,7 +130,12 @@ class AlertRepository:
     total = (await self.session.execute(count_query)).scalar_one()
     offset = (page - 1) * page_size
     result = await self.session.execute(
-      query.order_by(NormalizedAlert.last_seen_at.desc()).offset(offset).limit(page_size)
+      # The id tiebreaker keeps paging deterministic when several alerts
+      # share the same last_seen_at.
+      query.order_by(
+        NormalizedAlert.last_seen_at.desc(),
+        NormalizedAlert.id.desc(),
+      ).offset(offset).limit(page_size)
     )
     return list(result.scalars().all()), total
 

@@ -19,6 +19,7 @@ export const AlertSummarySchema = z.object({
   fingerprint: z.string(),
   time_bucket: z.string(),
   assigned_to: uuidString.nullable(),
+  assigned_to_email: z.string().nullable().default(null),
   tags: z.array(z.string()),
 });
 
@@ -74,8 +75,39 @@ export const WebSocketAlertPayloadSchema = z.union([
 
 export const AlertWorkflowUpdateSchema = z.object({
   lifecycle_state: z.string().optional(),
-  analyst_notes: z.string().optional(),
-  tags: z.array(z.string()).optional(),
+  analyst_notes: z.string().nullable().optional(),
+  tags: z.array(z.string()).nullable().optional(),
+  assigned_to: uuidString.nullable().optional(),
+});
+
+/** A user an alert may be assigned to (active, same tenant, write role). */
+export const AssigneeSchema = z.object({
+  id: uuidString,
+  email: z.string(),
+  role: z.string(),
+});
+
+export const AssigneeListResponseSchema = z.object({
+  items: z.array(AssigneeSchema),
+});
+
+/** One recorded workflow event for a normalized alert. */
+export const AuditEventSchema = z.object({
+  id: z.number().int(),
+  action: z.string(),
+  resource_type: z.string(),
+  resource_id: uuidString.nullable().default(null),
+  actor_id: uuidString.nullable().default(null),
+  actor_email: z.string().nullable().default(null),
+  metadata: z.record(z.string(), z.unknown()).default({}),
+  created_at: isoDateTime,
+});
+
+export const AuditListResponseSchema = z.object({
+  items: z.array(AuditEventSchema),
+  total: z.number().int().nonnegative().default(0),
+  page: z.number().int().positive().default(1),
+  page_size: z.number().int().positive().default(50),
 });
 
 export type AlertSummaryInput = z.input<typeof AlertSummarySchema>;

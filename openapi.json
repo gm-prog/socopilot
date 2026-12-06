@@ -38,6 +38,17 @@
             ],
             "title": "Assigned To"
           },
+          "assigned_to_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned To Email"
+          },
           "closed_at": {
             "anyOf": [
               {
@@ -246,6 +257,17 @@
             ],
             "title": "Assigned To"
           },
+          "assigned_to_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned To Email"
+          },
           "detected_at": {
             "format": "date-time",
             "title": "Detected At",
@@ -324,6 +346,8 @@
         "type": "object"
       },
       "AlertWorkflowUpdate": {
+        "additionalProperties": false,
+        "description": "Workflow mutation payload for ``PATCH /api/v1/alerts/{alert_id}``.\n\nField semantics (omitted vs. explicit null are distinguished by\n``model_fields_set`` and handled by the route):\n\n* ``lifecycle_state`` -- omitted or ``null`` leaves the state unchanged.\n  Any other value must be one of the supported lifecycle states.\n* ``assigned_to`` -- omitted leaves the current assignee unchanged,\n  ``null`` explicitly unassigns, a user id assigns (or reassigns).\n* ``tags`` -- omitted leaves the tags unchanged, ``null`` clears them.\n* ``analyst_notes`` -- omitted leaves the notes unchanged, ``null``\n  clears them.\n\nUnknown fields are rejected: a typo such as ``lifecycle_stat`` must not\nturn into a silently ignored update that the caller believes succeeded.",
         "properties": {
           "analyst_notes": {
             "anyOf": [
@@ -376,6 +400,148 @@
           }
         },
         "title": "AlertWorkflowUpdate",
+        "type": "object"
+      },
+      "AssigneeListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AssigneeResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AssigneeListResponse",
+        "type": "object"
+      },
+      "AssigneeResponse": {
+        "description": "A user who may hold an alert assignment.\n\nDeliberately minimal: no password hash, no token, no account internals.",
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "role"
+        ],
+        "title": "AssigneeResponse",
+        "type": "object"
+      },
+      "AuditEventResponse": {
+        "description": "One recorded workflow event for a normalized alert.\n\n``metadata`` only ever contains the sanitised, bounded representation\nbuilt by ``app.services.audit``; analyst note bodies and raw payloads\nare never part of it.",
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "actor_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Email"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "resource_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Id"
+          },
+          "resource_type": {
+            "title": "Resource Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "resource_type",
+          "created_at"
+        ],
+        "title": "AuditEventResponse",
+        "type": "object"
+      },
+      "AuditListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEventResponse"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "page_size": {
+            "title": "Page Size",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size"
+        ],
+        "title": "AuditListResponse",
         "type": "object"
       },
       "Body_ingest_document_api_v1_ingest_document_post": {
@@ -1405,6 +1571,33 @@
         ]
       }
     },
+    "/api/v1/alerts/assignees": {
+      "get": {
+        "description": "Active, same-tenant users an alert may be assigned to.\n\nDeclared before ``/{alert_id}`` on purpose: a static path segment must\nnever be captured by the dynamic alert-id route.\n\nOnly the fields the selector needs are returned -- id, email and role.\nPassword hashes, tokens and other account internals are never exposed.",
+        "operationId": "list_alert_assignees_api_v1_alerts_assignees_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssigneeListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Alert Assignees",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
     "/api/v1/alerts/{alert_id}": {
       "get": {
         "operationId": "get_alert_api_v1_alerts__alert_id__get",
@@ -1453,6 +1646,7 @@
         ]
       },
       "patch": {
+        "description": "Apply an analyst workflow change to one alert.\n\nContract\n--------\n* The alert is loaded by id **and** tenant, so another tenant's alert\n  is invisible (404), never writable.\n* ``readonly`` callers are rejected by ``WriteUserDep`` before this\n  handler runs.\n* An empty payload is rejected: there is nothing to audit and nothing\n  to persist.\n* ``assigned_to`` distinguishes three cases -- omitted (unchanged),\n  ``null`` (unassign) and a user id (assign/reassign). Only an active\n  user of the caller's own tenant is accepted; every other case is\n  answered with the same 404 so the endpoint cannot be used to probe\n  for the existence of users in other tenants.\n* Only meaningful changes are persisted and audited: a request that\n  does not actually change anything produces no audit row.\n* The audit rows are written by ``app.services.audit`` in the same\n  transaction as the change. If the audit write fails, the change is\n  rolled back with it.",
         "operationId": "update_alert_workflow_api_v1_alerts__alert_id__patch",
         "parameters": [
           {
@@ -1504,6 +1698,78 @@
           }
         ],
         "summary": "Update Alert Workflow",
+        "tags": [
+          "alerts"
+        ]
+      }
+    },
+    "/api/v1/alerts/{alert_id}/audit": {
+      "get": {
+        "description": "Chronological workflow history of one normalized alert.\n\nThe alert is resolved tenant-scoped first, so a caller cannot read the\naudit trail of an alert belonging to another tenant (the answer is 404,\nexactly as for the alert itself). The query itself is filtered by\ntenant, resource type and resource id, so unrelated resources and other\ntenants' events are never returned.",
+        "operationId": "list_alert_audit_api_v1_alerts__alert_id__audit_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "alert_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Alert Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Page Size",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Alert Audit",
         "tags": [
           "alerts"
         ]

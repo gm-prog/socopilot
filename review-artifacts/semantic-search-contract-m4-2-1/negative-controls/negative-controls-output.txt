@@ -1,0 +1,37 @@
+
+=== NC-1: the modern Ollama /api/embed request field is `input`, not `prompt`
+    target: tests/test_embedding_contract.py :: test_embed_request_uses_the_modern_input_field
+    source restored byte-for-byte (sha256 verified)
+    RESULT: ok -- the targeted test failed as expected (E       AssertionError: the modern /api/embed contract needs 'input': {"model":"nomic-embed-text","prompt":"suspicious powershell"})
+
+=== NC-2: the Nomic profile applies the documented retrieval prefixes
+    target: tests/test_embedding_contract.py :: test_nomic_document_input_uses_the_search_document_prefix
+    source restored byte-for-byte (sha256 verified)
+    RESULT: ok -- the targeted test failed as expected (E       AssertionError: assert False)
+
+=== NC-3: a vector of another profile or dimension is never scored
+    target: tests/test_embedding_contract.py :: test_a_vector_of_another_profile_does_not_participate_in_ranking
+    source restored byte-for-byte (sha256 verified)
+    RESULT: ok -- the targeted test failed as expected (E       AssertionError: assert 'Legacy profile alert' not in ['Credential spraying from one source', 'Legacy profile alert'])
+
+=== NC-4: the embedding call does not run on the event loop
+    target: tests/test_embedding_contract.py :: test_the_search_does_not_block_the_event_loop
+    source restored byte-for-byte (sha256 verified)
+    RESULT: ok -- the targeted test failed as expected (E       AssertionError: the event loop was blocked while the embedding was computed: the embedding call has to be offloaded)
+
+=== NC-5: the query result keeps the identity of its vector space
+    target: tests/test_embedding_contract.py :: test_the_route_scores_only_vectors_of_the_profile_that_generated_the_query
+    source restored byte-for-byte (sha256 verified)
+    RESULT: ok -- the targeted test failed as expected (E       AssertionError: {"results":[],"message":"Embedding service unavailable","status":"embedding_unavailable"})
+
+=== NC-6: a stored vector of another profile is never scored
+    target: tests/test_embedding_contract.py :: test_the_route_scores_only_vectors_of_the_profile_that_generated_the_query
+    source restored byte-for-byte (sha256 verified)
+    RESULT: ok -- the targeted test failed as expected (E       AssertionError: assert 'Alert indexed by an older profile' not in ['Suspicious PowerShell execution', 'Alert indexed by an older profile'])
+
+=== NC-7: the route fails closed when the query profile identity is unknown
+    target: tests/test_embedding_contract.py :: test_a_query_result_without_a_profile_is_refused
+    source restored byte-for-byte (sha256 verified)
+    RESULT: ok -- the targeted test failed as expected (E       AssertionError: {"results":[{"alert_id":"0ab3f5c8-92c1-4cfb-9066-32f941ebade1","score":1.0,"title":"Suspicious PowerShell execution"}],"message":"Success","status":"ok"})
+
+7/7 controls behaved as expected

@@ -1,7 +1,9 @@
-"""Async HTTP client for Ollama embeddings and LLM inference."""
+"""Async HTTP client for Ollama LLM inference.
 
-import json
-from typing import Any
+The embedding wire contract is **not** owned here: documents and queries
+share one canonical embedding service (``app.services.embedding``) with one
+explicit profile.  This module only talks to the LLM.
+"""
 
 import httpx
 from app.core.logging import get_logger
@@ -9,7 +11,6 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 OLLAMA_BASE_URL = "http://ollama:11434"
-EMBEDDING_MODEL = "nomic-embed-text"
 LLM_MODEL = "mistral:7b-instruct"
 
 
@@ -28,40 +29,6 @@ class OllamaClient:
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if self._client:
             await self._client.aclose()
-
-    async def get_embedding(self, text: str) -> list[float]:
-        """
-        Generate embedding for text using nomic-embed-text model.
-
-        Args:
-            text: Text to embed.
-
-        Returns:
-            Embedding vector as list of floats.
-
-        Raises:
-            ValueError: If Ollama API call fails.
-        """
-        if not self._client:
-            raise RuntimeError("OllamaClient not initialized. Use async context manager.")
-
-        payload = {"model": EMBEDDING_MODEL, "prompt": text}
-
-        try:
-            response = await self._client.post("/api/embeddings", json=payload)
-            response.raise_for_status()
-            data = response.json()
-            embedding = data.get("embedding", [])
-            if not embedding:
-                logger.warning("ollama_empty_embedding", text_len=len(text))
-            return embedding
-        except httpx.HTTPError as exc:
-            logger.error(
-                "ollama_embedding_failed",
-                error=str(exc),
-                status=exc.response.status_code if hasattr(exc, "response") else None,
-            )
-            raise ValueError(f"Ollama embedding failed: {exc}") from exc
 
     async def generate_insights(self, prompt: str) -> str:
         """
@@ -97,23 +64,3 @@ class OllamaClient:
         except httpx.HTTPError as exc:
             logger.error("ollama_generate_failed", error=str(exc))
             raise ValueError(f"Ollama LLM generation failed: {exc}") from exc
-
-    async def batch_embeddings(self, texts: list[str]) -> list[list[float]]:
-        """
-        Generate embeddings for multiple texts (sequential).
-
-        Args:
-            texts: List of texts to embed.
-
-        Returns:
-            List of embedding vectors.
-        """
-        embeddings = []
-        for text in texts:
-            try:
-                emb = await self.get_embedding(text)
-                embeddings.append(emb)
-            except ValueError as exc:
-                logger.warning("batch_embedding_skip", error=str(exc))
-                embeddings.append([])
-        return embeddings

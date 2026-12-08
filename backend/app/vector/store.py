@@ -1,4 +1,17 @@
-"""PostgreSQL-backed vector store (Qdrant-ready abstraction)."""
+"""PostgreSQL-backed vector store and the scoring rules of the retrieval.
+
+The scoring rules live here -- and not in the route -- because two places
+compare vectors and both have to apply the *same* rules:
+
+* the search endpoint, which scores the stored vectors of one tenant, and
+* ``VectorStore.semantic_search``, which does the same for a synchronous
+  session.
+
+A vector that does not belong to the query's vector space is **not** a low
+score: it is an incompatible vector, and it never participates in the
+ranking.  Silently scoring it as ``0.0`` is what made an incompatible
+index look like a successful search with arbitrary results.
+"""
 
 import math
 from uuid import UUID
@@ -7,6 +20,79 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models.alert_embedding import AlertEmbedding
+
+
+class VectorSpaceMismatch(ValueError):
+    """Two vectors do not belong to the same vector space."""
+
+
+def is_compatible(
+    row_vector,
+    row_profile_id: str | None,
+    query_vector,
+    query_profile_id: str | None,
+) -> bool:
+    """Whether a stored vector may be compared with the query vector.
+
+    Two properties have to hold:
+
+    * the **dimension** has to match -- a different length is a different
+      space, whatever the model says;
+    * the **profile identity** has to match -- two different models produce
+      incomparable vectors even at the same length.
+
+    The comparison fails closed.  A query without a known profile identity
+    is not comparable with anything (its space is unknown, and a
+    dimension-only match would admit the vectors of another model), and a
+    stored row without a known profile identity is a legacy row whose
+    space cannot be established -- it is never scored.
+    """
+    if not row_vector or not query_vector:
+        return False
+    if not query_profile_id:
+        # The space of the query is unknown: nothing may be scored.
+        return False
+    if not row_profile_id:
+        # The space of the stored vector is unknown: a legacy row.
+        return False
+    if len(row_vector) != len(query_vector):
+        return False
+    return row_profile_id == query_profile_id
+
+
+def score_candidates(
+    rows,
+    query_vector,
+    query_profile_id: str,
+) -> list[tuple[UUID, float]]:
+    """Score the compatible rows and order them by relevance.
+
+    ``query_profile_id`` is the identity of the query's vector space and
+    is required: without it nothing can be compared safely.
+
+    The order is deterministic: the score decides, and equal scores are
+    ordered by the alert id.
+    """
+    if not query_profile_id:
+        raise ValueError(
+            "the identity of the query's vector space is required to score "
+            "stored vectors: a dimension-only comparison would admit the "
+            "vectors of another model"
+        )
+    scored: list[tuple[UUID, float]] = []
+    for row in rows:
+        vector = row.vector
+        if isinstance(vector, str):
+            import json
+
+            vector = json.loads(vector)
+        if not is_compatible(vector, row.model_name, query_vector, query_profile_id):
+            # A vector of another space: it is not a score, it is not a hit.
+            continue
+        scored.append((row.alert_id, _cosine_similarity(query_vector, vector)))
+
+    scored.sort(key=lambda item: (-item[1], str(item[0])))
+    return scored
 
 
 class VectorStore:
@@ -21,11 +107,20 @@ class VectorStore:
         model_name: str,
         vector: list[float],
         text_source: str = "alert_summary",
+        profile=None,
     ) -> AlertEmbedding:
         """Tenant-safe upsert: an embedding row is only ever created or
         updated when it belongs to ``tenant_id``. If the same alert_id exists
         under a different tenant (cross-tenant inconsistency), refuse instead
-        of corrupting the other tenant's row."""
+        of corrupting the other tenant's row.
+
+        ``profile`` is the identity of the vector space the vector belongs
+        to.  When it is given, the dimension of the vector is validated
+        against it, so a vector of another space can never be stored under
+        the profile of this one.
+        """
+        _validate_vector(vector, profile)
+
         existing = session.execute(
             select(AlertEmbedding).where(
                 AlertEmbedding.tenant_id == tenant_id,
@@ -64,22 +159,58 @@ class VectorStore:
         tenant_id: UUID,
         query_vector: list[float],
         limit: int = 10,
+        profile,
     ) -> list[tuple[UUID, float]]:
-        """Brute-force cosine similarity — replace with Qdrant in Phase 3."""
+        """Brute-force cosine similarity — replace with Qdrant in Phase 3.
+
+        Only vectors that are compatible with the query vector are scored.
+        ``profile`` is the identity of the query's vector space and is
+        required: a query without a known profile would have to be
+        compared by dimension alone, which is exactly the defect this
+        store must not have.
+        """
+        if profile is None:
+            raise ValueError(
+                "the embedding profile of the query is required: without it "
+                "the stored vectors of another model would be scored"
+            )
+        query_profile_id = profile.profile_id
         rows = session.execute(
             select(AlertEmbedding).where(AlertEmbedding.tenant_id == tenant_id)
         ).scalars()
-        scored: list[tuple[UUID, float]] = []
-        for row in rows:
-            score = _cosine_similarity(query_vector, row.vector)
-            scored.append((row.alert_id, score))
-        scored.sort(key=lambda x: x[1], reverse=True)
+        scored = score_candidates(rows, query_vector, query_profile_id)
         return scored[:limit]
 
 
+def _validate_vector(vector, profile=None) -> None:
+    """Refuse a vector that is not a finite, non-empty numeric vector."""
+    if not isinstance(vector, (list, tuple)) or not vector:
+        raise ValueError("an embedding vector must be a non-empty list of numbers")
+    for value in vector:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("an embedding vector must contain only numbers")
+        if not math.isfinite(float(value)):
+            raise ValueError("an embedding vector must contain only finite numbers")
+    if profile is not None and len(vector) != profile.dimensions:
+        raise ValueError(
+            "refusing embedding upsert: the vector has "
+            f"{len(vector)} dimensions but the profile {profile.profile_id} "
+            f"expects {profile.dimensions}"
+        )
+
+
 def _cosine_similarity(a: list[float], b: list[float]) -> float:
-    if not a or not b or len(a) != len(b):
-        return 0.0
+    """The cosine similarity of two vectors of the same space.
+
+    Vectors of different lengths are not comparable: that is an error, not
+    a score of zero.
+    """
+    if not a or not b:
+        raise VectorSpaceMismatch("an embedding vector must not be empty")
+    if len(a) != len(b):
+        raise VectorSpaceMismatch(
+            f"cannot compare vectors of different length ({len(a)} != {len(b)})"
+        )
     dot = sum(x * y for x, y in zip(a, b))
     na = math.sqrt(sum(x * x for x in a))
     nb = math.sqrt(sum(x * x for x in b))

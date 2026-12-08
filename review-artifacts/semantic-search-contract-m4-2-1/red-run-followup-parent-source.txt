@@ -1,0 +1,451 @@
+/tmp/m421-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+..............................FFFFFFFFFFFFFFFF                           [100%]
+=================================== FAILURES ===================================
+______ test_a_vector_of_another_dimension_does_not_participate_in_ranking ______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c3fe10>
+
+    async def test_a_vector_of_another_dimension_does_not_participate_in_ranking(
+        monkeypatch,
+    ):
+        """A vector of another length is incompatible, not a zero-scoring hit."""
+        profile = _profile("nomic-embed-text", 4)
+>       _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
+
+tests/test_embedding_contract.py:545: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c3fe10>
+profile = EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000)
+vector = [1.0, 0.0, 0.0, 0.0]
+
+    def _patch_query(monkeypatch, profile, vector):
+        """Let the route use a typed query result."""
+        search_module = _search_module()
+>       monkeypatch.setattr(
+            search_module, "embed_query", lambda text: _query_result(profile, vector)
+        )
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:109: AttributeError
+_______ test_a_vector_of_another_profile_does_not_participate_in_ranking _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c46310>
+
+    async def test_a_vector_of_another_profile_does_not_participate_in_ranking(monkeypatch):
+        """A vector of another embedding space is incompatible, not a zero-scoring hit."""
+        profile = _profile("nomic-embed-text", 4)
+>       _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
+
+tests/test_embedding_contract.py:573: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c46310>
+profile = EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000)
+vector = [1.0, 0.0, 0.0, 0.0]
+
+    def _patch_query(monkeypatch, profile, vector):
+        """Let the route use a typed query result."""
+        search_module = _search_module()
+>       monkeypatch.setattr(
+            search_module, "embed_query", lambda text: _query_result(profile, vector)
+        )
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:109: AttributeError
+_____________ test_the_relevant_alert_ranks_before_the_distractors _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c47150>
+
+    async def test_the_relevant_alert_ranks_before_the_distractors(monkeypatch):
+        """Deterministic relevance ordering over a compact SIEM-style set.
+    
+        The dataset covers the alert themes of the specification: suspicious
+        PowerShell / encoded command, credential spraying, anomalous privileged
+        account activity, DNS beaconing, malware hash / file execution -- and
+        two benign negative controls (scheduled maintenance, expected
+        vulnerability scan).
+    
+        The vectors are deterministic fakes.  They validate the *retrieval
+        algorithm and the contract*, not the quality of any model: no model is
+        contacted and no claim about embedding quality is made here.
+        """
+        profile = _profile("nomic-embed-text", 4)
+>       _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
+
+tests/test_embedding_contract.py:615: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c47150>
+profile = EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000)
+vector = [1.0, 0.0, 0.0, 0.0]
+
+    def _patch_query(monkeypatch, profile, vector):
+        """Let the route use a typed query result."""
+        search_module = _search_module()
+>       monkeypatch.setattr(
+            search_module, "embed_query", lambda text: _query_result(profile, vector)
+        )
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:109: AttributeError
+__________ test_an_embedding_failure_is_not_a_successful_empty_result __________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c3ced0>
+
+    async def test_an_embedding_failure_is_not_a_successful_empty_result(monkeypatch):
+        """A broken embedding service must not look like "no alerts found"."""
+        search_module = _search_module()
+    
+        def _boom(text):
+            raise RuntimeError("ollama is unreachable")
+    
+>       monkeypatch.setattr(search_module, "embed_query", _boom)
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:702: AttributeError
+______ test_an_index_without_compatible_vectors_is_reported_as_not_ready _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c25b50>
+
+    async def test_an_index_without_compatible_vectors_is_reported_as_not_ready(
+        monkeypatch,
+    ):
+        """No comparable vector is a different outcome than "no match"."""
+        profile = _profile("nomic-embed-text", 4)
+>       _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
+
+tests/test_embedding_contract.py:727: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c25b50>
+profile = EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000)
+vector = [1.0, 0.0, 0.0, 0.0]
+
+    def _patch_query(monkeypatch, profile, vector):
+        """Let the route use a typed query result."""
+        search_module = _search_module()
+>       monkeypatch.setattr(
+            search_module, "embed_query", lambda text: _query_result(profile, vector)
+        )
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:109: AttributeError
+________________ test_a_successful_search_without_a_match_is_ok ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c4f690>
+
+    async def test_a_successful_search_without_a_match_is_ok(monkeypatch):
+        profile = _profile("nomic-embed-text", 4)
+>       _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
+
+tests/test_embedding_contract.py:754: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c4f690>
+profile = EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000)
+vector = [1.0, 0.0, 0.0, 0.0]
+
+    def _patch_query(monkeypatch, profile, vector):
+        """Let the route use a typed query result."""
+        search_module = _search_module()
+>       monkeypatch.setattr(
+            search_module, "embed_query", lambda text: _query_result(profile, vector)
+        )
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:109: AttributeError
+_____________ test_the_route_queries_only_the_tenant_of_the_caller _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703a06190>
+
+    async def test_the_route_queries_only_the_tenant_of_the_caller(monkeypatch):
+        """The embedding query carries an explicit tenant predicate."""
+        profile = _profile("nomic-embed-text", 4)
+>       _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
+
+tests/test_embedding_contract.py:771: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703a06190>
+profile = EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000)
+vector = [1.0, 0.0, 0.0, 0.0]
+
+    def _patch_query(monkeypatch, profile, vector):
+        """Let the route use a typed query result."""
+        search_module = _search_module()
+>       monkeypatch.setattr(
+            search_module, "embed_query", lambda text: _query_result(profile, vector)
+        )
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:109: AttributeError
+______________________ test_an_overlong_query_is_rejected ______________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703a0c090>
+
+    async def test_an_overlong_query_is_rejected(monkeypatch):
+        profile = _profile("nomic-embed-text", 4)
+>       _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
+
+tests/test_embedding_contract.py:805: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703a0c090>
+profile = EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000)
+vector = [1.0, 0.0, 0.0, 0.0]
+
+    def _patch_query(monkeypatch, profile, vector):
+        """Let the route use a typed query result."""
+        search_module = _search_module()
+>       monkeypatch.setattr(
+            search_module, "embed_query", lambda text: _query_result(profile, vector)
+        )
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:109: AttributeError
+__________________ test_an_out_of_range_limit_is_rejected[0] ___________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703b3c7d0>
+limit = 0
+
+    @pytest.mark.parametrize("limit", [0, -1, 100_000])
+    async def test_an_out_of_range_limit_is_rejected(monkeypatch, limit):
+        profile = _profile("nomic-embed-text", 4)
+>       _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
+
+tests/test_embedding_contract.py:819: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703b3c7d0>
+profile = EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000)
+vector = [1.0, 0.0, 0.0, 0.0]
+
+    def _patch_query(monkeypatch, profile, vector):
+        """Let the route use a typed query result."""
+        search_module = _search_module()
+>       monkeypatch.setattr(
+            search_module, "embed_query", lambda text: _query_result(profile, vector)
+        )
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:109: AttributeError
+__________________ test_an_out_of_range_limit_is_rejected[-1] __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703a24110>
+limit = -1
+
+    @pytest.mark.parametrize("limit", [0, -1, 100_000])
+    async def test_an_out_of_range_limit_is_rejected(monkeypatch, limit):
+        profile = _profile("nomic-embed-text", 4)
+>       _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
+
+tests/test_embedding_contract.py:819: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703a24110>
+profile = EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000)
+vector = [1.0, 0.0, 0.0, 0.0]
+
+    def _patch_query(monkeypatch, profile, vector):
+        """Let the route use a typed query result."""
+        search_module = _search_module()
+>       monkeypatch.setattr(
+            search_module, "embed_query", lambda text: _query_result(profile, vector)
+        )
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:109: AttributeError
+________________ test_an_out_of_range_limit_is_rejected[100000] ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703b213d0>
+limit = 100000
+
+    @pytest.mark.parametrize("limit", [0, -1, 100_000])
+    async def test_an_out_of_range_limit_is_rejected(monkeypatch, limit):
+        profile = _profile("nomic-embed-text", 4)
+>       _patch_query(monkeypatch, profile, [1.0, 0.0, 0.0, 0.0])
+
+tests/test_embedding_contract.py:819: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703b213d0>
+profile = EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000)
+vector = [1.0, 0.0, 0.0, 0.0]
+
+    def _patch_query(monkeypatch, profile, vector):
+        """Let the route use a typed query result."""
+        search_module = _search_module()
+>       monkeypatch.setattr(
+            search_module, "embed_query", lambda text: _query_result(profile, vector)
+        )
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:109: AttributeError
+________________ test_the_search_does_not_block_the_event_loop _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c1f490>
+
+    async def test_the_search_does_not_block_the_event_loop(monkeypatch):
+        """A blocking embedding call must not stall the event loop."""
+        search_module = _search_module()
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+    
+        profile = _profile("nomic-embed-text", 4)
+    
+        def _blocking_embed_query(text):
+            started.set()
+            release.wait(timeout=5.0)
+            finished.set()
+            return _query_result(profile, [1.0, 0.0, 0.0, 0.0])
+    
+>       monkeypatch.setattr(search_module, "embed_query", _blocking_embed_query)
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:850: AttributeError
+__ test_the_route_scores_only_vectors_of_the_profile_that_generated_the_query __
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703de1d50>
+
+    async def test_the_route_scores_only_vectors_of_the_profile_that_generated_the_query(
+        monkeypatch,
+    ):
+        """The service-to-route boundary, with only the provider mocked.
+    
+        The route embeds the query with the *real* canonical service.  The
+        vector that comes back carries the profile that configured the
+        provider request, and only the stored vectors of exactly that profile
+        may be scored -- a vector of another model with the *same* dimension
+        is not a hit.
+        """
+        profile = _activate_profile(monkeypatch)
+        calls = _mock_provider(monkeypatch, {"embeddings": [[1.0, 0.0, 0.0, 0.0]]})
+    
+        tenant_id = uuid4()
+        relevant = _alert_row(tenant_id, "Suspicious PowerShell execution")
+        legacy = _alert_row(tenant_id, "Alert indexed by an older profile")
+        stub = _StubSession(
+            embeddings=[
+                # The same profile as the query: eligible.
+                _embedding_row(
+                    tenant_id, relevant.id, profile.profile_id, [1.0, 0.0, 0.0, 0.0]
+                ),
+                # Another model, the SAME dimension: incompatible.
+                _embedding_row(
+                    tenant_id,
+                    legacy.id,
+                    "ollama:all-MiniLM-L6-v2:4:none:8000",
+                    [0.0, 1.0, 0.0, 0.0],
+                ),
+            ],
+            alerts=[relevant, legacy],
+        )
+    
+        async with _search_client(stub, tenant_id) as client:
+            resp = await _post_search(client)
+    
+        assert resp.status_code == 200, resp.text
+        titles = [r.get("title") for r in resp.json()["results"]]
+        assert "Suspicious PowerShell execution" in titles
+>       assert "Alert indexed by an older profile" not in titles
+E       AssertionError: assert 'Alert indexed by an older profile' not in ['Suspicious PowerShell execution', 'Alert indexed by an older profile']
+
+tests/test_embedding_contract.py:953: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-06 20:30:01 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+2026-12-06 20:30:01 [warning  ] semantic_search_query_profile_unknown embedding_space=unverified comparison=dimension_only correlation_id=f7acd72b-ddbb-402d-9053-67e1393a1901
+_________ test_a_same_dimension_vector_of_another_profile_is_not_ready _________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c44890>
+
+    async def test_a_same_dimension_vector_of_another_profile_is_not_ready(
+        monkeypatch,
+    ):
+        """Only a foreign-profile row: the index is not ready, not a hit."""
+        _activate_profile(monkeypatch)
+        _mock_provider(monkeypatch, {"embeddings": [[1.0, 0.0, 0.0, 0.0]]})
+    
+        tenant_id = uuid4()
+        legacy = _alert_row(tenant_id, "Alert indexed by an older profile")
+        stub = _StubSession(
+            embeddings=[
+                _embedding_row(
+                    tenant_id,
+                    legacy.id,
+                    "ollama:all-MiniLM-L6-v2:4:none:8000",
+                    [1.0, 0.0, 0.0, 0.0],
+                )
+            ],
+            alerts=[legacy],
+        )
+    
+        async with _search_client(stub, tenant_id) as client:
+            resp = await _post_search(client)
+    
+>       assert resp.status_code == 409, resp.text
+E       AssertionError: {"results":[{"alert_id":"8e4071ff-87d6-4de8-b3ea-879e9b7a1d36","score":1.0,"title":"Alert indexed by an older profile"}],"message":"Success","status":"ok"}
+E       assert 200 == 409
+E        +  where 200 = <Response [200 OK]>.status_code
+
+tests/test_embedding_contract.py:986: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-06 20:30:01 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+2026-12-06 20:30:01 [warning  ] semantic_search_query_profile_unknown embedding_space=unverified comparison=dimension_only correlation_id=09b94f97-37f5-4c73-a301-a6ac827e0b6d
+_________ test_the_query_helper_carries_the_profile_that_generated_it __________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703bec150>
+
+    def test_the_query_helper_carries_the_profile_that_generated_it(monkeypatch):
+        """The result of the production query helper names its vector space.
+    
+        The helper returns an ``EmbeddingVector``: the numbers *and* the
+        identity of the space they belong to.  A vector that lost its
+        profile on the way out would leave the retrieval layer with nothing
+        but the dimension to compare.
+        """
+        profile = _activate_profile(monkeypatch)
+        _mock_provider(monkeypatch, {"embeddings": [[1.0, 0.0, 0.0, 0.0]]})
+    
+        svc = _service()
+    
+        result = svc.embed_query("encoded powershell command")
+        assert result.profile.profile_id == profile.profile_id
+>       assert isinstance(result.vector, svc.EmbeddingVector)
+E       AssertionError: assert False
+E        +  where False = isinstance([1.0, 0.0, 0.0, 0.0], <class 'app.services.embedding.EmbeddingVector'>)
+E        +    where [1.0, 0.0, 0.0, 0.0] = EmbeddingResult(vector=[1.0, 0.0, 0.0, 0.0], profile=EmbeddingProfile(provider='ollama', model='nomic-embed-text', dimensions=4, prefix_policy='nomic-task-prefix-v1', max_input_chars=8000), purpose='query').vector
+E        +    and   <class 'app.services.embedding.EmbeddingVector'> = <module 'app.services.embedding' from '/home/user/socopilot/backend/app/services/embedding.py'>.EmbeddingVector
+
+tests/test_embedding_contract.py:1007: AssertionError
+_______________ test_a_query_result_without_a_profile_is_refused _______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f2703c2f110>
+
+    async def test_a_query_result_without_a_profile_is_refused(monkeypatch):
+        """A result without a known profile identity is a contract failure.
+    
+        The route must not silently downgrade to a dimension-only
+        comparison: it answers 503 and scores nothing.
+        """
+        search_module = _search_module()
+        svc = _service()
+        vector_cls = svc.EmbeddingVector
+    
+        def _untyped(text):
+            # A vector without the profile: the space is unknown.
+            return svc.EmbeddingResult(
+                vector=vector_cls([1.0, 0.0, 0.0, 0.0], None),
+                profile=None,
+                purpose="query",
+            )
+    
+>       monkeypatch.setattr(search_module, "embed_query", _untyped)
+E       AttributeError: <module 'app.api.v1.search' from '/home/user/socopilot/backend/app/api/v1/search.py'> has no attribute 'embed_query'
+
+tests/test_embedding_contract.py:1036: AttributeError
+16 failed, 30 passed in 0.30s

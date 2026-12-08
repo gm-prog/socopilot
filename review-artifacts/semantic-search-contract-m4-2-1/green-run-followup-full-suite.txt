@@ -1,0 +1,30 @@
+/tmp/m421-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+sssssssssssssssssssssssssssssssssssssss.............................ssss [ 13%]
+s...s..............................................sssssss...sssssssssss [ 27%]
+ssssssssssssss........ssssssssssssssssssssssssssssssssssssssssssssssssss [ 40%]
+ss...........................................s.......................... [ 54%]
+....................................ssssssssssssssssssssssssss.......... [ 67%]
+........................................sssssss...............sssssss... [ 81%]
+........................................................................ [ 94%]
+...........................                                              [100%]
+=============================== warnings summary ===============================
+tests/test_ingest_api.py::test_ingest_validation_error
+  /tmp/m421-venv/lib/python3.11/site-packages/fastapi/routing.py:328: DeprecationWarning: 'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated. Use 'HTTP_422_UNPROCESSABLE_CONTENT' instead.
+    return await dependant.call(**values)
+
+tests/test_model_migration_parity.py::test_single_migration_head_and_forward_only_link
+  /tmp/m421-venv/lib/python3.11/site-packages/alembic/config.py:604: DeprecationWarning: No path_separator found in configuration; falling back to legacy splitting on spaces, commas, and colons for prepend_sys_path.  Consider adding path_separator=os to Alembic config.
+    util.warn_deprecated(
+
+tests/test_phase2_pipeline.py::test_post_ingest_imports_and_all_tasks_registered
+  /tmp/m421-venv/lib/python3.11/site-packages/celery/app/task.py:470: CDeprecationWarning: 
+      The 'queue' task attribute is deprecated and scheduled for removal in
+      version 6.0. Use the task_routes setting instead.
+  
+    deprecated.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+361 passed, 170 skipped, 3 warnings in 6.74s

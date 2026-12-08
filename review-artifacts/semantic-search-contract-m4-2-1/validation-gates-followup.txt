@@ -1,0 +1,141 @@
+==============================================================
+STEP: 01-full-suite-no-db
+CMD : /tmp/m421-venv/bin/python -m pytest -q
+==============================================================
+EXIT: 0
+      version 6.0. Use the task_routes setting instead.
+  
+    deprecated.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+361 passed, 170 skipped, 3 warnings in 6.17s
+
+==============================================================
+STEP: 02-openapi-check
+CMD : /tmp/m421-venv/bin/python scripts/export_openapi.py --check
+==============================================================
+EXIT: 0
+2026-12-06 20:33:06 [warning  ] static_dir_missing             directory=/home/user/socopilot/backend/app/static
+OK: /home/user/socopilot/openapi.json matches the generated OpenAPI document.
+
+==============================================================
+STEP: 02b-openapi-determinism
+CMD : bash -c /tmp/m421-venv/bin/python scripts/export_openapi.py --output /tmp/openapi-first.json && /tmp/m421-venv/bin/python scripts/export_openapi.py --output /tmp/openapi-second.json && cmp /tmp/openapi-first.json /tmp/openapi-second.json && echo 'deterministic'
+==============================================================
+EXIT: 0
+2026-12-06 20:33:07 [warning  ] static_dir_missing             directory=/home/user/socopilot/backend/app/static
+Generated /tmp/openapi-first.json (74360 bytes, UTF-8).
+2026-12-06 20:33:08 [warning  ] static_dir_missing             directory=/home/user/socopilot/backend/app/static
+Generated /tmp/openapi-second.json (74360 bytes, UTF-8).
+deterministic
+
+==============================================================
+STEP: 03-p0-tenant-isolation
+CMD : /tmp/m421-venv/bin/python -m pytest -q tests/test_security_p0_db.py -rs
+==============================================================
+EXIT: 0
+/tmp/m421-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+..........................                                               [100%]
+26 passed in 1.65s
+
+==============================================================
+STEP: 04-alert-workflow
+CMD : /tmp/m421-venv/bin/python -m pytest -q tests/test_alert_workflow_db.py tests/test_alert_workflow_concurrency.py -rs
+==============================================================
+EXIT: 0
+/tmp/m421-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+.......................................                                  [100%]
+39 passed in 5.89s
+
+==============================================================
+STEP: 05-worker-db
+CMD : /tmp/m421-venv/bin/python -m pytest -q tests/test_worker_db_config.py tests/test_worker_db_session_lifecycle.py
+==============================================================
+EXIT: 0
+      version 6.0. Use the task_routes setting instead.
+  
+    deprecated.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+22 passed, 1 warning in 0.96s
+
+==============================================================
+STEP: 06-enrichment-recovery-migration
+CMD : /tmp/m421-venv/bin/python -m pytest -q tests/test_enrichment_recovery.py tests/test_enrichment_migration.py tests/test_model_migration_parity.py
+==============================================================
+EXIT: 0
+tests/test_model_migration_parity.py::test_single_migration_head_and_forward_only_link
+  /tmp/m421-venv/lib/python3.11/site-packages/alembic/config.py:604: DeprecationWarning: No path_separator found in configuration; falling back to legacy splitting on spaces, commas, and colons for prepend_sys_path.  Consider adding path_separator=os to Alembic config.
+    util.warn_deprecated(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+56 passed, 2 warnings in 21.04s
+
+==============================================================
+STEP: 07-tenant-search-isolation
+CMD : /tmp/m421-venv/bin/python -m pytest -q tests/test_tenant_search_isolation.py -rs
+==============================================================
+EXIT: 0
+/tmp/m421-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+.......                                                                  [100%]
+7 passed in 0.19s
+
+==============================================================
+STEP: 08-embedding-contract
+CMD : /tmp/m421-venv/bin/python -m pytest -q tests/test_embedding_contract.py -rs
+==============================================================
+EXIT: 0
+/tmp/m421-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+..............................................                           [100%]
+46 passed in 0.53s
+
+==============================================================
+STEP: 09-reindex-strategy
+CMD : /tmp/m421-venv/bin/python -m pytest -q tests/test_embedding_reindex_db.py -rs
+==============================================================
+EXIT: 0
+/tmp/m421-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+.......                                                                  [100%]
+7 passed in 0.22s
+
+==============================================================
+STEP: 10-reindex-command-dry-run
+CMD : /tmp/m421-venv/bin/python scripts/reindex_embeddings.py --dry-run
+==============================================================
+EXIT: 0
+active embedding profile : ollama:nomic-embed-text:v1.5:768:nomic-task-prefix-v1:8000
+provider / model          : ollama / nomic-embed-text:v1.5
+dimensions / preprocessing: 768 / nomic-task-prefix-v1
+alerts to re-embed        : 0
+dry run: nothing was written
+
+==============================================================
+STEP: 11-real-broker-informational
+CMD : /tmp/m421-venv/bin/python -m pytest -q tests/test_enrichment_real_broker.py -rs
+==============================================================
+EXIT: 0
+SKIPPED [1] tests/test_enrichment_real_broker.py:351: requires REAL_BROKER_TEST_URL (a REAL Redis URL) and TEST_DATABASE_URL; without a real broker these integration tests are skipped, not mocked
+SKIPPED [1] tests/test_enrichment_real_broker.py:393: requires REAL_BROKER_TEST_URL (a REAL Redis URL) and TEST_DATABASE_URL; without a real broker these integration tests are skipped, not mocked
+SKIPPED [1] tests/test_enrichment_real_broker.py:446: requires REAL_BROKER_TEST_URL (a REAL Redis URL) and TEST_DATABASE_URL; without a real broker these integration tests are skipped, not mocked
+SKIPPED [1] tests/test_enrichment_real_broker.py:484: requires REAL_BROKER_TEST_URL (a REAL Redis URL) and TEST_DATABASE_URL; without a real broker these integration tests are skipped, not mocked
+SKIPPED [1] tests/test_enrichment_real_broker.py:527: requires REAL_BROKER_TEST_URL (a REAL Redis URL) and TEST_DATABASE_URL; without a real broker these integration tests are skipped, not mocked
+8 skipped in 0.01s
+
+==============================================================
+GATE RESULT (followup): ALL_STEPS_PASSED
+==============================================================

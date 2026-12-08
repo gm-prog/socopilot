@@ -24,7 +24,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-import httpx
 from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from structlog import contextvars
@@ -50,6 +49,11 @@ from app.db.sync_session import get_sync_db
 from app.dlq.service import DLQService
 from app.enrichment import EnrichmentDispatcher
 from app.integrations.opensearch.client import OpenSearchClient
+from app.services.embedding import (
+    EmbeddingContractError,
+    alert_document_text,
+    embed_document,
+)
 from app.vector.store import VectorStore
 from app.workers.celery_app import celery_app
 from app.workers.tasks.enrichment import run_enrichment_job
@@ -773,15 +777,26 @@ def generate_copilot_summary_task(header: dict[str, Any]) -> dict[str, Any]:
 def generate_alert_embedding(header: dict[str, Any]) -> dict[str, Any]:
     """Generate and persist an alert embedding (optional, Ollama-backed).
 
-    Writes to the ``alert_embeddings`` JSONB store (model name recorded per
-    row). The pgvector column ``normalized_alerts.embedding`` is dimension
-    locked to 384; an Ollama model returning a different dimension is
-    recorded as skipped rather than inserted, so vector dimensions can never
-    be mixed. Ollama being unavailable leaves the alert fully usable.
+    Writes to the ``alert_embeddings`` JSONB store.  The row records the
+    *identity of the vector space* the vector belongs to (``model_name``),
+    not only a model tag: the search endpoint compares vectors only when
+    that identity matches, so a vector of another profile can never be
+    ranked against a query of this profile.
+
+    The vector is produced by the canonical embedding service
+    (``app.services.embedding.embed_document``), which speaks the modern
+    Ollama embed contract, applies the model's document prefix and
+    validates the answer.  A provider that is unavailable, a response
+    that violates the contract and a dimension that does not match the
+    profile are all recorded as an explicit skip -- nothing is written, so
+    no vector of an unknown space can enter the index.  The alert itself
+    stays fully usable.
+
+    The pgvector column ``normalized_alerts.embedding`` is a separate,
+    unchanged 384-dimensional path and is not touched here.
     """
     header = _parse_header(header)
     bind_context(alert_id=header.get("alert_id"), stage="embedding")
-    settings = get_settings()
     alert_id = UUID(header["alert_id"])
     tenant_id = UUID(header["tenant_id"])
 
@@ -793,9 +808,15 @@ def generate_alert_embedding(header: dict[str, Any]) -> dict[str, Any]:
                 logger.warning("embedding_skipped_alert_not_found alert_id=%s", alert_id)
                 header["embedding"] = "skipped_alert_not_found"
                 return header
-            text = f"{alert.title}\n{alert.description or ''}"
-            vector = _embed_text(text, settings.ollama_embed_model)
-            if not vector:
+            text = alert_document_text(alert.title, alert.description)
+            try:
+                result = embed_document(text)
+            except EmbeddingContractError as exc:
+                # The provider is unavailable or violated the contract: the
+                # alert stays fully usable and the embedding is an explicit
+                # skip.  Nothing is written, so no vector of an unknown
+                # space can enter the index.
+                logger.warning("embedding_skipped_embedding_unavailable error=%s", exc)
                 header["embedding"] = "skipped_embedding_unavailable"
                 EMBEDDING_LATENCY.observe(time.perf_counter() - start)
                 return header
@@ -803,8 +824,9 @@ def generate_alert_embedding(header: dict[str, Any]) -> dict[str, Any]:
                 session,
                 tenant_id=tenant_id,
                 alert_id=alert_id,
-                model_name=settings.ollama_embed_model,
-                vector=vector,
+                model_name=result.profile.profile_id,
+                vector=result.vector,
+                profile=result.profile,
             )
             session.commit()
         EMBEDDING_LATENCY.observe(time.perf_counter() - start)
@@ -820,28 +842,21 @@ def generate_alert_embedding(header: dict[str, Any]) -> dict[str, Any]:
 
 
 def _embed_text(text: str, model: str) -> list[float] | None:
-    """Call the Ollama embed API. Returns None when the service is
-    unavailable/failed — callers treat that as an explicit skip."""
-    settings = get_settings()
-    try:
-        with httpx.Client(timeout=60.0) as client:
-            resp = client.post(
-                f"{settings.ollama_host.rstrip('/')}/api/embed",
-                json={"model": model, "prompt": text[:8000]},
-            )
-            resp.raise_for_status()
-            embedding = resp.json().get("embedding")
-            if embedding is None:
-                logger.warning("ollama_embed_empty_response model=%s", model)
-            return embedding
-    except httpx.TimeoutException:
-        logger.warning("ollama_embed_timeout model=%s", model)
-        return None
-    except httpx.HTTPStatusError as exc:
-        logger.warning(
-            "ollama_embed_http_error model=%s status_code=%s", model, exc.response.status_code
-        )
-        return None
-    except Exception as exc:
-        logger.warning("ollama_embed_failed model=%s error=%s", model, exc)
-        return None
+    """Removed: the ad-hoc embedding call of the worker.
+
+    The worker used to post ``{"model": ..., "prompt": ...}`` to the
+    modern embed endpoint and read the singular ``embedding`` field of the
+    answer.  That is the *superseded* contract: the modern endpoint takes
+    ``input`` and answers with ``embeddings``.  The call is now made by the
+    canonical embedding service, which speaks the modern contract, applies
+    the model's document prefix and validates the answer.
+
+    The hook is kept so that a caller that still reaches for the old
+    contract fails loudly instead of writing an empty or misread vector
+    into the index.
+    """
+    raise EmbeddingContractError(
+        "the ad-hoc embedding call was removed: use "
+        "app.services.embedding.embed_document, which speaks the modern "
+        "Ollama embed contract"
+    )

@@ -242,7 +242,11 @@ jobs:
           COLLECT_LOG=/tmp/reindex-db-collect.log
           RUN_LOG=/tmp/reindex-db-run.log
 
-          # 1. The module must exist.
+          # 1. The gate needs the database URL and the module itself.
+          if [ -z "${TEST_DATABASE_URL:-}" ]; then
+            echo "::error::TEST_DATABASE_URL is not set: the re-index database gate cannot execute"
+            exit 1
+          fi
           if [ ! -f tests/test_embedding_reindex_db.py ]; then
             echo "::error::backend/tests/test_embedding_reindex_db.py does not exist"
             exit 1
@@ -255,7 +259,37 @@ jobs:
             exit 1
           fi
 
-          # 3. The actual run.  pipefail keeps a pytest failure visible
+          # 3. The gate needs a database whose CONTENT it controls.  The
+          #    preceding enrichment step leaves about 1500 alerts without
+          #    embeddings behind in the shared disposable database.  Every
+          #    one of them is a re-index target, and the plan is bounded by
+          #    its batch size, so the first page of the plan would no
+          #    longer contain the fixture's own alerts -- the suite would
+          #    then fail for a reason that has nothing to do with the
+          #    re-index strategy.  The public schema is therefore dropped,
+          #    recreated and migrated to head again.  This is the same
+          #    reset the repository's own gate harness performs before
+          #    every database-backed step
+          #    (review-artifacts/semantic-search-contract-m4-2-1/validation-gates.sh),
+          #    and it leaves the schema at Alembic head for the steps that
+          #    follow.
+          python3 - <<'PYEOF'
+          import os
+
+          from sqlalchemy import create_engine, text
+
+          engine = create_engine(os.environ["TEST_DATABASE_URL"])
+          try:
+              with engine.begin() as connection:
+                  connection.execute(text("DROP SCHEMA public CASCADE"))
+                  connection.execute(text("CREATE SCHEMA public"))
+          finally:
+              engine.dispose()
+          print("the public schema was dropped and recreated")
+          PYEOF
+          python3 -m alembic upgrade head
+
+          # 4. The actual run.  pipefail keeps a pytest failure visible
           #    through the tee, and PIPESTATUS carries pytest's own code.
           set +e
           pytest -q tests/test_embedding_reindex_db.py -rs 2>&1 | tee "${RUN_LOG}"
@@ -267,7 +301,7 @@ jobs:
             exit 1
           fi
 
-          # 4. Parse the ACTUAL outcomes.  A zero pytest exit code is not
+          # 5. Parse the ACTUAL outcomes.  A zero pytest exit code is not
           #    a pass: a skip-only module also exits zero.
           python3 - "${COLLECT_LOG}" "${RUN_LOG}" "${EXPECTED}" <<'PYEOF'
           import pathlib

@@ -1,0 +1,150 @@
+diff --git a/backend/app/services/embedding.py b/backend/app/services/embedding.py
+index 20fc94d..0bdb410 100644
+--- a/backend/app/services/embedding.py
++++ b/backend/app/services/embedding.py
+@@ -332,6 +332,23 @@ class OllamaEmbeddingClient:
+             raise EmbeddingResponseError(
+                 "embedding provider answered with a non-object body"
+             )
++        # ---- response-model guard ----
++        # Ollama's /api/embed response includes a ``model`` field that
++        # identifies the model that produced the embeddings.  Because the
++        # profile identity embeds the exact model tag, accepting a response
++        # that reports a different model (or no model at all) could label a
++        # vector with a profile the response has not established.
++        if "model" not in body or not body["model"] or not isinstance(body["model"], str):
++            raise EmbeddingResponseError(
++                "embedding provider answered without a valid 'model' field"
++            )
++        if body["model"] != self.profile.model:
++            raise EmbeddingResponseError(
++                "embedding provider model mismatch: expected "
++                f"{self.profile.model!r}, got {body['model']!r}"
++            )
++        # ---------------------------------
++
+         if "embeddings" not in body:
+             if "embedding" in body:
+                 raise EmbeddingResponseError(
+diff --git a/backend/tests/test_embedding_contract.py b/backend/tests/test_embedding_contract.py
+index 7f99911..fa8ed23 100644
+--- a/backend/tests/test_embedding_contract.py
++++ b/backend/tests/test_embedding_contract.py
+@@ -120,7 +120,9 @@ def _patch_query(monkeypatch, profile, vector):
+ def test_embed_request_uses_the_modern_input_field():
+     """POST /api/embed takes ``input``; ``prompt`` is the legacy field."""
+     profile = _profile()
+-    transport, calls = _recorded_transport({"embeddings": [[0.1, 0.2, 0.3, 0.4]]})
++    transport, calls = _recorded_transport(
++        {"model": profile.model, "embeddings": [[0.1, 0.2, 0.3, 0.4]]})
++
+     client = _require("OllamaEmbeddingClient")(
+         "http://ollama.invalid", profile, transport=transport
+@@ -137,7 +139,9 @@ def test_embed_request_carries_the_configured_model():
+ 
+     client = _require("OllamaEmbeddingClient")(
+         "http://ollama.invalid", profile, transport=transport
+@@ -150,9 +154,77 @@ def test_embed_request_carries_the_configured_model():
+     assert body["model"] == "nomic-embed-text:v1.5"
+ 
+ 
++# ---- response-model identity guard tests ----
++def test_model_in_response_is_accepted():
++    """Exact configured model tag in the Ollama response is accepted."""
++    profile = _profile("nomic-embed-text:v1.5", 4)
++    transport, calls = _recorded_transport(
++        {"model": "nomic-embed-text:v1.5", "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
++    )
++
++    client = _require("OllamaEmbeddingClient")(
++        "http://ollama.invalid", profile, transport=transport
++    )
++    vector = client.embed("test", "document")
++    assert vector.profile.profile_id == profile.profile_id
++
++
++@pytest.mark.parametrize(
++    "bad_model",
++    [
++        pytest.param(None, id="model-none"),
++        pytest.param("", id="model-empty"),
++        pytest.param(123, id="model-non-string"),
++    ],
++)+
+def test_model_missing_or_malformed_is_rejected(bad_model):
++    """Missing, empty, or non-string model tag is rejected as EmbeddingResponseError."""
++    profile = _profile("nomic-embed-text:v1.5", 4)
++    transport, _ = _recorded_transport(
++        {"model": bad_model, "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
++    )
++
++    client = _require("OllamaEmbeddingClient")(
++        "http://ollama.invalid", profile, transport=transport
++    )
++    with pytest.raises(_require("EmbeddingResponseError")):
++        client.embed("test", "document")
++
++
++def test_model_mismatch_is_rejected():
++    """Model tag mismatch with a plausible vector is rejected as EmbeddingResponseError."""
++    profile = _profile("nomic-embed-text:v1.5", 4)
++    transport, _ = _recorded_transport(
++        {"model": "ollama:all-MiniLM-L6-v2", "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
++    )
++
++    client = _require("OllamaEmbeddingClient")(
++        "http://ollama.invalid", profile, transport=transport
++    )
++    with pytest.raises(_require("EmbeddingResponseError")):
++        client.embed("test", "document")
++
++
++def test_model_mismatch_returns_no_vector():
++    """A model mismatch must not return an EmbeddingVector carrying the requested profile."""
++    profile = _profile("nomic-embed-text:v1.5", 4)
++    transport, _ = _recorded_transport(
++        {"model": "ollama:all-MiniLM-L6-v2", "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
++    )
++
++    client = _require("OllamaEmbeddingClient")(
++        "http://ollama.invalid", profile, transport=transport
++    )
++    with pytest.raises(_require("EmbeddingResponseError")):
++        client.embed("test", "document")
++    # If we reach here, the vector was NOT returned with the requested profile
++
++
+ def test_embed_response_is_parsed_from_embeddings():
+     profile = _profile()
+-    transport, _ = _recorded_transport({"embeddings": [[0.1, 0.2, 0.3, 0.4]]})
++    transport, _ = _recorded_transport(
++        {"model": profile.model, "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
++    )
+ 
+     client = _require("OllamaEmbeddingClient")(
+         "http://ollama.invalid", profile, transport=transport
+@@ -292,7 +364,9 @@ def test_no_module_still_calls_the_legacy_embeddings_endpoint():
+ 
+ def test_nomic_document_input_uses_the_search_document_prefix():
+     profile = _profile("nomic-embed-text:v1.5", 4)
+-    transport, calls = _recorded_transport({"embeddings": [[0.1, 0.2, 0.3, 0.4]]})
++    transport, calls = _recorded_transport(
++        {"model": "nomic-embed-text:v1.5", "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
++    )
+ 
+     client = _require("OllamaEmbeddingClient")(
+         "http://ollama.invalid", profile, transport=transport
+@@ -308,7 +382,9 @@ def test_nomic_document_input_uses_the_search_document_prefix():
+ 
+ def test_nomic_query_input_uses_the_search_query_prefix():
+     profile = _profile("nomic-embed-text:v1.5", 4)
+-    transport, calls = _recorded_transport({"embeddings": [[0.1, 0.2, 0.3, 0.4]]})
++    transport, calls = _recorded_transport(
++        {"model": "nomic-embed-text:v1.5", "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
++    )
+ 
+     client = _require("OllamaEmbeddingClient")(
+         "http://ollama.invalid", profile, transport=transport
+@@ -922,7 +998,7 @@ async def test_the_route_scores_only_vectors_of_the_profile_that_generated_the_q
+     is not a hit.
+     """.

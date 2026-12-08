@@ -120,7 +120,9 @@ def _patch_query(monkeypatch, profile, vector):
 def test_embed_request_uses_the_modern_input_field():
     """POST /api/embed takes ``input``; ``prompt`` is the legacy field."""
     profile = _profile()
-    transport, calls = _recorded_transport({"embeddings": [[0.1, 0.2, 0.3, 0.4]]})
+    transport, calls = _recorded_transport(
+        {"model": profile.model, "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
+    )
 
     client = _require("OllamaEmbeddingClient")(
         "http://ollama.invalid", profile, transport=transport
@@ -137,7 +139,9 @@ def test_embed_request_uses_the_modern_input_field():
 
 def test_embed_request_carries_the_configured_model():
     profile = _profile("nomic-embed-text:v1.5", 4)
-    transport, calls = _recorded_transport({"embeddings": [[0.1, 0.2, 0.3, 0.4]]})
+    transport, calls = _recorded_transport(
+        {"model": profile.model, "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
+    )
 
     client = _require("OllamaEmbeddingClient")(
         "http://ollama.invalid", profile, transport=transport
@@ -152,7 +156,9 @@ def test_embed_request_carries_the_configured_model():
 
 def test_embed_response_is_parsed_from_embeddings():
     profile = _profile()
-    transport, _ = _recorded_transport({"embeddings": [[0.1, 0.2, 0.3, 0.4]]})
+    transport, _ = _recorded_transport(
+        {"model": profile.model, "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
+    )
 
     client = _require("OllamaEmbeddingClient")(
         "http://ollama.invalid", profile, transport=transport
@@ -165,7 +171,9 @@ def test_embed_response_is_parsed_from_embeddings():
 def test_legacy_single_embedding_response_is_rejected():
     """The legacy /api/embeddings shape must not be accepted silently."""
     profile = _profile()
-    transport, _ = _recorded_transport({"embedding": [0.1, 0.2, 0.3, 0.4]})
+    transport, _ = _recorded_transport(
+        {"model": profile.model, "embedding": [0.1, 0.2, 0.3, 0.4]}
+    )
 
     client = _require("OllamaEmbeddingClient")(
         "http://ollama.invalid", profile, transport=transport
@@ -194,7 +202,10 @@ def test_legacy_single_embedding_response_is_rejected():
 )
 def test_invalid_embed_payloads_are_rejected(payload):
     profile = _profile()
-    transport, _ = _recorded_transport(payload)
+    # The provider names the model it used; the embeddings payload is
+    # what this test is about.  A payload may still name a model of its
+    # own -- the payload wins.
+    transport, _ = _recorded_transport({"model": profile.model, **payload})
 
     client = _require("OllamaEmbeddingClient")(
         "http://ollama.invalid", profile, transport=transport
@@ -206,7 +217,9 @@ def test_invalid_embed_payloads_are_rejected(payload):
 def test_embed_response_error_is_not_an_unavailability():
     """A malformed payload is a contract violation, not a transport outage."""
     profile = _profile()
-    transport, _ = _recorded_transport({"embeddings": [[0.1]]})
+    transport, _ = _recorded_transport(
+        {"model": profile.model, "embeddings": [[0.1]]}
+    )
 
     client = _require("OllamaEmbeddingClient")(
         "http://ollama.invalid", profile, transport=transport
@@ -214,6 +227,130 @@ def test_embed_response_error_is_not_an_unavailability():
     with pytest.raises(_require("EmbeddingContractError")) as excinfo:
         client.embed("dns beaconing", "query")
     assert not isinstance(excinfo.value, _require("EmbeddingUnavailableError"))
+
+
+# ---------------------------------------------------------------------------
+# A2. the response model identity
+# ---------------------------------------------------------------------------
+#
+# A vector is only comparable with another vector of the same vector
+# space.  The answer of the provider therefore has to name the model
+# that produced it, and it has to be the model the request was
+# configured with: a vector of another model must never be returned
+# under this profile, not even when its dimension happens to match.
+
+
+def test_model_in_response_is_accepted():
+    """An answer that names the configured model is accepted."""
+    profile = _profile()
+    transport, _ = _recorded_transport(
+        {"model": profile.model, "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
+    )
+
+    client = _require("OllamaEmbeddingClient")(
+        "http://ollama.invalid", profile, transport=transport
+    )
+    vector = client.embed("credential spraying", "query")
+
+    assert list(vector) == [0.1, 0.2, 0.3, 0.4]
+    # The vector is bound to the profile that configured the request.
+    assert vector.profile is profile
+
+
+@pytest.mark.parametrize(
+    "model,expected_reason",
+    [
+        pytest.param(None, "non-string", id="model-is-null"),
+        pytest.param("", "empty", id="model-is-empty"),
+        pytest.param(123, "non-string", id="model-is-not-a-string"),
+    ],
+)
+def test_model_missing_or_malformed_is_rejected(model, expected_reason):
+    """A model identity that is absent or malformed is a contract failure.
+
+    The vector itself is well formed, so the rejection can only come
+    from the model identity.  The reason is asserted as well, so that a
+    malformed identity is not silently reported as a plain mismatch.
+    """
+    profile = _profile()
+    transport, _ = _recorded_transport(
+        {"model": model, "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
+    )
+
+    client = _require("OllamaEmbeddingClient")(
+        "http://ollama.invalid", profile, transport=transport
+    )
+    with pytest.raises(_require("EmbeddingResponseError")) as excinfo:
+        client.embed("anomalous privileged account", "query")
+    message = str(excinfo.value)
+    assert expected_reason in message
+    assert "model" in message
+
+
+def test_model_mismatch_is_rejected():
+    """A vector of another model is not returned under this profile.
+
+    The mismatching model has the SAME dimension as the configured one,
+    so a dimension-only comparison would accept this answer.  The vector
+    must not be returned at all.
+
+    The comparison is exact: a tagged variant of the same base name and
+    a differently cased spelling are both a different model identity.
+    """
+    profile = _profile()
+    mismatching = ("nomic-embed-text:v1.5", "Nomic-Embed-Text")
+
+    for answered_model in mismatching:
+        transport, _ = _recorded_transport(
+            {
+                "model": answered_model,
+                "embeddings": [[0.1, 0.2, 0.3, 0.4]],
+            }
+        )
+
+        client = _require("OllamaEmbeddingClient")(
+            "http://ollama.invalid", profile, transport=transport
+        )
+        with pytest.raises(_require("EmbeddingResponseError")) as excinfo:
+            client.embed("dns beaconing", "query")
+        # The model identity is the reason for the rejection, not an
+        # incidental dimension or payload problem, and the message names
+        # both the configured and the answered model.
+        message = str(excinfo.value)
+        assert "mismatch" in message
+        assert profile.model in message
+        assert answered_model in message
+
+
+def test_model_no_model_key_rejected():
+    """An answer without a 'model' field does not name its vector space.
+
+    The identity of the answer is the first thing that is looked at, so
+    an answer that names no model is refused for that reason even when
+    its payload is malformed as well.
+    """
+    profile = _profile()
+    payloads = (
+        # A well-formed payload that simply does not name its model.
+        {"embeddings": [[0.1, 0.2, 0.3, 0.4]]},
+        # A payload that is malformed as well: the missing model is
+        # still the reason for the rejection.
+        {"embeddings": "not-a-list"},
+    )
+
+    for payload in payloads:
+        transport, _ = _recorded_transport(payload)
+
+        client = _require("OllamaEmbeddingClient")(
+            "http://ollama.invalid", profile, transport=transport
+        )
+        with pytest.raises(_require("EmbeddingResponseError")) as excinfo:
+            client.embed("malware hash", "query")
+        # The absence of the field is the reason, and it is reported as
+        # an absent field rather than as a mismatch against the profile.
+        message = str(excinfo.value)
+        assert "without a 'model' field" in message
+        assert "mismatch" not in message
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +429,9 @@ def test_no_module_still_calls_the_legacy_embeddings_endpoint():
 
 def test_nomic_document_input_uses_the_search_document_prefix():
     profile = _profile("nomic-embed-text:v1.5", 4)
-    transport, calls = _recorded_transport({"embeddings": [[0.1, 0.2, 0.3, 0.4]]})
+    transport, calls = _recorded_transport(
+        {"model": profile.model, "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
+    )
 
     client = _require("OllamaEmbeddingClient")(
         "http://ollama.invalid", profile, transport=transport
@@ -308,7 +447,9 @@ def test_nomic_document_input_uses_the_search_document_prefix():
 
 def test_nomic_query_input_uses_the_search_query_prefix():
     profile = _profile("nomic-embed-text:v1.5", 4)
-    transport, calls = _recorded_transport({"embeddings": [[0.1, 0.2, 0.3, 0.4]]})
+    transport, calls = _recorded_transport(
+        {"model": profile.model, "embeddings": [[0.1, 0.2, 0.3, 0.4]]}
+    )
 
     client = _require("OllamaEmbeddingClient")(
         "http://ollama.invalid", profile, transport=transport
@@ -922,7 +1063,9 @@ async def test_the_route_scores_only_vectors_of_the_profile_that_generated_the_q
     is not a hit.
     """
     profile = _activate_profile(monkeypatch)
-    calls = _mock_provider(monkeypatch, {"embeddings": [[1.0, 0.0, 0.0, 0.0]]})
+    calls = _mock_provider(
+        monkeypatch, {"model": profile.model, "embeddings": [[1.0, 0.0, 0.0, 0.0]]}
+    )
 
     tenant_id = uuid4()
     relevant = _alert_row(tenant_id, "Suspicious PowerShell execution")
@@ -963,8 +1106,10 @@ async def test_a_same_dimension_vector_of_another_profile_is_not_ready(
     monkeypatch,
 ):
     """Only a foreign-profile row: the index is not ready, not a hit."""
-    _activate_profile(monkeypatch)
-    _mock_provider(monkeypatch, {"embeddings": [[1.0, 0.0, 0.0, 0.0]]})
+    profile = _activate_profile(monkeypatch)
+    _mock_provider(
+        monkeypatch, {"model": profile.model, "embeddings": [[1.0, 0.0, 0.0, 0.0]]}
+    )
 
     tenant_id = uuid4()
     legacy = _alert_row(tenant_id, "Alert indexed by an older profile")
@@ -998,7 +1143,9 @@ def test_the_query_helper_carries_the_profile_that_generated_it(monkeypatch):
     but the dimension to compare.
     """
     profile = _activate_profile(monkeypatch)
-    _mock_provider(monkeypatch, {"embeddings": [[1.0, 0.0, 0.0, 0.0]]})
+    _mock_provider(
+        monkeypatch, {"model": profile.model, "embeddings": [[1.0, 0.0, 0.0, 0.0]]}
+    )
 
     svc = _service()
 

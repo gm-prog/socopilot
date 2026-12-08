@@ -281,10 +281,12 @@ class OllamaEmbeddingClient:
     """HTTP adapter for the modern Ollama embedding contract.
 
     ``POST /api/embed`` takes ``{"model": ..., "input": ...}`` and answers
-    with ``{"embeddings": [[...], ...]}``.  The superseded single-prompt
-    endpoint takes ``prompt`` and answers with a single ``embedding``; it
-    is not spoken here, and a response in that shape is rejected instead of
-    being misread.
+    with ``{"model": ..., "embeddings": [[...], ...]}``.  The answer names
+    the model that produced it, and an answer that names another model is
+    rejected instead of being returned under the configured profile.  The
+    superseded single-prompt endpoint takes ``prompt`` and answers with a
+    single ``embedding``; it is not spoken here, and a response in that
+    shape is rejected instead of being misread.
     """
 
     def __init__(
@@ -332,6 +334,36 @@ class OllamaEmbeddingClient:
             raise EmbeddingResponseError(
                 "embedding provider answered with a non-object body"
             )
+
+        # The answer must name the model that produced it, and it must be
+        # the model this request was configured with.  A vector can only
+        # be compared with another vector of the same vector space, so a
+        # vector of another model must never be returned under this
+        # profile -- not even when its dimension happens to match.  The
+        # identity is checked before anything else in the payload is
+        # looked at, so an answer of an unknown model can never be
+        # mistaken for an answer of the configured one.
+        if "model" not in body:
+            raise EmbeddingResponseError(
+                "embedding provider answered without a 'model' field: the "
+                "response does not name the vector space it belongs to"
+            )
+        answer_model = body["model"]
+        if answer_model is None or not isinstance(answer_model, str):
+            raise EmbeddingResponseError(
+                "embedding provider answered with a non-string 'model' field"
+            )
+        if not answer_model:
+            raise EmbeddingResponseError(
+                "embedding provider answered with an empty 'model' field"
+            )
+        if answer_model != self.profile.model:
+            raise EmbeddingResponseError(
+                "embedding model mismatch: the profile expects "
+                f"{self.profile.model!r}, the provider answered with "
+                f"{answer_model!r}"
+            )
+
         if "embeddings" not in body:
             if "embedding" in body:
                 raise EmbeddingResponseError(

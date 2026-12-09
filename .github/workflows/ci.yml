@@ -217,19 +217,20 @@ jobs:
           DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
           ENRICHMENT_MIGRATION_TEST_SERVER_URL: postgresql+psycopg2://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
       - name: Semantic embedding re-index database tests (ephemeral PostgreSQL service)
-        # The seven database-backed re-index tests (M4.2.1) prove the
+        # The ten database-backed re-index tests (M4.2.1) prove the
         # re-index strategy: the plan and its tenant scoping, the
         # idempotence of a run, the preservation of the previous vector
-        # when the provider fails, and the dry-run estimate.
+        # when the provider fails, the dry-run estimate, and the refusal
+        # to write an answer whose vector space cannot be proved.
         #
         # The module skips itself when TEST_DATABASE_URL is absent, and
         # pytest exits ZERO for a skip-only module.  The general backend
         # step above runs "pytest -q" without that variable, so without
-        # this gate the seven tests would never execute in CI at all --
+        # this gate the ten tests would never execute in CI at all --
         # and a silently skipped database test is an unverified control.
         #
         # This gate therefore fails closed: it parses the ACTUAL pytest
-        # outcomes and requires exactly seven collected, exactly seven
+        # outcomes and requires exactly ten collected, exactly ten
         # passed and zero skipped / failed / errored / xfailed / xpassed /
         # deselected.  It runs right after the Alembic upgrade step
         # above, so the schema is at head when the fixture creates its
@@ -238,7 +239,7 @@ jobs:
           set -euo pipefail
           cd backend
 
-          EXPECTED=7
+          EXPECTED=10
           COLLECT_LOG=/tmp/reindex-db-collect.log
           RUN_LOG=/tmp/reindex-db-run.log
 
@@ -400,6 +401,196 @@ jobs:
         env:
           APP_ENV: test
           # Explicit psycopg2 dialect: the re-index fixture builds a
+          # SYNCHRONOUS SQLAlchemy engine from TEST_DATABASE_URL, so the
+          # driver must be named.  The generic postgresql:// scheme's
+          # default DBAPI is SQLAlchemy-version-dependent and psycopg 3 is
+          # known to fail on connect.  Ephemeral CI service-container
+          # credentials only: job-scoped, disposable, no external or
+          # production resource involved.
+          TEST_DATABASE_URL: postgresql+psycopg2://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+          DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+      - name: Typed vector storage and backfill database tests (ephemeral PostgreSQL service)
+        # The typed-vector storage suite (M4.2.2.2) proves the additive
+        # pgvector column: that it is nullable and dimension-unconstrained,
+        # that VectorStore.upsert() writes the JSONB and the typed
+        # representation in one statement and rolls the whole upsert back
+        # when the typed write fails, and that the dedicated backfill
+        # converts only the rows whose typed column is NULL -- without
+        # re-embedding, without touching the JSONB vector or the model
+        # name, and without letting one malformed row abort a batch.
+        #
+        # The module skips itself when TEST_DATABASE_URL is absent, and
+        # pytest exits ZERO for a skip-only module.  The general backend
+        # step above runs "pytest -q" without that variable, so without
+        # this gate the forty-six tests would never execute in CI at
+        # all -- and a silently skipped database test is an unverified
+        # control.
+        #
+        # This gate therefore fails closed: it parses the ACTUAL pytest
+        # outcomes and requires exactly forty-six collected, exactly
+        # forty-six passed and zero skipped / failed / errored /
+        # xfailed / xpassed / deselected.  It runs right after the Alembic
+        # upgrade step above, so the schema is at head when the fixture
+        # creates its tenants, alerts and embedding rows.
+        run: |
+          set -euo pipefail
+          cd backend
+
+          EXPECTED=46
+          COLLECT_LOG=/tmp/typed-vector-db-collect.log
+          RUN_LOG=/tmp/typed-vector-db-run.log
+
+          # 1. The gate needs the database URL and the module itself.
+          if [ -z "${TEST_DATABASE_URL:-}" ]; then
+            echo "::error::TEST_DATABASE_URL is not set: the typed-vector database gate cannot execute"
+            exit 1
+          fi
+          if [ ! -f tests/test_typed_vector_storage_db.py ]; then
+            echo "::error::backend/tests/test_typed_vector_storage_db.py does not exist"
+            exit 1
+          fi
+
+          # 2. A separate collection run must succeed on its own.
+          if ! pytest tests/test_typed_vector_storage_db.py --collect-only -q >"${COLLECT_LOG}" 2>&1; then
+            echo "::error::collection of tests/test_typed_vector_storage_db.py failed"
+            cat "${COLLECT_LOG}"
+            exit 1
+          fi
+
+          # 3. The gate needs a database whose CONTENT it controls: the
+          #    preceding steps leave rows of their own behind, and the
+          #    backfill selection is bounded -- a page of a shared
+          #    population would no longer contain the fixture's own rows.
+          #    The public schema is therefore dropped, recreated and
+          #    migrated to head again, exactly like the re-index gate
+          #    above does.
+          python3 - <<'PYEOF'
+          import os
+
+          from sqlalchemy import create_engine, text
+
+          engine = create_engine(os.environ["TEST_DATABASE_URL"])
+          try:
+              with engine.begin() as connection:
+                  connection.execute(text("DROP SCHEMA public CASCADE"))
+                  connection.execute(text("CREATE SCHEMA public"))
+          finally:
+              engine.dispose()
+          print("the public schema was dropped and recreated")
+          PYEOF
+          python3 -m alembic upgrade head
+
+          # 4. The actual run.  pipefail keeps a pytest failure visible
+          #    through the tee, and PIPESTATUS carries pytest's own code.
+          set +e
+          pytest -q tests/test_typed_vector_storage_db.py -rs 2>&1 | tee "${RUN_LOG}"
+          PYTEST_RC=${PIPESTATUS[0]}
+          set -e
+
+          if [ "${PYTEST_RC}" -ne 0 ]; then
+            echo "::error::the typed-vector storage database suite failed (pytest exit code ${PYTEST_RC})"
+            exit 1
+          fi
+
+          # 5. Parse the ACTUAL outcomes.  A zero pytest exit code is not
+          #    a pass: a skip-only module also exits zero.
+          python3 - "${COLLECT_LOG}" "${RUN_LOG}" "${EXPECTED}" <<'PYEOF'
+          import pathlib
+          import re
+          import sys
+
+          collect_log, run_log, expected = sys.argv[1], sys.argv[2], int(sys.argv[3])
+
+          # Every terminal outcome pytest can report.  Each one is
+          # checked explicitly, so an xfail, a deselection or an error
+          # can never hide behind a passing summary.
+          outcomes = (
+              "passed", "failed", "error", "errors", "skipped",
+              "xfailed", "xpassed", "deselected",
+          )
+
+          collect_text = pathlib.Path(collect_log).read_text(encoding="utf-8", errors="replace")
+          run_text = pathlib.Path(run_log).read_text(encoding="utf-8", errors="replace")
+
+          # The collected count comes from the collection log.
+          collected = 0
+          for line in reversed(collect_text.splitlines()):
+              match = re.search(r"(\d+)\s+tests?\s+collected", line)
+              if match:
+                  collected = int(match.group(1))
+                  break
+
+          # The outcome counts come from the pytest summary line -- the
+          # line that reports the outcomes AND the duration.  Requiring
+          # the duration keeps a stray line that merely mentions an
+          # outcome word from being mistaken for the summary.
+          summary = ""
+          for line in run_text.splitlines():
+              if not re.search(r"\bin\s+[0-9.]+s", line):
+                  continue
+              if any(re.search(rf"\b{name}\b", line) for name in outcomes):
+                  summary = line
+
+          counts = {name: 0 for name in outcomes}
+          for value, name in re.findall(r"(\d+)\s+(\w+)", summary):
+              if name in counts:
+                  counts[name] = int(value)
+          # pytest reports a single failure in the singular.
+          singular = re.search(r"\b(\d+)\s+errors?\b", summary)
+          if singular:
+              counts["error"] = max(counts["error"], int(singular.group(1)))
+
+          passed = counts["passed"]
+          skipped = counts["skipped"]
+          failed = counts["failed"] + counts["error"]
+          xfailed = counts["xfailed"]
+          xpassed = counts["xpassed"]
+          deselected = counts["deselected"]
+
+          problems = []
+          if collected != expected:
+              problems.append(
+                  f"expected {expected} collected tests, the collection log reports {collected}"
+              )
+          if passed != expected:
+              problems.append(f"expected {expected} passed tests, the run reports {passed}")
+          if skipped:
+              problems.append(
+                  f"{skipped} test(s) were SKIPPED, not executed -- a skipped database "
+                  "test is a silently unverified control"
+              )
+          if failed:
+              problems.append(f"{failed} test(s) failed or errored")
+          if xfailed:
+              problems.append(f"{xfailed} test(s) were xfailed")
+          if xpassed:
+              problems.append(f"{xpassed} test(s) were xpassed")
+          if deselected:
+              problems.append(f"{deselected} test(s) were deselected")
+
+          if problems:
+              for problem in problems:
+                  print(f"::error::{problem}")
+              print(
+                  f"typed-vector storage DB gate REJECTED the result (collected={collected}, "
+                  f"passed={passed}, skipped={skipped}, failed={failed}, "
+                  f"xfailed={xfailed}, xpassed={xpassed}, deselected={deselected})",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+
+          print(
+              f"Typed vector storage and backfill DB tests executed: {passed} passed; "
+              f"skipped=0; collected={collected}"
+          )
+          print(
+              f"::notice title=Typed vector storage and backfill DB tests executed::"
+              f"{passed} passed; skipped=0; collected={collected}"
+          )
+          PYEOF
+        env:
+          APP_ENV: test
+          # Explicit psycopg2 dialect: the typed-vector fixture builds a
           # SYNCHRONOUS SQLAlchemy engine from TEST_DATABASE_URL, so the
           # driver must be named.  The generic postgresql:// scheme's
           # default DBAPI is SQLAlchemy-version-dependent and psycopg 3 is

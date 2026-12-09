@@ -35,6 +35,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.logging import get_logger
 from app.db.models.alert_embedding import AlertEmbedding
 from app.db.models.normalized_alert import NormalizedAlert
 from app.services.embedding import (
@@ -43,7 +44,9 @@ from app.services.embedding import (
     alert_document_text,
     embed_document,
 )
-from app.vector.store import VectorStore
+from app.vector.store import VectorProvenanceMismatch, VectorStore
+
+logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -198,6 +201,13 @@ def reindex_batch(
     leaves the previous vector of that alert untouched, and the other
     alerts of the batch are still processed.  The function returns the
     report of the batch; it never deletes anything.
+
+    A vector is only written when its provenance is **proved**: the
+    result must name a profile, that profile must be the profile the
+    run was asked to write, and the vector must carry the very same
+    identity.  A mismatch is a failed alert, not an embedded one: the
+    previous vector stays untouched and the alert is retried by the
+    next run.
     """
     if embed is None:
 
@@ -220,17 +230,79 @@ def reindex_batch(
             failed += 1
             continue
 
-        VectorStore().upsert(
-            session,
-            tenant_id=target.tenant_id,
-            alert_id=target.alert_id,
-            model_name=profile.profile_id,
-            vector=result.vector,
-            profile=profile,
-        )
+        mismatch = _provenance_mismatch(result, profile)
+        if mismatch is not None:
+            # The answer does not belong to the vector space this run
+            # writes.  Publishing it would replace a vector of the old
+            # space with a vector of an unknown one under the identity of
+            # the new one -- so nothing is written and the alert counts
+            # as failed.
+            logger.warning(
+                "reindex_vector_provenance_mismatch alert_id=%s reason=%s",
+                target.alert_id,
+                mismatch,
+            )
+            failed += 1
+            continue
+
+        try:
+            VectorStore().upsert(
+                session,
+                tenant_id=target.tenant_id,
+                alert_id=target.alert_id,
+                model_name=profile.profile_id,
+                vector=result.vector,
+                profile=profile,
+            )
+        except VectorProvenanceMismatch as exc:
+            # The storage refused the vector -- the same provenance
+            # question, asked a second time at the boundary that must
+            # not be crossed.  The refusal happens before any statement,
+            # so the previous vector is still untouched.
+            logger.warning(
+                "reindex_vector_provenance_mismatch alert_id=%s reason=%s",
+                target.alert_id,
+                exc,
+            )
+            failed += 1
+            continue
         session.commit()
         embedded += 1
 
     return ReindexReport(
         planned=planned, embedded=embedded, skipped=skipped, failed=failed
     )
+
+
+def _provenance_mismatch(result, profile: EmbeddingProfile) -> str | None:
+    """Why ``result`` may not be written under ``profile`` -- or ``None``.
+
+    Three identities have to agree before a vector is published: the
+    identity of the *result*, the identity the *vector* carries, and
+    the identity of the profile the *run* was asked to write.  They are
+    compared by ``profile_id`` -- the stable identity of a vector space
+    -- and never by object identity.
+
+    The check lives here, before the write, so that a mismatch is a
+    failed alert with an untouched previous vector instead of a row that
+    claims to hold a vector of a space it does not hold.
+    """
+    result_profile_id = getattr(getattr(result, "profile", None), "profile_id", None)
+    if not result_profile_id:
+        return "the embedding result does not name the vector space it belongs to"
+    if result_profile_id != profile.profile_id:
+        return (
+            f"the embedding result belongs to the vector space "
+            f"{result_profile_id!r}, the run writes {profile.profile_id!r}"
+        )
+    vector_profile_id = getattr(
+        getattr(getattr(result, "vector", None), "profile", None), "profile_id", None
+    )
+    if not vector_profile_id:
+        return "the embedded vector does not name the vector space it belongs to"
+    if vector_profile_id != result_profile_id:
+        return (
+            f"the embedded vector belongs to the vector space "
+            f"{vector_profile_id!r}, the result names {result_profile_id!r}"
+        )
+    return None

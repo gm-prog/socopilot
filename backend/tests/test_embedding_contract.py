@@ -488,6 +488,68 @@ def test_an_unknown_model_without_explicit_dimensions_is_rejected():
 # ---------------------------------------------------------------------------
 
 
+def test_every_resolvable_profile_round_trips_through_profile_dimension():
+    """The dimension a stored identity declares is read back exactly.
+
+    The backfill (M4.2.2.2) reads the dimension out of the stored
+    ``model_name`` and refuses to convert a vector whose length does not
+    match it.  A profile whose identity cannot be read back would make
+    every one of its rows unconvertible -- so the round trip is locked
+    here for every documented family and a spread of dimensions.
+    """
+    from app.services.embedding import (
+        _KNOWN_MODEL_SPECS,
+        MAX_VECTOR_DIMENSIONS,
+        profile_dimension,
+        resolve_profile,
+    )
+
+    models = list(_KNOWN_MODEL_SPECS) + [
+        "custom-e5",
+        "nomic-embed-text:v1.5",
+        "bge-m3",
+    ]
+    dimensions = [1, 3, 8, 64, 384, 512, 768, 1024, 1536, 4096, MAX_VECTOR_DIMENSIONS]
+    for model in models:
+        for dimension in dimensions:
+            profile = resolve_profile(model, dimension)
+            assert profile_dimension(profile.profile_id) == dimension, profile.profile_id
+
+
+def test_a_stored_identity_that_is_not_ours_declares_no_dimension():
+    """A foreign identity fails closed -- it never guesses a dimension."""
+    from app.services.embedding import profile_dimension
+
+    for foreign in [
+        "",
+        "legacy-unknown-format",
+        "sentence-transformers/all-MiniLM-L6-v2",
+        "ollama:custom-e5:768",
+        "ollama:custom-e5:768:none",
+        "ollama:custom-e5:abc:none:8000",
+        "ollama:custom-e5:768:unknown-policy:8000",
+        "ollama:custom-e5:0:none:8000",
+        "ollama:custom-e5:768:none:0",
+        "ollama:custom-e5:768:none:abc",
+    ]:
+        assert profile_dimension(foreign) is None, foreign
+
+
+def test_a_profile_above_the_storage_limit_is_refused():
+    """The profile contract fails closed above pgvector's 16 000 limit."""
+    from app.services.embedding import (
+        MAX_VECTOR_DIMENSIONS,
+        EmbeddingContractError,
+        resolve_profile,
+    )
+
+    with pytest.raises(EmbeddingContractError, match="exceeds the maximum"):
+        resolve_profile("custom-e5", MAX_VECTOR_DIMENSIONS + 1)
+    assert resolve_profile("custom-e5", MAX_VECTOR_DIMENSIONS).dimensions == (
+        MAX_VECTOR_DIMENSIONS
+    )
+
+
 def test_cosine_similarity_rejects_a_dimension_mismatch():
     """A vector-space incompatibility is not a score of zero."""
     from app.vector.store import _cosine_similarity
@@ -1132,6 +1194,90 @@ async def test_a_same_dimension_vector_of_another_profile_is_not_ready(
     body = resp.json()
     assert body["results"] == []
     assert body.get("status") == "index_not_ready"
+
+
+def test_a_provider_answer_of_another_space_is_refused(monkeypatch):
+    """An answer of another vector space is a contract failure.
+
+    The service must not "repair" the answer by binding it to the
+    requested profile: a vector of one space published under the
+    identity of another is exactly the defect the profile identity
+    exists to prevent, and it would be done silently.
+    """
+    svc = _service()
+    profile = _activate_profile(monkeypatch)
+    other = _profile("other-model", profile.dimensions)
+
+    class _ForeignClient:
+        """A client that answers with a vector of another space."""
+
+        def __init__(self):
+            self.profile = profile
+
+        def embed(self, text, purpose):
+            return svc.EmbeddingVector([0.1, 0.0, 0.0, 0.0][: profile.dimensions], other)
+
+    with pytest.raises(svc.EmbeddingContractError, match="model mismatch"):
+        svc.embed_document("a suspicious alert", client=_ForeignClient())
+
+
+def test_a_provider_answer_without_a_space_is_refused(monkeypatch):
+    """An answer whose space is unknown is a contract failure."""
+    svc = _service()
+    profile = _activate_profile(monkeypatch)
+
+    class _UntypedClient:
+        """A client that answers with a vector of an unknown space."""
+
+        def __init__(self):
+            self.profile = profile
+
+        def embed(self, text, purpose):
+            return svc.EmbeddingVector([0.1, 0.0, 0.0, 0.0][: profile.dimensions], None)
+
+    with pytest.raises(svc.EmbeddingContractError, match="unknown"):
+        svc.embed_document("a suspicious alert", client=_UntypedClient())
+
+
+def test_a_bare_provider_answer_is_bound_to_the_configured_profile(monkeypatch):
+    """A plain list of numbers is preserved -- when the client proves it.
+
+    The provider contract of the adapter is what proves the space: the
+    adapter sends the model of its profile and refuses an answer that
+    names another model.  A client that cannot name its profile proves
+    nothing, and its answer is refused.
+    """
+    svc = _service()
+    profile = _activate_profile(monkeypatch)
+
+    class _BareClient:
+        """A client that answers with a bare list, as the contract allows."""
+
+        def __init__(self):
+            self.profile = profile
+
+        def embed(self, text, purpose):
+            return [0.1, 0.0, 0.0, 0.0][: profile.dimensions]
+
+    result = svc.embed_document("a suspicious alert", client=_BareClient())
+    assert isinstance(result.vector, svc.EmbeddingVector)
+    assert result.vector.profile.profile_id == profile.profile_id
+    assert result.profile.profile_id == profile.profile_id
+
+
+def test_a_bare_answer_of_a_client_without_a_profile_is_refused(monkeypatch):
+    """Without a client that names its profile, a bare answer proves nothing."""
+    svc = _service()
+    _activate_profile(monkeypatch)
+
+    class _ProfilelessClient:
+        """A client that answers with a bare list and names no profile."""
+
+        def embed(self, text, purpose):
+            return [0.1, 0.0, 0.0, 0.0]
+
+    with pytest.raises(svc.EmbeddingContractError, match="does not name the profile"):
+        svc.embed_document("a suspicious alert", client=_ProfilelessClient())
 
 
 def test_the_query_helper_carries_the_profile_that_generated_it(monkeypatch):

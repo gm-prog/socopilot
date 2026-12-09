@@ -132,14 +132,18 @@ class EmbeddingVector(list):
     """An embedding vector that knows the space it belongs to.
 
     It is a plain ``list`` of floats, so every consumer that only cares
-    about the numbers keeps working.  A vector that carries no profile is
-    a vector whose space could not be established; the retrieval layer
-    then refuses to claim that it is comparable with a stored vector.
+    about the numbers keeps working.
+
+    The profile is a **required** argument: the provenance of a vector
+    is never implied, it is stated.  ``None`` is a statement as well --
+    it says "the space of this vector could not be established" -- and
+    every consumer that stores or scores a vector refuses such a
+    vector instead of guessing its space from its length.
     """
 
     __slots__ = ("profile",)
 
-    def __init__(self, values, profile: EmbeddingProfile | None = None):
+    def __init__(self, values, profile: EmbeddingProfile | None):
         super().__init__(values)
         self.profile = profile
 
@@ -184,6 +188,29 @@ DEFAULT_MAX_INPUT_CHARS = 8000
 #: bounded column ``alert_embeddings.model_name`` (``String(100)``).
 MAX_PROFILE_ID_LENGTH = 100
 
+#: The maximum number of dimensions a stored vector may have (M4.2.2.2).
+#:
+#: The vectors are stored twice: as JSONB in ``alert_embeddings.vector``
+#: and as a pgvector value in ``alert_embeddings.embedding_v``.  The
+#: pgvector type refuses a value with more than 16 000 dimensions
+#: (``vector cannot have more than 16000 dimensions``), so a profile
+#: above that limit could be embedded and written to JSONB but could
+#: never be stored as a typed vector.
+#:
+#: The policy is **fail closed**: such a profile is refused at
+#: resolution time, before a single vector is produced.  The alternative
+#: -- accepting the profile and silently skipping the typed write -- would
+#: leave a row that the JSONB reader can serve and the exact SQL reader
+#: cannot, which is exactly the "looks ready but is not" state this
+#: limit exists to prevent.
+#:
+#: The compatibility change is deliberate and narrow: a deployment
+#: configured with ``EMBEDDING_DIMENSIONS`` above 16 000 used to resolve
+#: a profile and write JSONB-only embeddings.  It now fails closed with
+#: an explicit error instead of producing vectors that cannot be stored
+#: in the typed column.
+MAX_VECTOR_DIMENSIONS = 16000
+
 
 def resolve_profile(
     model: str | None = None,
@@ -222,6 +249,15 @@ def resolve_profile(
         raise EmbeddingContractError(
             f"embedding dimension must be positive, got {resolved_dimensions}"
         )
+    if resolved_dimensions > MAX_VECTOR_DIMENSIONS:
+        # Fail closed (see MAX_VECTOR_DIMENSIONS): a vector of more
+        # dimensions than the storage can hold is not a vector this
+        # deployment may produce, so the profile is refused here rather
+        # than failing later at the database.
+        raise EmbeddingContractError(
+            f"embedding dimension {resolved_dimensions} exceeds the maximum of "
+            f"{MAX_VECTOR_DIMENSIONS} dimensions the vector storage supports"
+        )
 
     profile = EmbeddingProfile(
         provider="ollama",
@@ -246,6 +282,38 @@ def resolve_profile(
 def active_profile() -> EmbeddingProfile:
     """The profile the deployment is configured to use."""
     return resolve_profile()
+
+
+def profile_dimension(profile_id: str) -> int | None:
+    """The dimension a stored profile identity declares, or ``None``.
+
+    The identity is ``provider:model:dimensions:prefix_policy:max_input_chars``
+    and the *model* may itself contain colons (``nomic-embed-text:v1.5``),
+    so the fields are read from the **right**: the last field is the input
+    bound, the one before it the prefix policy (a closed set), and the one
+    before that the dimension.  Reading from the left would be wrong --
+    ``ollama:nomic-embed-text:v1.5:768:...`` has six fields, not five.
+
+    ``None`` means "this identity does not declare a usable dimension",
+    which is the fail-closed answer for a row that was written by
+    something other than this module.
+    """
+    parts = profile_id.split(":")
+    if len(parts) < 5:
+        return None
+    try:
+        max_input_chars = int(parts[-1])
+    except (TypeError, ValueError):
+        return None
+    if parts[-2] not in _PREFIX_POLICIES:
+        return None
+    try:
+        dimensions = int(parts[-3])
+    except (TypeError, ValueError):
+        return None
+    if max_input_chars <= 0 or dimensions <= 0:
+        return None
+    return dimensions
 
 
 def build_embedding_input(
@@ -446,18 +514,91 @@ def embed(
     it.  The vector is never flattened into a bare list on the way out --
     a plain list would lose the identity of the vector space, and the
     retrieval layer could then only compare dimensions.
+
+    The provenance of the answer is **checked, never assumed**.  An
+    answer of another (or of an unknown) vector space is a contract
+    failure and is refused; it is never relabelled under the requested
+    profile.  Relabelling would publish a vector of one space under the
+    identity of another -- the very defect the profile identity exists
+    to prevent -- and it would do so silently, at exactly the moment
+    the answer should have been rejected.
     """
-    profile = client.profile if client is not None else active_profile()
+    profile = getattr(client, "profile", None) if client is not None else None
+    if profile is None:
+        profile = active_profile()
     active = client or _default_client(profile)
     prepared = build_embedding_input(text, purpose, profile)
     raw = active.embed(prepared, purpose)
-    vector = raw if isinstance(raw, EmbeddingVector) else EmbeddingVector(raw, profile)
-    if vector.profile is not profile:
-        # The provider adapter answered with a vector of another (or of no)
-        # space.  The identity of the request wins: the vector is bound to
-        # the profile that configured it.
-        vector = EmbeddingVector(list(vector), profile)
+    vector = _vector_with_provenance(raw, active, profile)
     return EmbeddingResult(vector=vector, profile=profile, purpose=purpose)
+
+
+def _vector_with_provenance(
+    raw,
+    client,
+    profile: EmbeddingProfile,
+) -> EmbeddingVector:
+    """Bind an answer of the provider to the vector space it belongs to.
+
+    Two shapes of answer are accepted, and only these two:
+
+    * an :class:`EmbeddingVector` that **names** its space.  The name
+      must be exactly the identity of the requested profile -- compared
+      by ``profile_id``, the stable identity of the space, never by
+      object identity, because the same space is described by equal
+      profiles in different processes.  A vector of another space is
+      refused, never relabelled.
+    * a plain list of numbers -- the shape of a provider that does not
+      carry the identity itself.  Such an answer is bound to the
+      requested profile only when the provider *proves* it: the client
+      names the profile it was configured with, and the Ollama adapter
+      refuses an answer that names another model.  A client that cannot
+      name its profile proves nothing, and its answer is refused.
+
+    Everything else -- a value that is not a vector, a vector without a
+    space, a vector of another space -- is an
+    :class:`EmbeddingContractError`.  The caller decides what to do
+    with it; this module never repairs an answer, because a repaired
+    answer is a vector of an unknown space published under a known one.
+    """
+    if isinstance(raw, EmbeddingVector):
+        if raw.profile is None:
+            raise EmbeddingContractError(
+                "the embedding provider answered with a vector of an unknown "
+                "vector space: the identity of the space is missing"
+            )
+        if raw.profile.profile_id != profile.profile_id:
+            raise EmbeddingContractError(
+                "embedding model mismatch: the request was configured for "
+                f"{profile.profile_id!r}, the vector belongs to "
+                f"{raw.profile.profile_id!r}"
+            )
+        return raw
+
+    if not isinstance(raw, (list, tuple)):
+        raise EmbeddingContractError(
+            "the embedding provider answered with a value that is not an "
+            "embedding vector"
+        )
+
+    # A bare list proves nothing on its own.  The proof is the client:
+    # the adapter sends the model of its profile and rejects an answer
+    # that names another model, so a vector it hands out was produced
+    # under that profile.
+    client_profile = getattr(client, "profile", None)
+    if client_profile is None:
+        raise EmbeddingContractError(
+            "the embedding provider answered with a bare vector and does not "
+            "name the profile it was configured with: the vector space of the "
+            "answer cannot be established"
+        )
+    if client_profile.profile_id != profile.profile_id:
+        raise EmbeddingContractError(
+            "embedding model mismatch: the request was configured for "
+            f"{profile.profile_id!r}, the client is configured for "
+            f"{client_profile.profile_id!r}"
+        )
+    return EmbeddingVector(list(raw), client_profile)
 
 
 def embed_document(

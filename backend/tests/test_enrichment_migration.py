@@ -23,7 +23,14 @@ from pathlib import Path
 import pytest
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-EXPECTED_HEAD = "e7c2a91b4d30"
+# The head of the migration chain.  The typed-vector migration
+# d4e7b1a92c58 was added on top of the durable-retry revision
+# e7c2a91b4d30, so the head moved: the pin follows the chain, it does
+# not freeze it.  The chain itself is asserted link by link below.
+EXPECTED_HEAD = "d4e7b1a92c58"
+#: The durable-retry revision, the direct parent of EXPECTED_HEAD and a
+#: historical revision in its own right.
+EXPECTED_RECOVERY_HEAD = "e7c2a91b4d30"
 EXPECTED_IDEMPOTENCY_HEAD = "b7e2d4a91c60"
 EXPECTED_PARENT = "a9c3f27e51d4"
 
@@ -232,8 +239,12 @@ def test_head_pin_unchanged():
     assert script.get_current_head() == EXPECTED_HEAD
     heads = script.get_revisions("heads")
     assert [r.revision for r in heads] == [EXPECTED_HEAD]
-    # Chain: a9c3f27e51d4 -> b7e2d4a91c60 -> c3e8b7d40a71 -> e7c2a91b4d30.
-    assert script.get_revision(EXPECTED_HEAD).down_revision == "c3e8b7d40a71"
+    # Chain: a9c3f27e51d4 -> b7e2d4a91c60 -> c3e8b7d40a71 -> e7c2a91b4d30
+    # -> d4e7b1a92c58.  Every link is asserted, so a branch, a missing
+    # migration or a re-parented revision fails here instead of silently
+    # producing a second head.
+    assert script.get_revision(EXPECTED_HEAD).down_revision == EXPECTED_RECOVERY_HEAD
+    assert script.get_revision(EXPECTED_RECOVERY_HEAD).down_revision == "c3e8b7d40a71"
     assert script.get_revision("c3e8b7d40a71").down_revision == EXPECTED_IDEMPOTENCY_HEAD
     assert script.get_revision(EXPECTED_IDEMPOTENCY_HEAD).down_revision == EXPECTED_PARENT
 
@@ -245,6 +256,10 @@ def test_fresh_upgrade_reaches_head_with_structures(fresh_db):
 
     current = _alembic(url, "current")
     assert EXPECTED_HEAD in current.stdout
+    # ...and the database itself carries exactly that revision, so the
+    # clean database really reached the head instead of merely naming it.
+    stamped = _fetchall(url, "SELECT version_num FROM alembic_version")
+    assert [row[0] for row in stamped] == [EXPECTED_HEAD]
 
     indexes = _fetchall(
         url,

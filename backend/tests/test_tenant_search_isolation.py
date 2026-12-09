@@ -96,6 +96,18 @@ def _query_vector():
     return [1.0, 0.0, 0.0]
 
 
+def _vector_of(values, profile):
+    """A vector that carries the identity of the space it belongs to.
+
+    The storage refuses a vector whose space is unknown, so the vectors
+    of this suite are ``EmbeddingVector``s bound to the profile they
+    are written under.
+    """
+    from app.services.embedding import EmbeddingVector
+
+    return EmbeddingVector(list(values), profile)
+
+
 def _test_profile():
     """The embedding profile of the synthetic vectors of this suite.
 
@@ -179,13 +191,18 @@ def test_vectorstore_upsert_never_updates_cross_tenant(sync_session, seeded):
     from app.vector.store import VectorStore
 
     store = VectorStore()
+    profile = _test_profile()
     with pytest.raises(ValueError, match="another tenant"):
         store.upsert(
             sync_session,
             tenant_id=seeded["tenant_b"],
             alert_id=seeded["alert_a"],
-            model_name="attacker-model",
-            vector=[9.9, 9.9, 9.9],
+            # The identity MATCHES the profile here: the refusal must
+            # come from the cross-tenant guard and not from the
+            # provenance check.
+            model_name=profile.profile_id,
+            vector=_vector_of([9.9, 9.9, 9.9], profile),
+            profile=profile,
         )
     sync_session.rollback()
     row = sync_session.execute(
@@ -204,12 +221,14 @@ def test_vectorstore_upsert_same_tenant_updates(sync_session, seeded):
     from app.db.models.alert_embedding import AlertEmbedding
     from app.vector.store import VectorStore
 
+    profile = _test_profile()
     VectorStore().upsert(
         sync_session,
         tenant_id=seeded["tenant_a"],
         alert_id=seeded["alert_a"],
-        model_name="test-model-v2",
-        vector=[0.5, 0.5, 0.0],
+        model_name=profile.profile_id,
+        vector=_vector_of([0.5, 0.5, 0.0], profile),
+        profile=profile,
     )
     sync_session.commit()
     row = sync_session.execute(

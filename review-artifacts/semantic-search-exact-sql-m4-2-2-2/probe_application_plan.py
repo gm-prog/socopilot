@@ -7,7 +7,7 @@ real ``AsyncSession`` on ``postgresql+asyncpg``, the real statement
 builder of ``app.vector.exact`` and the real helper of
 ``app.api.v1.search``.
 
-It answers four questions:
+It answers five questions:
 
 1. how long does the production statement take per execution, and when
    does the prepared statement switch from the custom plan to the
@@ -18,8 +18,23 @@ It answers four questions:
    ``OFFSET 0`` fence written as a literal, or without the fence at all
    -- both are **textual variants of the production statement**, the
    production code is not touched;
-4. what would a targeted mitigation (``plan_cache_mode`` scoped to the
+4. **the controlled before/after comparison** -- the statement of
+   before the correction of 2026-12-09 and the statement of after it,
+   measured through the **same** application retrieval layer, on the
+   **same** connection, in the **same** session, **interleaved**, so
+   that the comparison cannot be explained by the state of the
+   machine;
+5. what would a targeted mitigation (``plan_cache_mode`` scoped to the
    statement's own session) buy, and what does it cost.
+
+**What is measured is the database retrieval path, not a request.**
+The retrieval layer of the application is measured -- the readiness
+aggregate, the decision of the rollout, and the retrieval helper the
+route then takes.  The embedding call and the latency of the
+embedding provider, the profile validation that happens before the
+database work, the HTTP/ASGI/authentication overhead and the response
+serialization are **outside** this probe; the **full endpoint /
+end-to-end latency** is **not measured** here.
 
 Nothing here is a production change: the probe only measures.
 
@@ -42,12 +57,9 @@ import time
 sys.path.insert(0, "/home/user/socopilot/backend")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from sqlalchemy import text
-from sqlalchemy.dialects.postgresql import asyncpg as asyncpg_dialect
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
 from benchmark import (
     WARMUP_EXECUTIONS,
+    Counter,
     _analyze,
     _exact_call,
     _percentiles,
@@ -57,6 +69,9 @@ from benchmark import (
     build_previous_rank_statement,
     seed,
 )
+from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import asyncpg as asyncpg_dialect
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 def _plan_state_line(state: dict) -> str:
@@ -127,6 +142,54 @@ async def _measure_sql(session, sql: str, values: list, executions: int) -> dict
     reported = _percentiles(durations)
     reported["prepared_plans"] = await _prepared_plan_state(session)
     return reported
+
+
+async def _retrieval_counters(session, form: str) -> dict:
+    """The plan counters of the ranking statement of **one** form.
+
+    ``pg_prepared_statements`` holds the plan cache of the session.
+    The ranking statement is the one whose text holds the **distance
+    operator** (``<=>``): the readiness aggregate never looks at the
+    dimension, and the compatibility check of the empty-ranking branch
+    does but does not rank.  The two forms are told apart by the cast:
+    the statement of before the correction casts a **text** parameter
+    (``::VARCHAR AS VECTOR``) and the statement of after it does not.
+    """
+    rows = (
+        await session.execute(
+            text(
+                "SELECT name, generic_plans, custom_plans, statement "
+                "FROM pg_prepared_statements ORDER BY name"
+            )
+        )
+    ).all()
+    entries = []
+    for row in rows:
+        statement = row.statement or ""
+        if "vector_dims" not in statement or "<=>" not in statement:
+            continue
+        is_before = "::VARCHAR AS VECTOR" in statement
+        if (form == "before") != is_before:
+            continue
+        entries.append(
+            {
+                "name": row.name,
+                "generic_plans": row.generic_plans,
+                "custom_plans": row.custom_plans,
+            }
+        )
+    generic = sum(entry["generic_plans"] for entry in entries)
+    custom = sum(entry["custom_plans"] for entry in entries)
+    if generic == 0 and custom == 0:
+        state = "unknown"
+    else:
+        state = "generic" if generic >= custom else "custom"
+    return {
+        "plan_state": state,
+        "generic_plans": generic,
+        "custom_plans": custom,
+        "statements": entries,
+    }
 
 
 def _plan_shape(plan: dict) -> list:
@@ -207,7 +270,8 @@ async def main() -> None:
     sql, values = _compile(statement)
 
     # ---- 1. the production statement, execution by execution -----------
-    print("=== 1. the production statement through the route, execution by execution ===")
+    print("=== 1. the production statement through the exact ranking helper, "
+          "execution by execution ===")
     async with SessionLocal() as session:
         durations = []
         timeline = []
@@ -238,7 +302,14 @@ async def main() -> None:
               f"{_plan_state_line(await _prepared_plan_state(session))}")
         print()
     report["execution_timeline"] = timeline
-    report["measured_after_warmup"] = reported
+    report["measured_exact_ranking_helper"] = {
+        "measured_layer": (
+            "the exact ranking helper in isolation: one ranking statement, "
+            "no readiness aggregate.  This is NOT the retrieval path and "
+            "NOT the endpoint."
+        ),
+        **reported,
+    }
 
     # ---- 2. the plans --------------------------------------------------
     print("=== 2. the two plans of the production statement ===")
@@ -343,48 +414,138 @@ async def main() -> None:
     )
     print()
 
-    # ---- 3b. the statement of before the correction --------------------
-    print("=== 3b. the statement of BEFORE the correction (the vectors as text) ===")
+    # ---- 4. the controlled before/after comparison ----------------------
+    #
+    # Both forms are measured through the **same** application retrieval
+    # layer -- the readiness aggregate, the decision of the rollout and
+    # the retrieval helper the route then takes -- so that the two
+    # numbers differ only in the declared type of the two vector
+    # parameters.
+    #
+    # The executions are **interleaved** on **one** connection, in
+    # **one** session, with the same data, the same statistics and the
+    # same warm cache, so that the drift of the machine cannot be
+    # mistaken for a difference between the forms.
+    print("=== 4. the controlled before/after comparison, through the SAME "
+          "retrieval layer ===")
     import app.api.v1.search as search_module
     import app.vector.exact as exact_module
 
     original_builder = exact_module.build_exact_rank_statement
     original_route_builder = search_module.build_exact_rank_statement
 
-    def patched(tenant_id, profile_id, query_vector, dimensions, k):
-        return build_previous_rank_statement(
+    # The builder dispatches on a switch, so that the two forms can be
+    # interleaved on the same connection: each form has its own text,
+    # and therefore its own prepared statement and its own plan cache
+    # entry, but both live in the same session.
+    current_form = {"which": "after"}
+
+    def dispatching_builder(tenant_id, profile_id, query_vector, dimensions, k):
+        if current_form["which"] == "before":
+            return build_previous_rank_statement(
+                tenant_id, profile_id, query_vector, dimensions, k
+            )
+        return original_builder(
             tenant_id, profile_id, query_vector, dimensions, k
         )
 
-    exact_module.build_exact_rank_statement = patched
-    search_module.build_exact_rank_statement = patched
+    exact_module.build_exact_rank_statement = dispatching_builder
+    search_module.build_exact_rank_statement = dispatching_builder
+    forms = ("after", "before")
+    comparison = {
+        "measured_layer": (
+            "the database retrieval path of the application: the readiness "
+            "aggregate, the decision of the rollout and the retrieval "
+            "helper the route then takes (the same layer for both forms). "
+            "NOT the endpoint: the embedding call, the validation before "
+            "the database work, the HTTP/ASGI/authentication overhead and "
+            "the response serialization are outside it, and the full "
+            "endpoint latency is not measured."
+        ),
+        "connection_policy": (
+            "one connection, one session, for both forms; the executions "
+            "are interleaved (one execution of each form per round)"
+        ),
+        "warmup_executions": WARMUP_EXECUTIONS,
+        "measured_executions": args.executions,
+        "forms": {},
+    }
     try:
-        async with SessionLocal() as previous_session:
-            await previous_session.execute(text("SET plan_cache_mode = auto"))
-            call = _route_call(
-                previous_session, tenant, vector, profile, args.limit
-            )
-            previous_samples = []
+        async with SessionLocal() as compare_session:
+            await compare_session.execute(text("SET plan_cache_mode = auto"))
+
+            # The warm-ups: at least 8 of each form, interleaved.  They
+            # warm the page cache and push both prepared statements
+            # past the custom-plan threshold.
             for _ in range(WARMUP_EXECUTIONS):
-                await call()
+                for form in forms:
+                    current_form["which"] = form
+                    await _route_call(
+                        compare_session, tenant, vector, profile, args.limit
+                    )()
+
+            before_counters = {
+                form: await _retrieval_counters(compare_session, form)
+                for form in forms
+            }
+
+            samples = {form: [] for form in forms}
+            statement_counts = {form: [] for form in forms}
             for _ in range(args.executions):
-                started = time.perf_counter()
-                await call()
-                previous_samples.append((time.perf_counter() - started) * 1000.0)
-            previous = _percentiles(previous_samples)
-            previous["prepared_plans"] = await _prepared_plan_state(previous_session)
-        print("  the complete route with the statement of before the correction:")
-        print(f"      p50 {previous['p50_ms']} ms   p95 {previous['p95_ms']} ms   "
-              f"min {previous['min_ms']} ms   max {previous['max_ms']} ms   "
-              f"{_plan_state_line(previous['prepared_plans'])}")
+                for form in forms:
+                    current_form["which"] = form
+                    counter = Counter(engine)
+                    with counter:
+                        started = time.perf_counter()
+                        await _route_call(
+                            compare_session, tenant, vector, profile, args.limit
+                        )()
+                        elapsed = (time.perf_counter() - started) * 1000.0
+                    samples[form].append(elapsed)
+                    statement_counts[form].append(counter.count)
+
+            after_counters = {
+                form: await _retrieval_counters(compare_session, form)
+                for form in forms
+            }
     finally:
         exact_module.build_exact_rank_statement = original_builder
         search_module.build_exact_rank_statement = original_route_builder
-    report["previous_statement"] = previous
+
+    for form in forms:
+        statistics = _percentiles(samples[form])
+        statistics["raw_samples_ms"] = [round(value, 3) for value in samples[form]]
+        statistics["statements_per_execution"] = sorted(set(statement_counts[form]))
+        statistics["plan_counters_before_measurement"] = before_counters[form]
+        statistics["plan_counters_after_measurement"] = after_counters[form]
+        statistics["plan_state"] = after_counters[form]["plan_state"]
+        statistics["generic_plans_during_measurement"] = (
+            after_counters[form]["generic_plans"] - before_counters[form]["generic_plans"]
+        )
+        statistics["custom_plans_during_measurement"] = (
+            after_counters[form]["custom_plans"] - before_counters[form]["custom_plans"]
+        )
+        comparison["forms"][form] = statistics
+
+    report["before_after_comparison"] = comparison
+    for form in forms:
+        statistics = comparison["forms"][form]
+        print(f"  {form} the correction:")
+        print(f"      p50 {statistics['p50_ms']} ms   p95 {statistics['p95_ms']} ms   "
+              f"min {statistics['min_ms']} ms   max {statistics['max_ms']} ms   "
+              f"samples {statistics['samples']}")
+        print(f"      plan_state={statistics['plan_state']} "
+              f"generic_plans={statistics['generic_plans_during_measurement']} "
+              f"custom_plans={statistics['custom_plans_during_measurement']} "
+              f"(during the measured executions)")
+        print(f"      statements per execution: {statistics['statements_per_execution']}")
+    after_p50 = comparison["forms"]["after"]["p50_ms"]
+    before_p50 = comparison["forms"]["before"]["p50_ms"]
+    print(f"      ratio (p50): {before_p50 / after_p50:.2f}")
     print()
 
-    # ---- 4. a targeted mitigation --------------------------------------
-    print("=== 4. a targeted mitigation: plan_cache_mode, scoped to the session ===")
+    # ---- 5. a targeted mitigation --------------------------------------
+    print("=== 5. a targeted mitigation: plan_cache_mode, scoped to the session ===")
     async with SessionLocal() as session:
         await session.execute(text("SET plan_cache_mode = auto"))
         baseline = await _measure_sql(session, sql, values, args.executions)

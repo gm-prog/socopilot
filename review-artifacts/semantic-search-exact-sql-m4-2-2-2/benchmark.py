@@ -8,15 +8,33 @@ All three measurements use the **production code**: the helpers of
 ``AsyncSession`` on ``postgresql+asyncpg`` against a disposable
 PostgreSQL with pgvector.
 
-``route``    the whole request: the readiness aggregate, the decision of
-             the rollout, and the retrieval path the route then takes.
-             This is what a client waits for.
+``route``    the **database retrieval path**: the readiness aggregate,
+             the decision of the rollout, and the retrieval helper the
+             route then takes.  It is *not* the endpoint and *not* the
+             end-to-end latency of a request -- see "What it does not
+             measure" below.
 ``legacy``   the legacy path in isolation: the JSONB column of the tenant
              is read into the process, the cosine similarity is computed
              there, and the metadata of every result is fetched with its
              own statement (the N+1).
 ``exact``    the exact SQL path in isolation: one statement ranks the
              tenant and returns the metadata with the ranking.
+
+What it does **not** measure
+----------------------------
+The ``route`` block is the **database retrieval path**, not a request.
+The following are **outside** this harness and are **not** measured
+here, and no number in this file should be read as a claim about them:
+
+* the embedding call and the latency of the embedding provider
+  (``embed_query()``);
+* the profile validation that happens **before** the database work;
+* the HTTP/ASGI overhead, the authentication and the dependency
+  resolution;
+* the response serialization and the network.
+
+The **full endpoint / end-to-end latency** of a request is therefore
+**not measured** by this harness, and is not estimated anywhere either.
 
 For every scale and every scenario it records
 
@@ -912,8 +930,15 @@ def _exact_call(session, tenant_id, vector, profile_id, dimensions, limit):
 
 
 def _route_call(session, tenant_id, vector, profile_id, limit):
-    """The whole request: the readiness aggregate, the decision of the
-    rollout and the retrieval path the route then takes."""
+    """The **database retrieval path**: the readiness aggregate, the
+    decision of the rollout and the retrieval helper the route then
+    takes.
+
+    This is *not* the endpoint and *not* the end-to-end latency of a
+    request: the embedding call, the profile validation that happens
+    before the database work, the HTTP/ASGI/authentication overhead
+    and the response serialization are all outside it.
+    """
     from app.api.v1.search import _exact_sql_search, _legacy_search
     from app.vector.exact import (
         build_readiness_statement,
@@ -1051,14 +1076,28 @@ def _protocol() -> dict:
     """
     return {
         "measured_path": (
-            "the complete route: the readiness aggregate, the rollout "
-            "decision and the retrieval path the route then takes, "
-            "through the real AsyncSession over postgresql+asyncpg"
+            "the DATABASE RETRIEVAL PATH: the readiness aggregate, the "
+            "rollout decision and the retrieval helper the route then "
+            "takes, through the real AsyncSession over "
+            "postgresql+asyncpg.  This is NOT the endpoint and NOT the "
+            "end-to-end latency of a request: it does not include the "
+            "embedding call and the provider's latency, the profile "
+            "validation that happens before the database work, the "
+            "HTTP/ASGI/authentication/dependency overhead, nor the "
+            "response serialization and the network.  The full "
+            "endpoint latency is NOT measured by this harness."
         ),
         "helper_path": (
             "the exact ranking helper in isolation: one ranking "
             "statement, no readiness aggregate -- it is published next "
-            "to the route and is never confused with it"
+            "to the retrieval path and is never confused with it"
+        ),
+        "not_measured": (
+            "the full endpoint / end-to-end latency of a request: the "
+            "embedding call and the provider's latency, the profile "
+            "validation before the database work, the HTTP/ASGI/"
+            "authentication/dependency overhead, and the response "
+            "serialization and the network are all outside this harness"
         ),
         "warmup_executions": WARMUP_EXECUTIONS,
         "measured_executions": MIN_SAMPLES_FOR_PERCENTILE,
@@ -1163,15 +1202,19 @@ async def run(out_path: Path, plans_dir: Path | None) -> None:
                     # the numbers for a cold-cache measurement.
                     await _warm_cache(session, tenant_id, profile_id)
 
-                    # The complete route: the readiness aggregate, the
-                    # decision of the rollout and the retrieval path the
-                    # route then takes.  This is what a client waits
-                    # for, and it is the number that is published.
+                    # The **database retrieval path**: the readiness
+                    # aggregate, the decision of the rollout and the
+                    # retrieval helper the route then takes.  It is NOT
+                    # the endpoint and NOT what a client waits for --
+                    # the embedding call, the validation before the
+                    # database work, the HTTP/ASGI/authentication
+                    # overhead and the response serialization are all
+                    # outside it.  This is the number that is published.
                     route = await _measure(
                         _route_call(session, tenant_id, vector, profile_id, limit),
                         engine,
                         ROUTE_REPEATS.get(total, repeats),
-                        label="complete route (readiness + the chosen path)",
+                        label="database retrieval path (readiness + the chosen path)",
                         plan_state=lambda: _prepared_plan_state(session),
                     )
 
@@ -1231,7 +1274,7 @@ async def run(out_path: Path, plans_dir: Path | None) -> None:
                         ),
                         engine,
                         ROUTE_REPEATS.get(total, repeats),
-                        label="complete route, custom plan (measurement session only)",
+                        label="database retrieval path, custom plan (measurement session only)",
                         plan_state=lambda: _prepared_plan_state(custom_session),
                     )
                     exact_custom = await _measure(

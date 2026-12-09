@@ -1,4 +1,4 @@
-"""The cause of the generic-plan regression, measured in one session.
+"""The cause of the generic-plan regression, isolated.
 
 The finding of §8 of ``EVIDENCE.md`` is that the statement bound the two
 vectors as **text** parameters and cast them to ``vector``, and that the
@@ -24,6 +24,15 @@ mistaken for a difference between the forms.  Every form is warmed up
 first, which also pushes PostgreSQL past the threshold of the custom
 plan, so that the measured executions run with the **generic** plan --
 the plan a long-lived pooled connection uses.
+
+**What this probe is, and what it is not.** It measures the
+**statement** -- not the retrieval path, and not the endpoint -- and it
+runs the five forms on **five different connections**. It therefore
+**isolates the parameter type**, and it is **not** the before/after
+comparison of the application: a same-session comparison of the two
+forms of the statement is the job of ``probe_application_plan.py``
+(§8.3.1 of ``EVIDENCE.md``), which runs both forms through the **same**
+retrieval layer, on **one** connection, interleaved.
 
 The report is written to ``plans/root-cause-probe.json``.
 

@@ -46,10 +46,10 @@ def main() -> None:
     path = Path(sys.argv[1] if len(sys.argv) > 1 else "benchmark-results.json")
     data = json.loads(path.read_text())
 
-    print("### Table 1 — the skewed scenario, the complete route\n")
+    print("### Table 1 — the skewed scenario, the database retrieval path\n")
     print(
-        "| rows | limit | path | route p50 | route p95 | route min | route max | "
-        "samples | plan state | route stmts | route RSS growth |"
+        "| rows | limit | path | p50 | p95 | min | max | "
+        "samples | plan state | path stmts | path RSS growth |"
     )
     print("|---|---|---|---|---|---|---|---|---|---|---|")
     for scenario in data["scenarios"]:
@@ -66,7 +66,7 @@ def main() -> None:
                 f"{route['statements']} | {_mib(route['rss_growth_bytes'])} |"
             )
 
-    print("\n### Table 2 — the skewed scenario, the helpers next to the route\n")
+    print("\n### Table 2 — the skewed scenario, the helpers next to the retrieval path\n")
     print(
         "| rows | limit | legacy p50 | exact p50 | exact p95 | exact min | exact max | "
         "exact samples | legacy stmts | exact stmts | legacy RSS growth | exact RSS growth |"
@@ -91,9 +91,9 @@ def main() -> None:
 
     print("\n### Table 3 — the plan states, measured separately\n")
     print(
-        "| rows | scenario | limit | route p50 (the plan the connection chose) | "
-        "route p50 (custom plan) | exact p50 (the plan the connection chose) | "
-        "exact p50 (custom plan) |"
+        "| rows | scenario | limit | retrieval-path p50 (the plan the connection chose) | "
+        "retrieval-path p50 (custom plan) | ranking-helper p50 (the plan the connection chose) | "
+        "ranking-helper p50 (custom plan) |"
     )
     print("|---|---|---|---|---|---|---|")
     for scenario in data["scenarios"]:
@@ -113,9 +113,9 @@ def main() -> None:
 
     print("\n### Table 4 — the other scenarios\n")
     print(
-        "| rows | scenario | limit | path | route p50 | route p95 | samples | "
-        "route stmts | route RSS growth | legacy p50 | exact p50 | the route's answer "
-        "== the answer of the path it chose |"
+        "| rows | scenario | limit | path | p50 | p95 | samples | "
+        "path stmts | path RSS growth | legacy p50 | ranking-helper p50 | the "
+        "retrieval path's answer == the answer of the path it chose |"
     )
     print("|---|---|---|---|---|---|---|---|---|---|---|---|")
     for scenario in data["scenarios"]:

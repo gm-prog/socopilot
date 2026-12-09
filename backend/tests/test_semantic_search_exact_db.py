@@ -311,6 +311,10 @@ class _Recorder:
                 kinds.append("readiness")
             elif "<=>" in statement:
                 kinds.append("exact_rank")
+            elif "vector_dims" in statement:
+                # The compatibility check of the empty-ranking branch:
+                # it counts the comparable rows of the tenant.
+                kinds.append("compatibility_check")
             elif "FROM alert_embeddings" in statement:
                 kinds.append("legacy_embeddings")
             elif "FROM normalized_alerts" in statement:
@@ -1031,6 +1035,12 @@ async def test_the_exact_path_issues_a_constant_number_of_statements(
 
     This is the no-N+1 proof: the metadata of the alerts travels with
     the ranking, so there is no second statement per result.
+
+    The count of **two** is the count of the ordinary **result-bearing**
+    path: the readiness aggregate and the ranking.  It is *not* the
+    count of every possible outcome of the exact path -- the
+    empty-ranking branch asks one more question, and the next test
+    pins that.
     """
     tenant = seeded["tenants"]["many"]
     recorder = _Recorder()
@@ -1040,6 +1050,84 @@ async def test_the_exact_path_issues_a_constant_number_of_statements(
     assert resp.status_code == 200, resp.text
     assert len(resp.json()["results"]) == limit
     assert recorder.kinds == ["readiness", "exact_rank"], recorder.kinds
+
+
+async def test_the_empty_ranking_branch_asks_one_more_question(
+    monkeypatch, seeded, async_client_factory, sync_session
+):
+    """The two-statement claim is about the **result-bearing** path.
+
+    When the ranking returns no row, the exact path cannot tell
+    "the tenant holds no comparable vector at all" from "the tenant
+    holds comparable vectors, but none of their alerts matched".
+    The two are different answers (``index_not_ready`` and
+    ``no_matches``), so the branch asks one more question -- and that
+    question needs its own statement.
+
+    The branch changes **no** response semantics: it does not invent a
+    score, and it does not change the status of the result-bearing
+    path.
+    """
+    from app.db.models.alert_embedding import AlertEmbedding
+    from app.db.models.normalized_alert import NormalizedAlert
+    from app.db.models.tenant import Tenant
+
+    profile = _profile()
+    # A tenant of its own, so that the shared fixture is not disturbed.
+    tenant = uuid4()
+    sync_session.add(Tenant(id=tenant, name=f"stageb-orphan-{tenant.hex[:8]}"))
+    # An alert of *another* tenant, with no embedding of its own.
+    foreign_alert = uuid4()
+    sync_session.add(
+        NormalizedAlert(
+            id=foreign_alert,
+            tenant_id=seeded["tenants"]["full"],
+            fingerprint=f"fp-{foreign_alert.hex}",
+            time_bucket="stageb",
+            source="firewall",
+            title="orphan foreign alert",
+            severity="medium",
+            status="NORMALIZED",
+            detected_at=datetime.now(UTC),
+            normalized_payload={},
+            lifecycle_state="new",
+            tags=[],
+        )
+    )
+    sync_session.flush()
+    # One row of the current profile, fully converted -- so that the
+    # readiness aggregate sends the tenant to the exact path -- but
+    # pointing at the alert of *another* tenant, so that the join of
+    # the ranking finds nothing.
+    sync_session.add(
+        AlertEmbedding(
+            id=uuid4(),
+            tenant_id=tenant,
+            alert_id=foreign_alert,
+            model_name=profile.profile_id,
+            vector=list(QUERY),
+            embedding_v=list(QUERY),
+        )
+    )
+    sync_session.commit()
+
+    recorder = _Recorder()
+    resp = await async_client_factory(monkeypatch, tenant, limit=10, recorder=recorder)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["results"] == []
+    assert body["status"] == "no_matches"
+
+    # Three statements: the readiness aggregate, the ranking, and the
+    # compatibility check of the empty-ranking branch.
+    assert recorder.kinds == [
+        "readiness",
+        "exact_rank",
+        "compatibility_check",
+    ], recorder.kinds
+    # The third statement is the compatibility check, and it asks the
+    # question of the compatibility.
+    assert "vector_dims" in recorder.statements[2], recorder.statements[2]
 
 
 async def test_the_exact_path_does_not_read_the_vector_column_into_python(

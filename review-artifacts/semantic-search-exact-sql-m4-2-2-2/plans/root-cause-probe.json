@@ -8,10 +8,10 @@
   "measurement": "interleaved: one execution of each form per round, one connection per form, each form warmed up first so that the measured executions run with the generic plan",
   "forms": {
     "both vectors as text parameters (the form of before the correction)": {
-      "p50_ms": 942.772,
-      "p95_ms": 1101.403,
-      "min_ms": 895.351,
-      "max_ms": 1199.154,
+      "p50_ms": 950.022,
+      "p95_ms": 1082.257,
+      "min_ms": 903.355,
+      "max_ms": 1110.934,
       "samples": 30,
       "plan_state": "generic",
       "prepared_plans": {
@@ -116,10 +116,10 @@
       }
     },
     "only the query vector as a text parameter": {
-      "p50_ms": 818.106,
-      "p95_ms": 964.644,
-      "min_ms": 781.523,
-      "max_ms": 991.933,
+      "p50_ms": 835.008,
+      "p95_ms": 917.894,
+      "min_ms": 781.076,
+      "max_ms": 989.7,
       "samples": 30,
       "plan_state": "generic",
       "prepared_plans": {
@@ -146,10 +146,10 @@
       }
     },
     "only the zero vector as a text parameter": {
-      "p50_ms": 208.464,
-      "p95_ms": 278.488,
-      "min_ms": 191.915,
-      "max_ms": 334.273,
+      "p50_ms": 210.476,
+      "p95_ms": 275.074,
+      "min_ms": 194.894,
+      "max_ms": 279.441,
       "samples": 30,
       "plan_state": "generic",
       "prepared_plans": {
@@ -176,10 +176,10 @@
       }
     },
     "both vectors as literals": {
-      "p50_ms": 83.765,
-      "p95_ms": 116.411,
-      "min_ms": 78.557,
-      "max_ms": 125.276,
+      "p50_ms": 85.51,
+      "p95_ms": 111.621,
+      "min_ms": 81.7,
+      "max_ms": 124.772,
       "samples": 30,
       "plan_state": "generic",
       "prepared_plans": {
@@ -206,10 +206,10 @@
       }
     },
     "both vectors as vector parameters (the production form)": {
-      "p50_ms": 87.828,
-      "p95_ms": 111.876,
-      "min_ms": 81.652,
-      "max_ms": 129.865,
+      "p50_ms": 87.889,
+      "p95_ms": 115.275,
+      "min_ms": 83.997,
+      "max_ms": 132.979,
       "samples": 30,
       "plan_state": "generic",
       "prepared_plans": {

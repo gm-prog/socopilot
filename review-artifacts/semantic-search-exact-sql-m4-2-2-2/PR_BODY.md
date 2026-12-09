@@ -2,19 +2,25 @@
 
 **Base:** `70f96ed53ea680641152bad76cc86498d5b45db4` (Stage A / PR #22, merged)
 **Target:** `fix/enrichment-outbox-recovery-20261108` (unchanged by this stage)
+**Head of this pull request:** `0820c67ddbe43f893d3091613766c7cf97547169`
+**Hosted CI of that head:** run **`48345826051`** (run number **94**) — **success**
 
 > **This pull request was corrected by an independent review on
-> 2026-12-09.** The first version of its evidence was wrong; the
-> correction is described in §"The correction" below. The pull request
-> is kept in **draft** until the review is finished.
+> 2026-12-09, and corrected again by a second independent review on
+> 2026-12-09.** The corrections are described in §"The correction"
+> below. Every number was regenerated from a measurement — no number
+> was edited by hand. The pull request is kept in **draft**.
 
 ---
 
 ## The correction
 
-The review reproduced the Stage B evidence independently and found three
-problems. All three are fixed, and **every number was regenerated from
-a measurement** — no number was edited by hand.
+The review reproduced the Stage B evidence independently, found that
+it was not reproducible, and found three problems in it. All three
+were fixed. A **second** review then found three *further* problems in
+the first correction — an invalid before/after comparison, an
+over-stated measurement scope, and a two-statement claim that was
+generalised past what it proves. Those are corrected too.
 
 1. **The p95 was not a percentile.** The old formula selected an
    *index* (`ordered[int(n * 0.95) - 1]`); with two samples it
@@ -30,24 +36,97 @@ a measurement** — no number was edited by hand.
    performs **8 warm-ups and 30 measured executions** on the **same
    connection**, the page cache is labelled **warm**, and the plan
    state of the measured executions is read from
-   `pg_prepared_statements` and recorded **per block**. The complete
-   route and the ranking helper are measured and published separately.
+   `pg_prepared_statements` and recorded **per block**.
 3. **The statement bound the vectors as text — a ten-fold regression.**
    The query vector and the zero vector travelled as text parameters
    that the statement cast to `vector`. The custom plan folds the cast
    into a constant; the **generic** plan — the plan a long-lived pooled
-   connection uses — evaluated it **once per row**, and the route went
-   from 87 ms to 881 ms. The two vector parameters are now declared
-   with the `vector` type, so the database parses them once per
-   execution. Measured in the **same session**, on the same connection
-   and with the same data, the statement of before the correction takes
-   **918.7 ms** and the statement of after it **91.2 ms** — a ratio of
-   **10.1**. The operators, the branches and the results are unchanged.
-   The query vector travels as byte for byte the same text as before;
-   the zero vector travels as the same **vector** in a different text
-   (`[0,0,0,0,0]` became `[0.0,0.0,0.0,0.0,0.0]`), and the database
-   itself is asked to confirm the equality. Four new tests pin the
-   correction.
+   connection uses — evaluated it **once per row**. The two vector
+   parameters are now declared with the `vector` type, so the database
+   parses them once per execution. The operators, the branches and the
+   results are unchanged. The query vector travels as byte for byte the
+   same text as before; the zero vector travels as the same **vector**
+   in a different text (`[0,0,0,0,0]` became `[0.0,0.0,0.0,0.0,0.0]`),
+   and the database itself is asked to confirm the equality.
+
+### The second correction
+
+4. **The before/after comparison was invalid, and the ratio it
+   published was not proved by it.** The first correction compared the
+   statement of *before* the change, measured through the **database
+   retrieval path**, with the statement of *after* it, measured through
+   the **ranking helper alone**. The two numbers came from two
+   **different layers**, so the ratio was not apples-to-apples, and the
+   **10.1×** it published is **withdrawn**.
+
+   The comparison has been redone through **one** layer, on **one**
+   connection, in **one** session, **interleaved** — one execution of
+   each form per round, **8 warm-ups** and **30 measured executions**
+   each, same tenant, same statistics, same warm cache. Both forms ran
+   their measured executions on the **generic** plan (30 generic / 0
+   custom plans each), and both issued **two** statements per
+   execution:
+
+   | the form of the statement, through the **database retrieval path**, 10 000 rows | p50 | p95 | min | max |
+   |---|---|---|---|---|
+   | **before** the correction (the vectors as text) | **1 001.657 ms** | 1 134.521 ms | 925.075 ms | 1 187.983 ms |
+   | **after** the correction (the vectors as vectors) | **104.519 ms** | 118.204 ms | 92.208 ms | 143.097 ms |
+
+   The ratio of the two p50 is **9.58×**, and it is now a ratio of the
+   two forms of the **same statement through the same layer**. It is
+   **not** the ratio of the endpoint, and it is **not** the ratio of the
+   separate five-form root-cause experiment (which used one connection
+   per form and therefore cannot support a same-session comparison).
+   The raw samples are in
+   `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/application-plan-probe.json`,
+   and the table above is **rendered from that file** by
+   `render_probe_comparison.py` — it is never typed by hand.
+5. **The benchmark scope was over-stated.** The harness measures the
+   **database retrieval path** — the readiness aggregate, the rollout
+   decision and the retrieval helper the route then takes. It does
+   **not** measure the endpoint. The embedding call, the validation
+   before the database work, the HTTP/ASGI/authentication overhead and
+   the response serialization are all outside it, and the **full
+   endpoint / end-to-end latency is neither measured nor estimated**.
+   Three latencies are now kept apart everywhere:
+   * the **exact ranking helper** latency (one statement);
+   * the **database retrieval path** latency (the measured scope);
+   * the **full endpoint / end-to-end** latency — **not measured**.
+6. **The two-statement claim was generalised past what it proves.** The
+   ordinary **result-bearing** exact retrieval issues **two**
+   statements on the route (one readiness aggregate, one ranking). The
+   **empty-ranking** branch asks **one more question** — a compatibility
+   check that tells *"the tenant holds no comparable vector"*
+   (`index_not_ready`) apart from *"comparable vectors, but no alert
+   matched"* (`no_matches`) — so that branch issues **three**. The
+   branch changes **no** response semantics, and a new regression test
+   pins both the third statement and the `no_matches` status.
+
+### The local environment observation
+
+The whole backend without a database fails **one** test in this
+sandbox (`test_openapi_health_contract.py`). The first correction
+called it "pre-existing" on the strength of a claim about the base
+commit; the second review required a **pinned base-versus-head
+reproduction with logs** before that word may be used. It now exists:
+
+* `reproduce_base_vs_head.sh` runs the test at the pinned base
+  `70f96ed` and at the head, in the same environment;
+* the transcripts are saved in
+  `review-artifacts/semantic-search-exact-sql-m4-2-2-2/base-vs-head/`
+  (`base.txt`, `head.txt`, `environment.txt`, `comparison.txt`);
+* **both** sides fail **identically** —
+  `/api/v1/health should have exactly one GET route; found 0` — so the
+  failure is **not** caused by this pull request;
+* the **cause** is the sandbox's **FastAPI 0.166.0**, which is
+  **outside** the range the repository pins
+  (`fastapi>=0.115.0,<0.136.0` in `backend/requirements.txt`). The
+  newer FastAPI keeps the routes of an included router behind a lazy
+  `_IncludedRouter`; the application carries a compatibility patch for
+  exactly that class, the *test* does not.
+
+The hosted CI installs the pinned requirements, and there the backend
+suite is green.
 
 Nothing else was touched: not the tenant fence, not the authorisation,
 not the profile provenance, not the fallback rule, not the zero-vector
@@ -137,6 +216,7 @@ route and the synchronous `VectorStore.semantic_search()` cannot drift apart.
 | no fixed dimension | the column stays `VECTOR` without a dimension constraint |
 | no hybrid result | a tenant is served by **one** path, never by a mixture of the two |
 | no change to `normalized_alerts.embedding` | the fixed-384 HNSW index and its column are untouched |
+| the `OFFSET 0` fence is **kept**, not removed | the interleaved measurement does **not** show a latency benefit; the fence is a **structural** guarantee that the planner may not pull the sub-select up. The source comment and the evidence say exactly that, and claim no measured speed-up. |
 
 ## Evidence
 
@@ -147,11 +227,11 @@ and their transcripts — is in
 
 In short:
 
-* **29 tests** against a **real PostgreSQL with pgvector**
+* **30 tests** against a **real PostgreSQL with pgvector**
   (`backend/tests/test_semantic_search_exact_db.py`), through the real ASGI
   application on a real `AsyncSession` over `postgresql+asyncpg` — a mocked
-  session would prove nothing about the SQL. Passed against **pgvector 0.6.2
-  and 0.8.0**.
+  session would prove nothing about the SQL. The suite has been run against
+  **pgvector 0.6.2 and 0.8.0**.
 * the **parity with the legacy path is exact**: the same order, the same
   rounded scores, on vectors chosen so that every component is exactly
   representable as a float32.
@@ -162,17 +242,19 @@ In short:
   rule and the corresponding test fails. The implementation is restored
   after every control, and a control whose patch does not apply is reported
   as *inconclusive*, never as a pass.
-* the **benchmark** measures the production code — the complete route and
-  the ranking helper, separately — at 1 000 / 10 000 / 50 000 / 120 000
-  rows: the p50, the p95, the minimum, the maximum, the sample count, the
-  number of statements, the payload size, the growth of the resident
-  memory, the plan state and the parity — with the
+* the **benchmark** measures the production code, and its scope is the
+  **database retrieval path** — *not* the endpoint — at 1 000 / 10 000 /
+  50 000 / 120 000 rows: the p50, the p95, the minimum, the maximum, the
+  sample count, the number of statements, the payload size, the growth of
+  the resident memory, the plan state and the parity — with the
   `EXPLAIN (ANALYZE, BUFFERS)` plans stored next to the numbers.
   Every block performs **8 warm-ups and 30 measured executions** on the
   same connection, with a warm page cache.
-* the **statement count does not depend on the limit**: the exact path
-  issues **one** statement, the route issues **two** for a fully converted
-  tenant, and the legacy path issues `1 + 3 × limit`.
+* the **statement count does not depend on the limit**: the exact ranking
+  path issues **one** statement and the route issues **two** for a fully
+  converted tenant **on the result-bearing path**; the **empty-ranking
+  branch asks one more question** and issues **three**; and the legacy
+  path issues `1 + 3 × limit`.
 * the **memory of the process does not grow**: the exact path's growth of
   the resident memory is **0 bytes** in every single measurement — the
   vectors never travel to the process.
@@ -190,13 +272,35 @@ In short:
   three forms of the inner sub-select are within the noise of each
   other in an *interleaved* measurement — and it is a structural
   guarantee that the planner may not pull the sub-select up.
-* the **hosted CI run of this pull request**: run **48343184383** (run number
-  92) of the head `a8478ea` is **green** — the job `Backend tests (3.12)`
-  succeeded, and the fail-closed Stage B gate reports
-  **`29 passed; skipped=0; collected=29`**. The gate rejects a skip, so
-  that number means that the suite **ran** on the hosted service. The
-  documentation-only commit on top of that head has its own green run
-  (**48344497526**) with the same gate result.
+* the **hosted CI run of this pull request**: run **`48345826051`** (run
+  number **94**) of the head **`0820c67`** is **success** — the job
+  `Backend tests (3.12)` succeeded, and the fail-closed Stage B gate
+  reports **`30 passed; skipped=0; collected=30`**. The gate rejects a
+  skip, so that number means that the suite **ran** on the hosted
+  service. The three runs of the pull request are:
+
+  | run number | run id | head | conclusion |
+  |---|---|---|---|
+  | 92 | `48343184383` | `a8478ea3c21f36de9ad00fabdec931f8875684bb` | success |
+  | 93 | `48344497526` | `636493263e3a59cc031575670f7ca6362b82f7ba` | success |
+  | **94** | **`48345826051`** | **`0820c67ddbe43f893d3091613766c7cf97547169`** | **success** |
+
+  Run #92 carries the implementation correction; runs #93 and #94 are the
+  **two documentation-only commits** on top of it.
+
+## The scope of every published latency
+
+| Latency | Published? |
+|---|---|
+| the **exact ranking helper** (one statement, in isolation) | **yes** — separately, and labelled |
+| the **database retrieval path** (readiness + rollout decision + retrieval) | **yes** — this is the scope of the benchmark and of the before/after comparison |
+| the **full endpoint / end-to-end** (embedding call, request validation, HTTP/ASGI/authentication, response serialization) | **no — neither measured nor estimated** |
+
+The numbers are the numbers of the **sandbox** (two cores, PostgreSQL
+16.2, pgvector 0.8.0), of a **warm cache**, and of a **single
+connection**. The hosted service is PostgreSQL 16.16, and its
+**pgvector version was not queried**, so no version parity with the
+sandbox is claimed.
 
 ## The CI gate
 

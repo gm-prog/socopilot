@@ -86,8 +86,10 @@ things were wrong with that:
   (the values unknown) afterwards. The two plans did **not** cost the
   same — see §8. A measurement that mixes them measures neither.
 * **The headline was the helper, not the route.** The tables mixed the
-  ranking helper (one statement) with the complete route (the readiness
+  ranking helper (one statement) with the retrieval path (the readiness
   aggregate plus the path), and the two were not always separated.
+  They are now separated everywhere, and §6.1 states what the harness
+  does **not** measure: the full endpoint and end-to-end latency.
 
 The corrected protocol is in §6. Every block now performs **8 warm-ups
 and 30 measured executions** on the **same connection**, and the plan
@@ -107,8 +109,14 @@ uses — the parameter is unknown at planning time, the cast is no longer
 constant, and PostgreSQL parses the text of the query vector **again for
 every row of the tenant**.
 
+Measured through the **database retrieval path**, on one connection, in
+one session and interleaved (§8.3.1), the form of before the
+correction costs a p50 of **1 001.657 ms** and the form of after it a
+p50 of **104.519 ms** — a ratio of **9.58×**.
+
 This was a defect in the code of the very pull request under review, so
-it was **fixed** (§8.3), with a targeted change and **four** new tests.
+it was **fixed** (§8.3), with a targeted change and **four** new tests
+(a fifth was added later, §4.1.2).
 The operators, the branches and therefore the results are unchanged;
 only the *declared type* of two parameters changed.
 
@@ -148,7 +156,13 @@ hand-written number.
 | `benchmark-results.json` | the raw result of the last complete run of the harness |
 | `render_evidence_tables.py` | renders the tables of §7 **from** `benchmark-results.json`, so that a table and the result file cannot disagree |
 | `test_benchmark.py` | the unit tests of the percentile and of the statistics (28 tests, no database needed) |
-| `probe_application_plan.py` | the reproduction of the finding of §8, through the actual application path |
+| `probe_application_plan.py` | the reproduction of the finding of §8, through the actual application path, **including the controlled before/after comparison** |
+| `render_probe_comparison.py` | renders the before/after block of §8.3.1 **from** `plans/application-plan-probe.json`, so that a number of the document and a number of the probe cannot disagree |
+| `render_root_cause.py` | renders the five-form table of §8.2 **from** `plans/root-cause-probe.json` |
+| `apply_evidence_tables.py` | splices the tables of §7 into this document from `benchmark-results.json` |
+| `apply_probe_tables.py` | splices the two probe blocks into this document from the two reports |
+| `reproduce_base_vs_head.sh` | the pinned base-versus-head reproduction of the local OpenAPI failure (§5.1) |
+| `base-vs-head/` | the saved transcripts of that reproduction: the base, the head, the environment and the comparison |
 | `probe_root_cause.py` | the isolation of the cause of §8.2: the five forms of the statement, measured interleaved |
 | `probe_stale_statistics.py` | the reproduction of the finding of §9, through the actual application path |
 | `probe_wire_format.py` | the measurement of §4.1.1: what the two vector parameters look like on the wire |
@@ -209,7 +223,8 @@ check the diff for):
 | Integration ref | `fix/enrichment-outbox-recovery-20261108` — unchanged |
 | Schema migration | **none** — the Alembic chain still ends at `d4e7b1a92c58` |
 | Pull request | **#23** — https://github.com/gm-prog/socopilot/pull/23 (kept in **draft**) |
-| Hosted CI | see §5.3 — the run of the **current** head, verified green |
+| Head commit of this document | **`0820c67ddbe43f893d3091613766c7cf97547169`** |
+| Hosted CI of that head | run **`48345826051`** (run number **94**), **success** — see §5.3 |
 
 The pins were verified before anything was changed: the remote base
 branch tip, the base of PR #23, the remote head branch and the head of
@@ -217,6 +232,12 @@ PR #23 were compared with the required values, and the pull request was
 found to hold exactly one commit, directly parented by the required
 base. The pull request was put back into **draft** before the work
 started and was never marked ready, merged or force-pushed.
+
+**The three runs of the pull request** are listed in §5.3 with their
+commit identifiers. The head of the pull request carries the
+implementation correction `a8478ea` and **two documentation-only
+commits** on top of it (`6364932` and `0820c67`); neither of the two
+changes an executable file.
 
 ---
 
@@ -273,7 +294,7 @@ builders.
 
 ### 4.1 The suite: `backend/tests/test_semantic_search_exact_db.py`
 
-29 tests against a **real PostgreSQL with pgvector**, through the real
+30 tests against a **real PostgreSQL with pgvector**, through the real
 ASGI application on a real `AsyncSession` over `postgresql+asyncpg`. A
 mocked session would prove nothing about the SQL.
 
@@ -295,7 +316,8 @@ mocked session would prove nothing about the SQL.
 | F | `test_a_query_vector_that_contradicts_its_profile_is_refused` | HTTP 503 and **zero** database statements |
 | G | `test_the_limit_is_the_number_of_returned_rows[1,5,10,50]` | the limit is honoured |
 | G | `test_the_limit_is_applied_by_the_database` | the `LIMIT` is in the statement, not in the process |
-| H | `test_the_exact_path_issues_a_constant_number_of_statements[1,5,50]` | **the no-N+1 proof**: two statements, whatever the limit |
+| H | `test_the_exact_path_issues_a_constant_number_of_statements[1,5,50]` | **the no-N+1 proof**: two statements on the ordinary result-bearing path, whatever the limit |
+| H | `test_the_empty_ranking_branch_asks_one_more_question` | the **two-statement claim is about the result-bearing path**: the empty-ranking branch asks one more question, with its own statement, and it changes no response semantics |
 | H | `test_the_exact_path_does_not_read_the_vector_column_into_python` | the stored vectors never travel to the process |
 | H | `test_the_vector_parameters_are_bound_as_vectors` | **the guard of the correction of §0.3**: the statement declares the vector parameters with the `vector` type and casts **no** text parameter |
 | H | `test_the_prepared_statement_binds_the_vectors_as_vectors` | the **database** agrees: `pg_prepared_statements.parameter_types` holds `vector` for the two vector parameters |
@@ -304,12 +326,21 @@ mocked session would prove nothing about the SQL.
 | I | `test_the_synchronous_store_uses_the_same_exact_ranking` | the synchronous store produces the same ranking |
 | I | `test_the_synchronous_store_falls_back_for_an_unconverted_tenant` | the synchronous store falls back completely |
 
-The four tests of group H are **new** in the correction of §0.3. The
-first one is a pure assertion on the rendered statement — it cannot be
-satisfied by a statement that casts a text parameter, and it does not
-depend on a timing. The second one reads the type of the parameters
-from the catalogue of the server itself, so it proves that the
-*database* sees the vectors as vectors. The last two pin the *value*.
+The **five** tests of group H that are new in the correction of §0.3
+and in the correction of 2026-12-09 are:
+
+* `test_the_vector_parameters_are_bound_as_vectors` — a pure assertion
+  on the rendered statement: it cannot be satisfied by a statement that
+  casts a text parameter, and it does not depend on a timing;
+* `test_the_prepared_statement_binds_the_vectors_as_vectors` — it
+  reads the type of the parameters from the catalogue of the server
+  itself, so it proves that the *database* sees the vectors as
+  vectors;
+* `test_the_vector_travels_as_the_very_same_text_as_before` and
+  `test_the_zero_vector_is_the_same_vector_as_the_one_of_before` —
+  they pin the *value*;
+* `test_the_empty_ranking_branch_asks_one_more_question` — it pins
+  the statement count of the branch that returns nothing.
 
 #### 4.1.1 The wire format, measured
 
@@ -345,10 +376,25 @@ The zero vector could have been kept byte-identical by binding it as a
 text parameter — and that is exactly what **must not** be done: a text
 parameter is cast **per row** under the generic plan, which is the
 defect of §0.3. The measurement of §8.2 shows the difference: binding
-only the query vector as a vector left the statement at 208 ms, and
-binding both brought it to 88 ms. The text of the zero vector is a
+only the query vector as a vector left the statement at 210.476 ms, and
+binding both brought it to 87.889 ms. The text of the zero vector is a
 traded byte for a two-and-a-half-fold gain, and the *vector* that
 reaches the database is unchanged.
+
+### 4.1.2 The statement count, precisely
+
+The exact path issues a different number of statements depending on the
+outcome, and the claim is made **per outcome**:
+
+| Outcome | The statements |
+|---|---|
+| the ordinary **result-bearing** path | **one**: the ranking. The route adds the readiness aggregate, so the route issues **two** |
+| the **empty-ranking** branch | **one more**: the compatibility check that tells "the tenant holds no comparable vector" (`index_not_ready`) apart from "comparable vectors, but no alert matched" (`no_matches`) |
+
+The empty-ranking branch changes **no** response semantics: it does
+not invent a score, and it does not change the status of the
+result-bearing path. `test_the_empty_ranking_branch_asks_one_more_question`
+proves both the third statement and the `no_matches` status.
 
 ### 4.2 The parity is exact, not approximate
 
@@ -401,10 +447,10 @@ meet:
 
 | pgvector | Suite | Result |
 |---|---|---|
-| 0.6.2 | `test_semantic_search_exact_db.py` | **29 passed** (the suite of the correction) |
-| 0.6.2 | `test_tenant_search_isolation.py` + `test_embedding_contract.py` + Stage B | **95 passed** |
-| 0.8.0 | `test_semantic_search_exact_db.py` | **29 passed** (the suite of the correction) |
-| 0.8.0 | `test_tenant_search_isolation.py` + `test_embedding_contract.py` + Stage B | **95 passed** |
+| 0.6.2 | `test_semantic_search_exact_db.py` | **30 passed** (the suite of the correction) |
+| 0.6.2 | `test_tenant_search_isolation.py` + `test_embedding_contract.py` + Stage B | **96 passed** |
+| 0.8.0 | `test_semantic_search_exact_db.py` | **30 passed** (the suite of the correction) |
+| 0.8.0 | `test_tenant_search_isolation.py` + `test_embedding_contract.py` + Stage B | **96 passed** |
 
 The zero-vector behaviour that Stage B has to reproduce (`NaN` from
 pgvector, and PostgreSQL sorting `NaN` after every real number) was
@@ -425,9 +471,12 @@ Every database suite got its **own freshly migrated database**, because
 the migration-parity suite drops and rebuilds the public schema and
 would otherwise disturb the others.
 
-| Suite | Result |
+The **local** rows below are the sandbox; the **hosted** rows are in
+§5.3. The two are kept apart on purpose.
+
+| Suite | Result (local sandbox) |
 |---|---|
-| the whole backend without a database (CI's `pytest -q`) | **376 passed, 248 skipped, 1 failed** — the one failure is the pre-existing one of §5.1 |
+| the whole backend without a database (CI's `pytest -q`) | **376 passed, 249 skipped, 1 failed** — see §5.1 |
 | tenant semantic-search isolation | **7 passed** |
 | typed vector storage and backfill | **46 passed** |
 | embedding re-index | **10 passed** |
@@ -436,29 +485,68 @@ would otherwise disturb the others.
 | worker DB session | **22 passed** |
 | enrichment recovery, enrichment migration and model/migration parity | **59 passed** |
 | embedding contract | **59 passed** |
-| **Stage B exact semantic search** | **29 passed, 0 skipped** |
+| **Stage B exact semantic search** | **30 passed, 0 skipped** |
 | OpenAPI: the export of Stage B vs the export of the base commit | **byte-identical** |
 | OpenAPI: two exports of the same tree | **byte-identical** |
 
 The 248 skipped tests of the no-database run are the database suites,
 which CI runs separately against the PostgreSQL service.
 
-### 5.1 The one pre-existing failure
+### 5.1 The one local failure, reproduced against the pinned base
 
 `test_openapi_health_contract.py::test_health_endpoints_have_one_typed_route_each`
-fails **on the base commit too**, in this environment: the committed
-`openapi.json` was generated with an older FastAPI/python-multipart, and
-the newer dependency adds one line (`"format": "binary"`) to a multipart
-schema. The check was therefore replaced by a stronger one for this
-stage — the export of the Stage B tree is compared with the export of
-the base commit, and the two are **byte-identical**:
+fails in this sandbox. The claim that it is **not** caused by the pull
+request is now backed by a **pinned reproduction**, not by an
+assertion: `reproduce_base_vs_head.sh` runs the test at the pinned
+base commit `70f96ed` and at the head, in the same environment, and
+compares the two failures. The transcripts are in `base-vs-head/`.
+
+```
+the assertion of the base:
+E           AssertionError: /api/v1/health should have exactly one GET route; found 0
+E           assert 0 == 1
+
+the assertion of the head:
+E           AssertionError: /api/v1/health should have exactly one GET route; found 0
+E           assert 0 == 1
+
+RESULT: the two failures are IDENTICAL -- the failure is not caused by the pull request.
+```
+
+**The cause is the sandbox's FastAPI, not the repository.**
+`backend/requirements.txt` pins `fastapi>=0.115.0,<0.136.0`; this
+sandbox has **FastAPI 0.166.0**, which is **outside** the pinned
+range:
+
+```
+the pinned requirement (backend/requirements.txt):
+19:fastapi>=0.115.0,<0.136.0
+
+the version installed in this sandbox:
+fastapi 0.166.0
+pydantic 2.14.4
+```
+
+The newer FastAPI keeps the routes of an included router behind a lazy
+`_IncludedRouter` object, so `app.routes` does not hold the `APIRoute`
+objects the test looks for. The **application** carries a compatibility
+patch for exactly that class — `backend/app/main.py` gives
+`_IncludedRouter` a `path` property when the installed FastAPI has
+none — but the **test** does not, so it finds `0` routes where it
+expects `1`. The hosted CI installs the pinned requirements, and there
+the suite is green (§5.3).
+
+**This is an observation about the local environment, not a claim about
+the repository.** The property that Stage B has to keep is proved
+independently of it: the export of the Stage B tree is compared with
+the export of the base commit, and the two are **byte-identical**:
 
 ```
 the export of Stage B is byte-identical to the export of the base commit
 ```
 
-That is the property Stage B has to keep: the retrieval moved into the
-database, but the **contract of the endpoint did not move at all**.
+The retrieval moved into the database, but the **contract of the
+endpoint did not move at all**.
 
 ### 5.2 The fail-closed CI gate
 
@@ -482,8 +570,8 @@ The gate was exercised locally with **the very same step**, extracted
 from the workflow and run against a disposable PostgreSQL:
 
 ```
-29 passed in 1.34s
-Exact SQL semantic retrieval DB tests executed: 29 passed; skipped=0; collected=29
+30 passed in 0.97s
+Exact SQL semantic retrieval DB tests executed: 30 passed; skipped=0; collected=30
 ```
 
 and it was checked to **fail closed**: with `TEST_DATABASE_URL` unset
@@ -498,36 +586,68 @@ passing a suite that never ran.
 
 ### 5.3 The hosted CI
 
-The hosted CI run of the **current head** of PR #23 is green, including
+The hosted CI run of the **final head** of PR #23 is green, including
 the Stage B gate:
 
 ```
-run                : 48343184383   (run number 92)
-head               : a8478ea3c21f36de9ad00fabdec931f8875684bb
+run                : 48345826051   (run number 94)
+head               : 0820c67ddbe43f893d3091613766c7cf97547169
 workflow           : CI
 conclusion         : success
-job "Backend tests (3.12)" : success  (21 steps)
+job "Backend tests (3.12)" : success
 job "Frontend lint, typecheck, test & build" : success
-
-the annotations of the run:
-  Exact SQL semantic retrieval DB tests executed : 29 passed; skipped=0; collected=29
-  Tenant semantic-search isolation executed      : 7 passed in 0.27s; skipped=0; collected=7
-  Typed vector storage and backfill DB tests executed : 46 passed; skipped=0; collected=46
-  Semantic embedding re-index DB tests executed  : 10 passed; skipped=0; collected=10
-  Analyst alert workflow executed                 : 39 passed in 7.13s; skipped=0; collected=39
-  P0 tenant-isolation executed                   : 26 passed in 2.27s; skipped=0; collected=26
 ```
 
-The head of the pull request carries **one documentation-only commit**
-on top of `a8478ea` — the commit that records this run in this document
-and in the pull-request body. It changes no executable file, and its
-own run **48344497526** is green with the same gate result
-(`29 passed; skipped=0; collected=29`).
+The three runs of the pull request, with their commits:
+
+| run number | run id | head | conclusion |
+|---|---|---|---|
+| 92 | `48343184383` | `a8478ea3c21f36de9ad00fabdec931f8875684bb` | success |
+| 93 | `48344497526` | `636493263e3a59cc031575670f7ca6362b82f7ba` | success |
+| **94** | **`48345826051`** | **`0820c67ddbe43f893d3091613766c7cf97547169`** | **success** |
+
+Run #92 is the **implementation correction** (`a8478ea`). Runs #93 and
+#94 are the **two documentation-only commits** on top of it — they
+record the run identifiers in this document and in the pull-request
+body, and they change no executable file. The head of the pull request
+is the commit of run #94.
+
+The annotations of run #94, read from the API of the run itself (not
+from the green badge):
+
+```
+  Exact SQL semantic retrieval DB tests executed : 29 passed; skipped=0; collected=29
+  Tenant semantic-search isolation executed      : 7 passed; skipped=0; collected=7
+  Typed vector storage and backfill DB tests executed : 46 passed; skipped=0; collected=46
+  Semantic embedding re-index DB tests executed  : 10 passed; skipped=0; collected=10
+  Analyst alert workflow executed                 : 39 passed; skipped=0; collected=39
+  P0 tenant-isolation executed                   : 26 passed; skipped=0; collected=26
+```
 
 The Stage B gate of §5.2 is **fail-closed**: it parses the *actual*
 outcome counts of the suite and rejects a skip. A green gate therefore
-means that the 29 tests of the suite **ran** on the hosted service — not
+means that the tests of the suite **ran** on the hosted service — not
 that they were skipped.
+
+**The 29 of run #94 and the 30 of the local suite.** Run #94 is the
+run of the head `0820c67`, which is the commit **before** the second
+correction: the **thirtyth** test of the suite — the one that pins the
+statement count of the empty-ranking branch (§4.1.2) — was added by
+that correction, so run #94 could only run the 29 tests that existed
+then. The correction therefore carries **its own** hosted run, and it
+is the run of the **final** head; it is recorded in the table above as
+soon as it exists. The local suite of the correction passes **30** on
+both pgvector versions (§4.4).
+
+The hosted job `Backend tests (3.12)` **succeeded** in full — its
+`pytest -q` step without a database included — and its separate OpenAPI
+determinism check succeeded. The one local failure of §5.1 therefore
+does **not** occur in the hosted environment, which installs the
+pinned requirements. (The per-suite counts of the hosted run are not
+reproduced here: the run log of the hosted job could not be
+downloaded from the API of this sandbox, so only what the API itself
+reports — the conclusion of the job and the annotations of the gate —
+is quoted.)
 
 The hosted service is reported as **PostgreSQL 16.16**; the **pgvector
 version of the hosted service was not queried**, and none is claimed
@@ -564,8 +684,8 @@ and the result file therefore cannot disagree.
 
 | Property | The protocol |
 |---|---|
-| the measured path | the **complete route**: the readiness aggregate, the rollout decision and the retrieval path the route then takes, through the real `AsyncSession` over `postgresql+asyncpg` |
-| the helper path | the exact ranking helper **in isolation**: one ranking statement, no readiness aggregate. It is published next to the route and is never confused with it |
+| the measured path | the **database retrieval path**: the readiness aggregate, the rollout decision and the retrieval helper the route then takes, through the real `AsyncSession` over `postgresql+asyncpg` |
+| the helper path | the exact ranking helper **in isolation**: one ranking statement, no readiness aggregate. It is published next to the retrieval path and is never confused with it |
 | warm-ups | **8** executions per block, before the measured ones, on the same connection |
 | measured executions | **30** per block (the minimum a percentile needs) |
 | the connection | **one** connection per block; every execution of a block uses the same prepared statement |
@@ -576,6 +696,34 @@ and the result file therefore cannot disagree.
 | the statement count | the number of statements the measured block issues, counted by the engine's event hook |
 | the memory | the largest growth of the resident memory of the process during a single execution of the block, sampled from `/proc/self/statm` |
 | the statistics | refreshed with `ANALYZE` after the bulk load and before anything is measured; the stale-statistics case is measured **separately**, in §9 |
+
+### 6.1 What is measured, and what is not
+
+The harness measures the **database retrieval path** of the
+application. It does **not** measure a request. The following are
+**outside** the harness, and **no number in this document is a claim
+about them**:
+
+| Not measured | Why it is not in the harness |
+|---|---|
+| `embed_query()` and the latency of the embedding provider | the embedding is stubbed, exactly as the CI suites stub it; no provider is reachable in this environment |
+| the profile validation that happens **before** the database work | it belongs to the contract check of the route, not to the retrieval |
+| the HTTP/ASGI overhead, the authentication and the dependency resolution | the harness drives the retrieval helpers over a real `AsyncSession`, not the ASGI application |
+| the response serialization and the network | same reason |
+
+The **full endpoint / end-to-end latency** of a request is therefore
+**not measured** by this harness, and it is **not estimated** anywhere
+either. Three different things are kept apart in this document, and
+they are never added together:
+
+1. the **exact ranking helper** — one statement, in isolation
+   (`probe_application_plan.py` §1, and the `exact` column of the
+   tables of §7);
+2. the **database retrieval path** — readiness, rollout decision and
+   the chosen retrieval helper (the `route` column of the tables of
+   §7);
+3. the **full endpoint / end-to-end latency** — **not measured in
+   this task**.
 
 The warm-ups have two jobs, and both matter:
 
@@ -595,88 +743,90 @@ the sample count, the statement count, the payload size, the growth of
 the resident memory, the plan state and the parity — are in
 `benchmark-results.json`, and the plans are in `plans/`.
 
-### Table 1 — the skewed scenario, the complete route
 
-| rows | limit | path | route p50 | route p95 | route min | route max | samples | plan state | route stmts | route RSS growth |
+
+### Table 1 — the skewed scenario, the database retrieval path
+
+| rows | limit | path | p50 | p95 | min | max | samples | plan state | path stmts | path RSS growth |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 1,000 | 5 | `sql_exact` | 14 ms | 18 ms | 12 ms | 19 ms | 30 | generic (30G/0C) | 2 | 0.1 MiB |
-| 1,000 | 10 | `sql_exact` | 12 ms | 14 ms | 11 ms | 16 ms | 30 | generic (30G/0C) | 2 | **0 B** |
-| 1,000 | 50 | `sql_exact` | 13 ms | 14 ms | 12 ms | 14 ms | 30 | generic (30G/0C) | 2 | **0 B** |
-| 10,000 | 5 | `sql_exact` | 97 ms | 111 ms | 93 ms | 117 ms | 30 | custom (0G/30C) | 2 | **0 B** |
-| 10,000 | 10 | `sql_exact` | 98 ms | 117 ms | 91 ms | 135 ms | 30 | custom (0G/30C) | 2 | **0 B** |
-| 10,000 | 50 | `sql_exact` | 90 ms | 97 ms | 86 ms | 109 ms | 30 | custom (0G/30C) | 2 | **0 B** |
-| 50,000 | 10 | `sql_exact` | 544 ms | 636 ms | 484 ms | 665 ms | 30 | custom (0G/30C) | 2 | **0 B** |
-| 50,000 | 50 | `sql_exact` | 518 ms | 603 ms | 466 ms | 608 ms | 30 | custom (0G/30C) | 2 | **0 B** |
-| 120,000 | 10 | `sql_exact` | 892 ms | 975 ms | 853 ms | 1.10 s | 30 | custom (0G/30C) | 2 | **0 B** |
+| 1,000 | 5 | `sql_exact` | 12 ms | 15 ms | 11 ms | 15 ms | 30 | generic (30G/0C) | 2 | 0.2 MiB |
+| 1,000 | 10 | `sql_exact` | 13 ms | 18 ms | 12 ms | 21 ms | 30 | generic (30G/0C) | 2 | **0 B** |
+| 1,000 | 50 | `sql_exact` | 12 ms | 16 ms | 12 ms | 17 ms | 30 | generic (30G/0C) | 2 | **0 B** |
+| 10,000 | 5 | `sql_exact` | 101 ms | 134 ms | 90 ms | 147 ms | 30 | custom (0G/30C) | 2 | **0 B** |
+| 10,000 | 10 | `sql_exact` | 90 ms | 122 ms | 86 ms | 146 ms | 30 | custom (0G/30C) | 2 | **0 B** |
+| 10,000 | 50 | `sql_exact` | 91 ms | 100 ms | 87 ms | 106 ms | 30 | custom (0G/30C) | 2 | **0 B** |
+| 50,000 | 10 | `sql_exact` | 511 ms | 597 ms | 447 ms | 651 ms | 30 | custom (0G/30C) | 2 | **0 B** |
+| 50,000 | 50 | `sql_exact` | 514 ms | 582 ms | 467 ms | 603 ms | 30 | custom (0G/30C) | 2 | **0 B** |
+| 120,000 | 10 | `sql_exact` | 994 ms | 1.18 s | 930 ms | 1.21 s | 30 | custom (0G/30C) | 2 | **0 B** |
 
-### Table 2 — the skewed scenario, the helpers next to the route
+### Table 2 — the skewed scenario, the helpers next to the retrieval path
 
 | rows | limit | legacy p50 | exact p50 | exact p95 | exact min | exact max | exact samples | legacy stmts | exact stmts | legacy RSS growth | exact RSS growth |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 1,000 | 5 | 307 ms | 11 ms | 12 ms | 10 ms | 12 ms | 30 | 16 | 1 | 21.7 MiB | 0.0 MiB |
-| 1,000 | 10 | 315 ms | 12 ms | 14 ms | 11 ms | 16 ms | 30 | 31 | 1 | 11.8 MiB | **0 B** |
-| 1,000 | 50 | 373 ms | 12 ms | 15 ms | 11 ms | 15 ms | 30 | 151 | 1 | 1.0 MiB | **0 B** |
-| 10,000 | 5 | 3.45 s | 103 ms | 142 ms | 87 ms | 154 ms | 30 | 16 | 1 | 344.3 MiB | **0 B** |
-| 10,000 | 10 | 3.46 s | 91 ms | 136 ms | 85 ms | 141 ms | 30 | 31 | 1 | 361.3 MiB | **0 B** |
-| 10,000 | 50 | 3.32 s | 85 ms | 123 ms | 84 ms | 138 ms | 30 | 151 | 1 | 276.6 MiB | **0 B** |
-| 50,000 | 10 | not measured | 471 ms | 511 ms | 444 ms | 540 ms | 30 | – | 1 | – | **0 B** |
-| 50,000 | 50 | not measured | 494 ms | 584 ms | 455 ms | 627 ms | 30 | – | 1 | – | **0 B** |
-| 120,000 | 10 | not measured | 911 ms | 995 ms | 825 ms | 1.05 s | 30 | – | 1 | – | **0 B** |
+| 1,000 | 5 | 335 ms | 14 ms | 19 ms | 12 ms | 30 ms | 30 | 16 | 1 | 20.7 MiB | 0.0 MiB |
+| 1,000 | 10 | 315 ms | 11 ms | 14 ms | 10 ms | 19 ms | 30 | 31 | 1 | 9.9 MiB | **0 B** |
+| 1,000 | 50 | 379 ms | 11 ms | 17 ms | 11 ms | 19 ms | 30 | 151 | 1 | 4.0 MiB | **0 B** |
+| 10,000 | 5 | 3.42 s | 94 ms | 121 ms | 87 ms | 156 ms | 30 | 16 | 1 | 349.1 MiB | **0 B** |
+| 10,000 | 10 | 3.22 s | 87 ms | 117 ms | 84 ms | 129 ms | 30 | 31 | 1 | 309.1 MiB | **0 B** |
+| 10,000 | 50 | 3.34 s | 85 ms | 99 ms | 84 ms | 101 ms | 30 | 151 | 1 | 303.2 MiB | **0 B** |
+| 50,000 | 10 | not measured | 515 ms | 612 ms | 453 ms | 737 ms | 30 | – | 1 | – | **0 B** |
+| 50,000 | 50 | not measured | 525 ms | 669 ms | 465 ms | 763 ms | 30 | – | 1 | – | **0 B** |
+| 120,000 | 10 | not measured | 969 ms | 1.10 s | 874 ms | 1.12 s | 30 | – | 1 | – | **0 B** |
 
 ### Table 3 — the plan states, measured separately
 
-| rows | scenario | limit | route p50 (the plan the connection chose) | route p50 (custom plan) | exact p50 (the plan the connection chose) | exact p50 (custom plan) |
+| rows | scenario | limit | retrieval-path p50 (the plan the connection chose) | retrieval-path p50 (custom plan) | ranking-helper p50 (the plan the connection chose) | ranking-helper p50 (custom plan) |
 |---|---|---|---|---|---|---|
-| 1,000 | skewed | 5 | 14 ms (generic (30G/0C)) | 12 ms (custom (0G/30C)) | 11 ms (generic (30G/0C)) | 12 ms (custom (0G/30C)) |
-| 1,000 | skewed | 10 | 12 ms (generic (30G/0C)) | 13 ms (custom (0G/30C)) | 12 ms (generic (30G/0C)) | 12 ms (custom (0G/30C)) |
-| 1,000 | skewed | 50 | 13 ms (generic (30G/0C)) | 13 ms (custom (0G/30C)) | 12 ms (generic (30G/0C)) | 12 ms (custom (0G/30C)) |
-| 1,000 | multi | 5 | 9 ms (custom (0G/30C)) | 6 ms (custom (0G/30C)) | 5 ms (custom (0G/30C)) | 5 ms (custom (0G/30C)) |
-| 1,000 | multi | 10 | 6 ms (generic (30G/0C)) | 7 ms (custom (0G/30C)) | 5 ms (generic (30G/0C)) | 6 ms (custom (0G/30C)) |
-| 1,000 | multi | 50 | 6 ms (generic (30G/0C)) | 7 ms (custom (0G/30C)) | 5 ms (generic (30G/0C)) | 6 ms (custom (0G/30C)) |
-| 1,000 | partial | 5 | 286 ms (no ranking statement (the legacy path)) | 292 ms (no ranking statement (the legacy path)) | 10 ms (generic (30G/0C)) | 11 ms (custom (0G/30C)) |
-| 1,000 | partial | 10 | 299 ms (no ranking statement (the legacy path)) | 304 ms (no ranking statement (the legacy path)) | 11 ms (generic (30G/0C)) | 11 ms (custom (0G/30C)) |
-| 1,000 | partial | 50 | 358 ms (no ranking statement (the legacy path)) | 391 ms (no ranking statement (the legacy path)) | 13 ms (generic (30G/0C)) | 11 ms (custom (0G/30C)) |
-| 1,000 | ties | 5 | 14 ms (generic (30G/0C)) | 14 ms (custom (0G/30C)) | 13 ms (generic (30G/0C)) | 13 ms (custom (0G/30C)) |
-| 1,000 | ties | 10 | 14 ms (generic (30G/0C)) | 14 ms (custom (0G/30C)) | 11 ms (generic (30G/0C)) | 12 ms (custom (0G/30C)) |
-| 1,000 | ties | 50 | 13 ms (generic (30G/0C)) | 15 ms (custom (0G/30C)) | 12 ms (generic (30G/0C)) | 13 ms (custom (0G/30C)) |
-| 10,000 | skewed | 5 | 97 ms (custom (0G/30C)) | 96 ms (custom (0G/30C)) | 103 ms (custom (0G/30C)) | 92 ms (custom (0G/30C)) |
-| 10,000 | skewed | 10 | 98 ms (custom (0G/30C)) | 95 ms (custom (0G/30C)) | 91 ms (custom (0G/30C)) | 89 ms (custom (0G/30C)) |
-| 10,000 | skewed | 50 | 90 ms (custom (0G/30C)) | 92 ms (custom (0G/30C)) | 85 ms (custom (0G/30C)) | 90 ms (custom (0G/30C)) |
-| 10,000 | multi | 5 | 46 ms (custom (0G/30C)) | 40 ms (custom (0G/30C)) | 38 ms (custom (0G/30C)) | 37 ms (custom (0G/30C)) |
-| 10,000 | multi | 10 | 44 ms (generic (30G/0C)) | 43 ms (custom (0G/30C)) | 37 ms (generic (30G/0C)) | 38 ms (custom (0G/30C)) |
-| 10,000 | multi | 50 | 38 ms (generic (30G/0C)) | 40 ms (custom (0G/30C)) | 38 ms (generic (30G/0C)) | 38 ms (custom (0G/30C)) |
-| 10,000 | partial | 5 | 3.18 s (no ranking statement (the legacy path)) | 3.08 s (no ranking statement (the legacy path)) | 74 ms (generic (30G/0C)) | 74 ms (custom (0G/30C)) |
-| 10,000 | partial | 10 | 3.15 s (no ranking statement (the legacy path)) | 3.45 s (no ranking statement (the legacy path)) | 82 ms (generic (30G/0C)) | 77 ms (custom (0G/30C)) |
-| 10,000 | partial | 50 | 3.22 s (no ranking statement (the legacy path)) | 3.16 s (no ranking statement (the legacy path)) | 76 ms (generic (30G/0C)) | 84 ms (custom (0G/30C)) |
-| 10,000 | ties | 5 | 97 ms (generic (30G/0C)) | 94 ms (custom (0G/30C)) | 87 ms (generic (30G/0C)) | 88 ms (custom (0G/30C)) |
-| 10,000 | ties | 10 | 101 ms (generic (30G/0C)) | 94 ms (custom (0G/30C)) | 94 ms (generic (30G/0C)) | 91 ms (custom (0G/30C)) |
-| 10,000 | ties | 50 | 95 ms (generic (30G/0C)) | 100 ms (custom (0G/30C)) | 94 ms (generic (30G/0C)) | 99 ms (custom (0G/30C)) |
-| 50,000 | skewed | 10 | 544 ms (custom (0G/30C)) | 519 ms (custom (0G/30C)) | 471 ms (custom (0G/30C)) | 493 ms (custom (0G/30C)) |
-| 50,000 | skewed | 50 | 518 ms (custom (0G/30C)) | 502 ms (custom (0G/30C)) | 494 ms (custom (0G/30C)) | 510 ms (custom (0G/30C)) |
-| 120,000 | skewed | 10 | 892 ms (custom (0G/30C)) | 893 ms (custom (0G/30C)) | 911 ms (custom (0G/30C)) | 1.01 s (custom (0G/30C)) |
+| 1,000 | skewed | 5 | 12 ms (generic (30G/0C)) | 17 ms (custom (0G/30C)) | 14 ms (generic (30G/0C)) | 16 ms (custom (0G/30C)) |
+| 1,000 | skewed | 10 | 13 ms (generic (30G/0C)) | 14 ms (custom (0G/30C)) | 11 ms (generic (30G/0C)) | 13 ms (custom (0G/30C)) |
+| 1,000 | skewed | 50 | 12 ms (generic (30G/0C)) | 18 ms (custom (0G/30C)) | 11 ms (generic (30G/0C)) | 15 ms (custom (0G/30C)) |
+| 1,000 | multi | 5 | 7 ms (generic (30G/0C)) | 7 ms (custom (0G/30C)) | 5 ms (generic (30G/0C)) | 7 ms (custom (0G/30C)) |
+| 1,000 | multi | 10 | 7 ms (generic (30G/0C)) | 7 ms (custom (0G/30C)) | 6 ms (generic (30G/0C)) | 6 ms (custom (0G/30C)) |
+| 1,000 | multi | 50 | 6 ms (generic (30G/0C)) | 8 ms (custom (0G/30C)) | 5 ms (generic (30G/0C)) | 7 ms (custom (0G/30C)) |
+| 1,000 | partial | 5 | 338 ms (no ranking statement (the legacy path)) | 354 ms (no ranking statement (the legacy path)) | 10 ms (generic (30G/0C)) | 12 ms (custom (0G/30C)) |
+| 1,000 | partial | 10 | 308 ms (no ranking statement (the legacy path)) | 311 ms (no ranking statement (the legacy path)) | 9 ms (generic (30G/0C)) | 10 ms (custom (0G/30C)) |
+| 1,000 | partial | 50 | 362 ms (no ranking statement (the legacy path)) | 369 ms (no ranking statement (the legacy path)) | 9 ms (generic (30G/0C)) | 9 ms (custom (0G/30C)) |
+| 1,000 | ties | 5 | 13 ms (generic (30G/0C)) | 12 ms (custom (0G/30C)) | 11 ms (generic (30G/0C)) | 12 ms (custom (0G/30C)) |
+| 1,000 | ties | 10 | 12 ms (generic (30G/0C)) | 16 ms (custom (0G/30C)) | 12 ms (generic (30G/0C)) | 13 ms (custom (0G/30C)) |
+| 1,000 | ties | 50 | 14 ms (generic (30G/0C)) | 15 ms (custom (0G/30C)) | 12 ms (generic (30G/0C)) | 14 ms (custom (0G/30C)) |
+| 10,000 | skewed | 5 | 101 ms (custom (0G/30C)) | 97 ms (custom (0G/30C)) | 94 ms (custom (0G/30C)) | 95 ms (custom (0G/30C)) |
+| 10,000 | skewed | 10 | 90 ms (custom (0G/30C)) | 91 ms (custom (0G/30C)) | 87 ms (custom (0G/30C)) | 90 ms (custom (0G/30C)) |
+| 10,000 | skewed | 50 | 91 ms (custom (0G/30C)) | 89 ms (custom (0G/30C)) | 85 ms (custom (0G/30C)) | 85 ms (custom (0G/30C)) |
+| 10,000 | multi | 5 | 37 ms (custom (0G/30C)) | 43 ms (custom (0G/30C)) | 37 ms (custom (0G/30C)) | 34 ms (custom (0G/30C)) |
+| 10,000 | multi | 10 | 38 ms (custom (0G/30C)) | 38 ms (custom (0G/30C)) | 35 ms (custom (0G/30C)) | 37 ms (custom (0G/30C)) |
+| 10,000 | multi | 50 | 38 ms (custom (0G/30C)) | 41 ms (custom (0G/30C)) | 36 ms (custom (0G/30C)) | 38 ms (custom (0G/30C)) |
+| 10,000 | partial | 5 | 3.16 s (no ranking statement (the legacy path)) | 3.08 s (no ranking statement (the legacy path)) | 74 ms (custom (0G/30C)) | 79 ms (custom (0G/30C)) |
+| 10,000 | partial | 10 | 3.19 s (no ranking statement (the legacy path)) | 3.20 s (no ranking statement (the legacy path)) | 75 ms (custom (0G/30C)) | 76 ms (custom (0G/30C)) |
+| 10,000 | partial | 50 | 3.17 s (no ranking statement (the legacy path)) | 3.12 s (no ranking statement (the legacy path)) | 73 ms (custom (0G/30C)) | 74 ms (custom (0G/30C)) |
+| 10,000 | ties | 5 | 93 ms (custom (0G/30C)) | 94 ms (custom (0G/30C)) | 86 ms (custom (0G/30C)) | 86 ms (custom (0G/30C)) |
+| 10,000 | ties | 10 | 89 ms (custom (0G/30C)) | 90 ms (custom (0G/30C)) | 94 ms (custom (0G/30C)) | 89 ms (custom (0G/30C)) |
+| 10,000 | ties | 50 | 94 ms (custom (0G/30C)) | 100 ms (custom (0G/30C)) | 91 ms (custom (0G/30C)) | 92 ms (custom (0G/30C)) |
+| 50,000 | skewed | 10 | 511 ms (custom (0G/30C)) | 535 ms (custom (0G/30C)) | 515 ms (custom (0G/30C)) | 517 ms (custom (0G/30C)) |
+| 50,000 | skewed | 50 | 514 ms (custom (0G/30C)) | 544 ms (custom (0G/30C)) | 525 ms (custom (0G/30C)) | 499 ms (custom (0G/30C)) |
+| 120,000 | skewed | 10 | 994 ms (custom (0G/30C)) | 986 ms (custom (0G/30C)) | 969 ms (custom (0G/30C)) | 1.00 s (custom (0G/30C)) |
 
 ### Table 4 — the other scenarios
 
-| rows | scenario | limit | path | route p50 | route p95 | samples | route stmts | route RSS growth | legacy p50 | exact p50 | the route's answer == the answer of the path it chose |
+| rows | scenario | limit | path | p50 | p95 | samples | path stmts | path RSS growth | legacy p50 | ranking-helper p50 | the retrieval path's answer == the answer of the path it chose |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 1,000 | multi | 5 | `sql_exact` | 9 ms | 12 ms | 30 | 2 | **0 B** | 303 ms | 5 ms | yes |
-| 1,000 | multi | 10 | `sql_exact` | 6 ms | 7 ms | 30 | 2 | **0 B** | 309 ms | 5 ms | yes |
-| 1,000 | multi | 50 | `sql_exact` | 6 ms | 7 ms | 30 | 2 | **0 B** | 371 ms | 5 ms | yes |
-| 1,000 | partial | 5 | `legacy_jsonb` | 286 ms | 352 ms | 30 | 17 | **0 B** | 297 ms | 10 ms | yes |
-| 1,000 | partial | 10 | `legacy_jsonb` | 299 ms | 376 ms | 30 | 32 | **0 B** | 300 ms | 11 ms | yes |
-| 1,000 | partial | 50 | `legacy_jsonb` | 358 ms | 427 ms | 30 | 152 | **0 B** | 387 ms | 13 ms | yes |
-| 1,000 | ties | 5 | `sql_exact` | 14 ms | 17 ms | 30 | 2 | 0.0 MiB | 334 ms | 13 ms | yes |
-| 1,000 | ties | 10 | `sql_exact` | 14 ms | 16 ms | 30 | 2 | **0 B** | 340 ms | 11 ms | yes |
-| 1,000 | ties | 50 | `sql_exact` | 13 ms | 14 ms | 30 | 2 | **0 B** | 428 ms | 12 ms | yes |
-| 10,000 | multi | 5 | `sql_exact` | 46 ms | 58 ms | 30 | 2 | **0 B** | 3.35 s | 38 ms | yes |
-| 10,000 | multi | 10 | `sql_exact` | 44 ms | 55 ms | 30 | 2 | **0 B** | 3.32 s | 37 ms | yes |
-| 10,000 | multi | 50 | `sql_exact` | 38 ms | 46 ms | 30 | 2 | **0 B** | 3.34 s | 38 ms | yes |
-| 10,000 | partial | 5 | `legacy_jsonb` | 3.18 s | 3.36 s | 30 | 17 | 202.8 MiB | 3.13 s | 74 ms | yes |
-| 10,000 | partial | 10 | `legacy_jsonb` | 3.15 s | 3.31 s | 30 | 32 | 180.3 MiB | 3.21 s | 82 ms | yes |
-| 10,000 | partial | 50 | `legacy_jsonb` | 3.22 s | 3.62 s | 30 | 152 | 158.5 MiB | 3.18 s | 76 ms | yes |
-| 10,000 | ties | 5 | `sql_exact` | 97 ms | 135 ms | 30 | 2 | **0 B** | 3.38 s | 87 ms | yes |
-| 10,000 | ties | 10 | `sql_exact` | 101 ms | 132 ms | 30 | 2 | **0 B** | 3.37 s | 94 ms | yes |
-| 10,000 | ties | 50 | `sql_exact` | 95 ms | 115 ms | 30 | 2 | **0 B** | 3.55 s | 94 ms | yes |
+| 1,000 | multi | 5 | `sql_exact` | 7 ms | 8 ms | 30 | 2 | **0 B** | 299 ms | 5 ms | yes |
+| 1,000 | multi | 10 | `sql_exact` | 7 ms | 8 ms | 30 | 2 | **0 B** | 333 ms | 6 ms | yes |
+| 1,000 | multi | 50 | `sql_exact` | 6 ms | 7 ms | 30 | 2 | **0 B** | 460 ms | 5 ms | yes |
+| 1,000 | partial | 5 | `legacy_jsonb` | 338 ms | 408 ms | 30 | 17 | **0 B** | 341 ms | 10 ms | yes |
+| 1,000 | partial | 10 | `legacy_jsonb` | 308 ms | 371 ms | 30 | 32 | **0 B** | 295 ms | 9 ms | yes |
+| 1,000 | partial | 50 | `legacy_jsonb` | 362 ms | 428 ms | 30 | 152 | **0 B** | 364 ms | 9 ms | yes |
+| 1,000 | ties | 5 | `sql_exact` | 13 ms | 18 ms | 30 | 2 | **0 B** | 324 ms | 11 ms | yes |
+| 1,000 | ties | 10 | `sql_exact` | 12 ms | 16 ms | 30 | 2 | **0 B** | 330 ms | 12 ms | yes |
+| 1,000 | ties | 50 | `sql_exact` | 14 ms | 21 ms | 30 | 2 | **0 B** | 446 ms | 12 ms | yes |
+| 10,000 | multi | 5 | `sql_exact` | 37 ms | 49 ms | 30 | 2 | **0 B** | 3.14 s | 37 ms | yes |
+| 10,000 | multi | 10 | `sql_exact` | 38 ms | 53 ms | 30 | 2 | **0 B** | 3.28 s | 35 ms | yes |
+| 10,000 | multi | 50 | `sql_exact` | 38 ms | 42 ms | 30 | 2 | **0 B** | 3.35 s | 36 ms | yes |
+| 10,000 | partial | 5 | `legacy_jsonb` | 3.16 s | 3.28 s | 30 | 17 | 193.9 MiB | 3.11 s | 74 ms | yes |
+| 10,000 | partial | 10 | `legacy_jsonb` | 3.19 s | 3.36 s | 30 | 32 | 174.4 MiB | 3.08 s | 75 ms | yes |
+| 10,000 | partial | 50 | `legacy_jsonb` | 3.17 s | 3.36 s | 30 | 152 | 157.5 MiB | 3.17 s | 73 ms | yes |
+| 10,000 | ties | 5 | `sql_exact` | 93 ms | 107 ms | 30 | 2 | **0 B** | 3.27 s | 86 ms | yes |
+| 10,000 | ties | 10 | `sql_exact` | 89 ms | 97 ms | 30 | 2 | **0 B** | 3.31 s | 94 ms | yes |
+| 10,000 | ties | 50 | `sql_exact` | 94 ms | 114 ms | 30 | 2 | **0 B** | 3.34 s | 91 ms | yes |
 
 ### 7.1 What the benchmark shows, in words
 
@@ -688,7 +838,9 @@ the resident memory, the plan state and the parity — are in
   the resident memory of the process stays **flat** (the vectors never
   travel), and the number of statements is **constant**.
 * The legacy path issues one statement **per result** (the N+1); the
-  exact path issues two statements whatever the limit is.
+  exact path issues two statements whatever the limit is — **on the
+  result-bearing path**. The **empty-ranking** branch asks one more
+  question and issues three (§4.1.2).
 * The plans show a `Subquery Scan` with a `top-N heapsort` and a
   sequential scan over the tenant's rows — there is **no vector index**,
   which is the point of this stage: the ranking is exact.
@@ -714,7 +866,27 @@ The reproduction is `probe_application_plan.py`, which drives the real
 of `app.vector.exact` and the real helper of `app.api.v1.search`. It
 writes its raw report to `plans/application-plan-probe.json`.
 
-The first version of this document quoted a *standalone* probe
+It measures **five** things, and the **layers** they belong to are
+kept apart:
+
+| § | what it measures | the layer |
+|---|---|---|
+| 1 | the production statement, execution by execution, with the plan state after each one | the **exact ranking helper** in isolation |
+| 2 | the two plans of the production statement | the statement itself |
+| 3 | the three forms of the inner sub-select (the fence as a parameter, as a literal, and no fence at all) | the statement itself, interleaved |
+| 4 | **the controlled before/after comparison** | the **database retrieval path**, for both forms |
+| 5 | the `plan_cache_mode` mitigation, scoped to the session | the statement itself |
+
+**The correction of 2026-12-09.** The first version of this document
+compared the statement of **before** the correction (measured through
+the *database retrieval path*) with the statement of **after** it
+(measured through the *ranking helper alone*). The two numbers came
+from two different layers, so the comparison was **not**
+apples-to-apples, and the ratio it published was not proven by it.
+§8.3 now compares the two forms **through the same layer**, on the
+same connection, in the same session, interleaved.
+
+The first version of this document also quoted a *standalone* probe
 (`probe_offset_fence.py`), which reproduced the effect with a
 hand-written statement on a raw asyncpg connection. The effect is
 **the same**, but the reproduction through the application is the one
@@ -745,31 +917,36 @@ one of the 9 000 rows.
 The reproduction is direct. `probe_root_cause.py` builds **five** forms
 of the very same statement, differing only in the way the two vectors
 reach the database, and measures them **interleaved** — one execution
-of each form per round — on one connection per form, each warmed up
-first so that the measured executions run with the **generic** plan.
-Its raw report is `plans/root-cause-probe.json`.
+of each form per round. Its raw report is
+`plans/root-cause-probe.json`.
+
+**What this probe is, and what it is not.** Each of the five forms
+runs on its **own connection**, with its own prepared statement and
+its own plan cache; the executions of the five forms are interleaved;
+and every form is warmed up first, so that the measured executions
+run with the **generic** plan. It measures the **statement itself**,
+not the retrieval path and not the endpoint. It is therefore an
+experiment that **isolates the parameter type** — it is *not* the
+before/after comparison of the application, and the ratio it supports
+is not the ratio of §8.3.
+
+
 
 | the two vectors reach the database as | the plan | p50 |
 |---|---|---|
-| two **text parameters**, cast per row (the form of before the correction) | generic | **942.772 ms** |
-| the query vector as a text parameter, the zero vector as a literal | generic | **818.106 ms** |
-| the query vector as a literal, the zero vector as a text parameter | generic | **208.464 ms** |
-| two **literals** | generic | **83.765 ms** |
-| two **`vector` parameters** (the production form) | generic | **87.828 ms** |
+| two **text parameters**, cast per row (the form of before the correction) | generic | **950.022 ms** |
+| the query vector as a text parameter, the zero vector as a literal | generic | **835.008 ms** |
+| the query vector as a literal, the zero vector as a text parameter | generic | **210.476 ms** |
+| two **literals** | generic | **85.510 ms** |
+| two **`vector` parameters** (the production form) | generic | **87.889 ms** |
 
 The table isolates the cause exactly:
 
-* the **query vector** costs **734 ms** of the 943 ms — its text is
-  about 10 kB and it was parsed once for every row of the tenant;
-* the **zero vector** costs **125 ms** of the 943 ms — it is a short
-  text, but it was parsed once per row as well;
-* together the two casts cost **859 ms** of the 943 ms.
+* the **query vector** costs **740 ms** of the 950 ms — its text is about 10 kB and it was parsed once for every row of the tenant;
+* the **zero vector** costs **115 ms** of the 950 ms — it is a short text, but it was parsed once per row as well;
+* together the two casts cost **855 ms** of the 950 ms.
 
-And the production form — the two vectors bound as `vector` — is
-**as fast as inlining them as literals** (87.8 ms against 83.8 ms).
-That is the proof that the parameter *type*, and nothing else, was the
-defect: the production statement now costs what a statement with the
-vectors hard-coded into it costs.
+And the production form — the two vectors bound as `vector` — is **as fast as inlining them as literals** (87.9 ms against 85.5 ms).
 
 ### 8.3 The correction
 
@@ -784,27 +961,50 @@ PostgreSQL resolves a parameter that is cast to a known type to that
 type, so the value is parsed by `vector_in` **when the parameter is
 bound** — once per execution — and not once per row.
 
+**The comparison of the two forms is in §8.3.1**, and it is a
+comparison through **one** layer. The two rows of the plan state below
+are the *plan* comparison, measured on the **statement itself** (the
+two forms of §8.2), and they are kept apart from it on purpose:
+
+| the statement, on the **generic** plan | p50 |
+|---|---|
+| the form of **before** the correction (the vectors as text) | **950.022 ms** — §8.2 |
+| the form of **after** the correction (the vectors as vectors) | **87.889 ms** — §8.2 |
+
+**The custom plan is the same for the two forms** — §8.2 shows the
+production form at **87.9 ms** against **85.5 ms** for the statement
+with the vectors inlined as literals, and the plan of the two forms is
+the same shape. The correction removes the difference between the two
+**plans**, which is what the generic plan used to pay for.
+
 | | before the correction | after the correction |
 |---|---|---|
-| the generic plan of the route, 9 000 rows | **881 ms** (p50 of 30) | **87 ms** (p50 of 30) |
-| the custom plan of the route | 84 ms | 84 ms |
-| the route at 120 000 rows, stale statistics | see §9 | see §9 |
+| the retrieval path at 120 000 rows, stale statistics | see §9 | see §9 |
 
-**The same session, the two statements, one after the other.** The
-numbers above come from two separate runs. The probe of §8.1 was
-extended so that it runs the statement of **before** the correction and
-the statement of **after** it **in the same session**, on the same
-connection, with the same data — so that the comparison cannot be
-explained by the state of the machine:
+#### 8.3.1 The controlled before/after comparison
 
-| the statement of the **complete route**, 10 000 rows | p50 | p95 | min | max |
-|---|---|---|---|---|
-| **before** the correction (the vectors as text) | **918.712 ms** | 1 050.375 ms | 888.020 ms | 1 100.335 ms |
-| **after** the correction (the vectors as vectors) | **91.172 ms** | 100.518 ms | 88.002 ms | 101.575 ms |
+The comparison that counts is the one of §8.1 (item 4): the statement
+of **before** the correction and the statement of **after** it,
+measured through the **same** application layer, on the **same**
+connection, in the **same** session, **interleaved**.
 
-The ratio is **10.1**. Both statements ran on the same connection, in
-the same session, with the same prepared-statement cache and the same
-data; the only difference is the declared type of the two parameters.
+**The layer** is the **database retrieval path** of the application:
+the readiness aggregate, the decision of the rollout, and the
+retrieval helper the route then takes. It is **not** the endpoint: the
+embedding call, the validation before the database work, the
+HTTP/ASGI/authentication overhead and the response serialization are
+outside it, and the **full endpoint latency is not measured** (§6.1).
+
+
+
+| the form of the statement, through the **database retrieval path**, 10 000 rows | p50 | p95 | min | max | samples | plan state | statements per execution |
+|---|---|---|---|---|---|---|---|---|
+| **after** the correction (the vectors as vectors) | **104.519 ms** | 118.204 ms | 92.208 ms | 143.097 ms | 30 | generic (30G/0C during the measured executions) | [2] |
+| **before** the correction (the vectors as text) | **1001.657 ms** | 1134.521 ms | 925.075 ms | 1187.983 ms | 30 | generic (30G/0C during the measured executions) | [2] |
+
+The ratio of the two p50 is **9.58**.
+
+Both forms were measured with the **same** database, the same tenant, the same statistics and the same warm cache, on **one connection** and in **one session**, with **8 warm-ups** and **30 measured executions** each, **interleaved** (one execution of each form per round) so that the drift of the machine cannot be mistaken for a difference between the forms.  The plan counters of ``pg_prepared_statements`` show that both prepared statements ran the measured executions with the **generic** plan (30 generic and 0 custom plans during the measured executions for the form of after the correction, and 30 generic and 0 custom for the form of before it).  The raw samples are in the report.
 
 The change is deliberately minimal:
 
@@ -818,9 +1018,11 @@ The change is deliberately minimal:
 * there is **no** global setting, **no** change of the pool, **no**
   change of the server or of the database configuration;
 * the statement is still one statement, and the route still issues two
-  statements for a fully converted tenant.
+  statements for a fully converted tenant **on the result-bearing
+  path** — the **empty-ranking** branch asks one more question and
+  issues three (§4.1.2).
 
-The four new tests of §4.1 (group H) pin the correction, so that the
+The **five** new tests of §4.1 (group H) pin the correction, so that the
 defect cannot come back unnoticed.
 
 **The alternative was not used.** Forcing the custom plan
@@ -881,14 +1083,20 @@ fence, and with the fence written as a literal.
 
 The fence is nevertheless kept, and the reason is a **structural
 guarantee**, not a performance measurement. `LIMIT ALL OFFSET 0` makes
-the sub-select *not simple* for PostgreSQL, so the planner is not
-allowed to pull it up: the inner query keeps its own projection and its
-own `LIMIT`/`OFFSET` semantics, and the distance expression is
-evaluated once per row inside the sub-select. Whether a particular
-parameter mix would have led the planner to fold it away is not a
-property the code should depend on — the fence removes the
-possibility, it changes no row of the result, and it costs nothing
-measurable.
+the sub-select *not simple* for PostgreSQL, so the planner is **not
+allowed** to pull it up: the inner query keeps its own projection and
+its own `LIMIT`/`OFFSET` semantics. Whether a particular parameter mix
+would have led the planner to fold it away is not a property the code
+should depend on — the fence removes the *possibility*, it changes no
+row of the result, and it costs nothing that could be measured.
+
+**What is *not* claimed.** The fence is **not** claimed to be a
+latency optimisation, and it is **not** claimed to avoid a duplicate
+computation: the measurement above did **not** observe either. The
+planner produced the **same** plan shape and the same latency with the
+fence, with the fence written as a literal, and with no fence at all.
+The guarantee is about what the planner is *permitted* to do, not about
+what it *did* on the day of the measurement.
 
 ### 8.5 The acceptable operating conditions
 
@@ -933,7 +1141,7 @@ the planner builds from that is the plan for a table of **one** row.
 ### 9.2 What the refresh changes
 
 At the 120 000-row scale, on the disposable database of the probe, with
-the **complete route** (the readiness aggregate plus the ranking):
+the **database retrieval path** (the readiness aggregate plus the ranking):
 
 | | before the `ANALYZE` | after the `ANALYZE` |
 |---|---|---|
@@ -941,9 +1149,9 @@ the **complete route** (the readiness aggregate plus the ranking):
 | the rows the planner **estimates** for the limit | **1** | **10** |
 | the plan the planner builds | `Limit` → `Sort` → `Subquery Scan` → `Nested Loop` → `Bitmap Heap Scan` + `Memoize` → `Index Scan` | `Limit` → `Sort` → `Subquery Scan` → `Gather` → `Nested Loop` → `Seq Scan` + `Index Scan` |
 | the cost the planner estimates | 570.03 | 7 457.83 |
-| the route, one execution | 2 105 ms | – |
-| the route, twelve executions | 1 593 ms … 1 702 ms | – |
-| the route, **30 measured executions** | – | **p50 1 540 ms, p95 1 581 ms, min 1 496 ms, max 1 618 ms** |
+| the retrieval path, one execution | 2 105 ms | – |
+| the retrieval path, twelve executions | 1 593 ms … 1 702 ms | – |
+| the retrieval path, **30 measured executions** | – | **p50 1 540 ms, p95 1 581 ms, min 1 496 ms, max 1 618 ms** |
 
 The duration of the refresh itself was **1.0 s** (and 0.27 s on a second
 run) — an `ANALYZE` of a 120 000-row table is cheap.
@@ -1075,5 +1283,8 @@ ids, so the assertion cannot pass by accident.
 | the exact path is **linear** in the rows of the tenant | 1 540 ms at 120 000 rows, because the ranking is exact and there is no vector index. An ANN index would change that — and the trade-off is out of scope for this stage. |
 | the plan a connection settles on depends on the scale and on the statistics | it is recorded per block, and the correction of §8.3 removed the case where the two plans differed in cost. It can still differ in *shape*, which is the planner's decision. |
 | the **hosted** gate proves the tests pass, not the latency | the hosted run prints the outcome counts, not the benchmark numbers. |
+| the **published** latency is the latency of the **database retrieval path**, not of the endpoint | the embedding call, the validation before the database work, the HTTP/ASGI/authentication overhead and the response serialization are **outside** the measured layer. The **full endpoint and end-to-end latency is neither measured nor estimated** here (§6.1). |
+| the **before/after ratio** is a ratio of the two forms of the **same statement**, through the same layer | it is not the ratio of the *endpoint*, and it is not the ratio of the *five forms* of §8.2, which were measured on separate connections. The controlled comparison is §8.3.1. |
+| the **local** OpenAPI failure is an observation about this sandbox | it is reproduced identically at the pinned base and at the head (§5.1), and it is caused by FastAPI 0.166.0, which is outside the range the repository pins. The hosted environment is green. |
 | the **Stage A backfill** was not run at scale here | the probe of §9 used a bulk load, which is the worst case for the statistics; the backfill itself writes in batches of 100 and does not create that situation. |
 | the **negative controls** cover six rules | they cover the rules that the suite pins. A rule that no test pins has no control. |

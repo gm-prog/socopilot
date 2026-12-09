@@ -244,6 +244,21 @@ async def _exact_sql_search(
     the limit, so an embedding whose alert belongs to another tenant
     neither leaks nor consumes one of the K slots.  There is no second
     statement per result: the metadata travels with the ranking.
+
+    The count of statements therefore depends on the outcome:
+
+    * the ordinary **result-bearing** path issues **one** statement
+      (the ranking); the route adds the readiness aggregate, so the
+      route issues **two**;
+    * the **empty-ranking** branch issues **one more** statement -- the
+      compatibility check that tells "the tenant holds no comparable
+      vector" apart from "comparable vectors, but no alert matched".
+      The two are different answers (``index_not_ready`` and
+      ``no_matches``), so the question needs its own statement.
+
+    The branch changes no response semantics: it does not invent a
+    score, and it does not change the status of the result-bearing
+    path.
     """
     hits = rows_to_hits(
         (

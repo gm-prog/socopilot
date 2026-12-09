@@ -293,12 +293,23 @@ def build_exact_rank_statement(
             func.vector_dims(AlertEmbedding.embedding_v)
             == bindparam("dimensions", value=dimensions),
         )
-        # The fence.  Without it the planner folds the sub-select into
-        # the outer query and evaluates the distance expression twice
-        # per row (once for the score, once for the order); with it the
-        # distance is computed exactly once.  `OFFSET 0` is the
-        # documented way to keep a sub-select from being folded away,
-        # and it changes no row of the result.
+        # The fence.  `OFFSET 0` makes the sub-select *not simple* for
+        # PostgreSQL, so the planner is not allowed to pull it up: the
+        # inner query keeps its own projection and its own
+        # `LIMIT`/`OFFSET` semantics, and the outer query only sorts
+        # what it produced.  That is a **structural guarantee**, not a
+        # measured speed-up.
+        #
+        # The measurement of 2026-12-09 does *not* support the claim
+        # that the fence is a latency optimisation: with and without
+        # the fence the production statement produced the *same* plan
+        # shape and the same latency (the three forms of the inner
+        # sub-select were within the noise of each other in an
+        # interleaved measurement).  What the fence removes is the
+        # *possibility* that a particular parameter mix would lead the
+        # planner to fold the sub-select away -- the code should not
+        # depend on the planner's choice.  The fence changes no row of
+        # the result, and it costs nothing that could be measured.
         .offset(0)
     ).subquery()
 

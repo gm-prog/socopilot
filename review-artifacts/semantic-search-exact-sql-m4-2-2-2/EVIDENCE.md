@@ -611,6 +611,11 @@ The runs of the pull request, with their commits:
 | 93 | `48344497526` | `636493263e3a59cc031575670f7ca6362b82f7ba` | success |
 | 94 | `48345826051` | `0820c67ddbe43f893d3091613766c7cf97547169` | success |
 | **95** | **`48364380905`** | **`c496843006289f77c5b0841d7bb4029d6b03f560`** | **success** |
+| 96 | `48365811644` | `b1e31f0010c4732e4d5692ab984820ed0b378623` | success |
+| 97 | `48367042915` | `08c6a258d175ed1ed7f239844ff369d60b295f43` | success |
+| 98 | `48367247385` | `647a8a25b8d5d6182800b7354505901f39501438` | success |
+| 99 | `48368377969` | `a976608c03b95b60aecbc57297ce84c0110e0eed` | success |
+| 100 | `48369511630` | `68cc7cdc1701a439a528c866bed7488092055b9f` | success |
 
 Run #92 is the **implementation correction** (`a8478ea`). Runs #93 and
 #94 are the **two documentation-only commits** on top of it — they
@@ -650,7 +655,9 @@ head `0820c67`, which is the commit **before** the second correction:
 the **thirtyth** test of the suite — the one that pins the statement
 count of the empty-ranking branch (§4.1.2) — was added by that
 correction, so run #94 could only run the 29 tests that existed then.
-Run #95 is the run of the final head, and it runs the **30** tests.
+Run #95 is the run of the head the measurements were made on, and it
+runs the **30** tests — and so do runs #96 to #100, the
+documentation-only commits on top of it.
 
 The hosted job `Backend tests (3.12)` **succeeded** in full — its
 `pytest -q` step without a database included — and its separate OpenAPI

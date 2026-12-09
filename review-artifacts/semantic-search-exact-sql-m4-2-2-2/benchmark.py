@@ -53,11 +53,11 @@ import json
 import math
 import os
 import random
-import statistics
 import sys
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[2] / "backend"
@@ -90,11 +90,18 @@ PROFILE_C = "ollama:test-model:1536:none:8000"
 #: number of statements, so the limit only changes the size of the
 #: payload -- but the legacy path issues one statement *per result*, so
 #: a large limit costs the legacy path 50 round trips.
+#: The matrix of the benchmark: the scales, the scenarios, the limits and
+#: the number of measured repetitions.
+#:
+#: The limits 5, 10 and 50 are measured at the 1 000- and 10 000-row
+#: scales; the exact SQL is measured at the 50 000- and 120 000-row
+#: scales.  Every block performs ``WARMUP_EXECUTIONS`` warm-ups and at
+#: least ``MIN_SAMPLES_FOR_PERCENTILE`` measured executions.
 MATRIX = [
-    (1_000, ("skewed", "multi", "partial", "ties"), (5, 10, 50), 7),
-    (10_000, ("skewed", "multi", "partial", "ties"), (5, 10, 50), 5),
-    (50_000, ("skewed",), (10, 50), 2),
-    (120_000, ("skewed",), (10,), 2),
+    (1_000, ("skewed", "multi", "partial", "ties"), (5, 10, 50), 30),
+    (10_000, ("skewed", "multi", "partial", "ties"), (5, 10, 50), 30),
+    (50_000, ("skewed",), (10, 50), 30),
+    (120_000, ("skewed",), (10,), 30),
 ]
 
 #: The scales at which the **legacy** path is measured.  It reads the
@@ -119,12 +126,28 @@ LEGACY_SKIPPED_REASON = (
 #: The legacy path is the expensive one: it reads the whole vector
 #: column of the tenant into the process and scores it there, so a
 #: single call at 10 000 rows takes seconds.
-LEGACY_REPEATS = {1_000: 7, 10_000: 5}
+LEGACY_REPEATS = {1_000: 30, 10_000: 30}
 
 #: The number of measured repetitions of the *route* (the whole
 #: request).  The route of the "partial" scenario runs the legacy path
 #: internally, so it is expensive there too.
-ROUTE_REPEATS = {1_000: 7, 10_000: 5, 50_000: 2, 120_000: 2}
+ROUTE_REPEATS = {1_000: 30, 10_000: 30, 50_000: 30, 120_000: 30}
+
+#: The number of **warm-up** executions before every measured block.
+#:
+#: Eight is the smallest number that is certainly past PostgreSQL's
+#: ``custom_plans`` threshold (5): the first five executions of a
+#: prepared statement are planned with the parameter values known
+#: ("custom" plan), and after that PostgreSQL may switch to the
+#: "generic" plan -- the one that does not know the values.  The two
+#: plans differ by a factor of eleven on the skewed shape, so a
+#: measurement that mixes them measures nothing.  Eight warm-ups plus
+#: thirty measured executions are all executed on the **same**
+#: connection, so they all use the same prepared statement.
+WARMUP_EXECUTIONS = 8
+
+#: The number of measured repetitions of the exact ranking helper.
+EXACT_REPEATS = {1_000: 30, 10_000: 30, 50_000: 30, 120_000: 30}
 
 #: The number of rows whose vector is *close* to the query vector.  They
 #: are the ones the two paths have to agree on, and they are what makes
@@ -477,26 +500,127 @@ class Counter:
         return len(self.statements)
 
 
+#: The smallest number of measured samples a percentile may be published
+#: from.  A percentile of a handful of samples is not a percentile, it
+#: is a sample: with two measurements the "95th percentile" is an
+#: interpolation between two points, and any change in the measurement
+#: moves it by half of the whole spread.  Rows with fewer samples than
+#: this publish ``None`` for the percentile and say why.
+MIN_SAMPLES_FOR_PERCENTILE = 30
+
+
+def _percentile(ordered: Sequence[float], quantile: float) -> float:
+    """The ``quantile`` of an **already sorted** sequence, by linear
+    interpolation between the closest ranks.
+
+    This is the "inclusive" linear-interpolation method -- the one
+    NumPy's ``numpy.percentile`` uses by default, the one Excel's
+    ``PERCENTILE.INC`` uses, and the one NIST describes as method 5
+    (the "linear interpolation of the empirical distribution
+    function").  The rank of the quantile is
+
+        position = (n - 1) * q
+
+    and the value is the linear interpolation between the two samples
+    that surround it.  For ``n = 1`` the single sample is returned; for
+    a rank that falls exactly on a sample, that sample is returned.
+
+    The method matters: it is monotone in ``q``, so ``p95 >= p50`` can
+    never be violated by the arithmetic -- the violation the previous
+    implementation produced was caused by *selecting the wrong index*,
+    not by the interpolation.
+
+    The previous implementation was
+
+        ordered[max(0, int(len(ordered) * 0.95) - 1)]
+
+    which is not a percentile at all: with two samples it selected the
+    **minimum** (so the published p95 was *below* the p50), and with
+    five samples it selected the fourth value instead of the 95th
+    percentile of five samples.
+    """
+    if not ordered:
+        raise ValueError("a percentile needs at least one sample")
+    if not 0.0 <= quantile <= 1.0:
+        raise ValueError(f"the quantile has to be between 0 and 1, not {quantile!r}")
+
+    position = (len(ordered) - 1) * quantile
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return float(ordered[lower])
+    weight = position - lower
+    return float(ordered[lower] + (ordered[upper] - ordered[lower]) * weight)
+
+
 def _percentiles(samples: list[float]) -> dict:
+    """Describe a list of measurements.
+
+    ``p50_ms`` and ``p95_ms`` are the linear-interpolation percentiles
+    of the measured samples (see :func:`_percentile`).  The percentile
+    is only published when there are at least
+    ``MIN_SAMPLES_FOR_PERCENTILE`` measurements; below that it is
+    ``None`` and ``percentile_note`` says why.  ``p50_ms`` is published
+    whenever there is at least one measurement, because the median of
+    a handful of samples is still the median of those samples.
+    """
+    if not samples:
+        raise ValueError("a measurement needs at least one sample")
     ordered = sorted(samples)
-    return {
-        "p50_ms": round(statistics.median(ordered), 3),
-        "p95_ms": round(ordered[max(0, int(len(ordered) * 0.95) - 1)], 3),
+    count = len(ordered)
+    published = count >= MIN_SAMPLES_FOR_PERCENTILE
+
+    result = {
+        "p50_ms": round(_percentile(ordered, 0.50), 3),
+        "p95_ms": round(_percentile(ordered, 0.95), 3) if published else None,
         "min_ms": round(ordered[0], 3),
         "max_ms": round(ordered[-1], 3),
+        "samples": count,
     }
+    if not published:
+        result["percentile_note"] = (
+            f"p95 is not published: {count} measured sample(s) is fewer than the "
+            f"{MIN_SAMPLES_FOR_PERCENTILE} a percentile needs; the p50 is the "
+            f"median of those {count} samples"
+        )
+    return result
 
 
-async def _measure(fn, engine, repeats: int, warmup: int = 1) -> dict:
-    """Run ``fn`` ``repeats`` times and describe the retrieval.
+async def _measure(
+    fn,
+    engine,
+    repeats: int,
+    warmup: int = WARMUP_EXECUTIONS,
+    label: str = "",
+    plan_state=None,
+) -> dict:
+    """Run ``fn`` and describe the retrieval.
 
-    The first runs are *warm-ups*: they are not measured.  Without them
-    the first measurement of a scale would carry the cold cache of the
-    database and of the operating system, and the numbers would not be
-    comparable with the others.
+    The shape of the measurement is the shape of the *application*:
+
+    * every execution of the block runs on the **same connection**, so
+      the prepared statement is the same statement -- the one the
+      application re-uses;
+    * the first ``warmup`` executions are **warm-ups**: they are not
+      measured.  They serve two purposes.  They put the pages of the
+      tenant into the page cache (so the block measures the retrieval
+      and not the disk), and they push the prepared statement past
+      PostgreSQL's ``custom_plans`` threshold, so the measured
+      executions run with the plan the application really uses -- the
+      *generic* plan of a prepared statement.  Measuring the first five
+      executions would measure the custom plan instead, which is not
+      what a request in production sees;
+    * ``repeats`` executions are measured.  A percentile needs enough
+      samples, so the harness asks for at least
+      ``MIN_SAMPLES_FOR_PERCENTILE`` of them.
     """
     for _ in range(warmup):
         await fn()
+
+    # The state of the plan cache is read **after** the warm-ups and
+    # **after** the measured executions, so that the delta describes
+    # the measured executions and not the whole life of the connection.
+    before = await plan_state() if plan_state is not None else None
 
     samples = []
     rss_growth = 0
@@ -514,13 +638,223 @@ async def _measure(fn, engine, repeats: int, warmup: int = 1) -> dict:
         statements = counter.count
         payload = result["payload_bytes"]
         result_shape = result["shape"]
-    return {
+
+    reported = {
         **_percentiles(samples),
         "statements": statements,
         "rss_growth_bytes": rss_growth,
         "payload_bytes": payload,
         "result": result_shape,
+        "warmup_executions": warmup,
+        "page_cache": "warm",
     }
+    if label:
+        reported["shape"] = label
+    if plan_state is not None:
+        after = await plan_state()
+        reported["prepared_plans"] = _plan_state_delta(before, after)
+    return reported
+
+
+def _plan_state_delta(before: dict | None, after: dict) -> dict:
+    """The plan state of the executions between two readings.
+
+    The counters of ``pg_prepared_statements`` are cumulative over the
+    life of the connection.  The *delta* between the reading before the
+    measured block and the reading after it says which plan the
+    measured executions actually ran with -- which is the only thing
+    the reader needs.
+    """
+    if before is None:
+        return after
+    before_by_name = {entry["name"]: entry for entry in before["statements"]}
+    entries = []
+    generic = 0
+    custom = 0
+    for entry in after["statements"]:
+        old = before_by_name.get(entry["name"], {"generic_plans": 0, "custom_plans": 0})
+        entry_generic = entry["generic_plans"] - old["generic_plans"]
+        entry_custom = entry["custom_plans"] - old["custom_plans"]
+        generic += entry_generic
+        custom += entry_custom
+        entries.append(
+            {
+                "name": entry["name"],
+                "generic_plans": entry_generic,
+                "custom_plans": entry_custom,
+                "is_retrieval_statement": True,
+            }
+        )
+    if generic:
+        plan_state = "generic"
+    elif custom:
+        plan_state = "custom"
+    else:
+        plan_state = "unknown"
+    return {
+        "plan_state": plan_state,
+        "generic_plans": generic,
+        "custom_plans": custom,
+        "statements": entries,
+    }
+
+
+async def _prepared_plan_state(session) -> dict:
+    """The state of the prepared statements of the connection.
+
+    PostgreSQL keeps a plan cache per prepared statement, and the
+    counters of ``pg_prepared_statements`` say how often the statement
+    was planned with the *custom* plan (the parameter values known) and
+    how often with the *generic* plan (the values unknown).  That is
+    how the benchmark shows **which** plan the measured executions ran
+    with.
+
+    Before the correction of 2026-12-09 the two plans differed by a
+    factor of eleven on the skewed shape, because the vector travelled
+    as a text parameter that the statement cast to ``vector`` once per
+    row under the generic plan.  The vectors are bound as vectors now,
+    and the two plans cost the same; the state is recorded anyway, so
+    that the reader can see which plan the numbers belong to.
+
+    The query is issued on the same session, and **after** the measured
+    block, so it does not change the statement count of the retrieval.
+    """
+    rows = (
+        await session.execute(
+            text(
+                "SELECT name, generic_plans, custom_plans, statement "
+                "FROM pg_prepared_statements"
+            )
+        )
+    ).all()
+    entries = []
+    for row in rows:
+        statement = row.statement or ""
+        # ``vector_dims`` is in the ranking statement and in no other
+        # statement of the route: the readiness aggregate never looks
+        # at the dimension.
+        if "vector_dims" not in statement:
+            continue
+        entries.append(
+            {
+                "name": row.name,
+                "generic_plans": row.generic_plans,
+                "custom_plans": row.custom_plans,
+                "is_retrieval_statement": True,
+            }
+        )
+    generic = sum(entry["generic_plans"] for entry in entries)
+    custom = sum(entry["custom_plans"] for entry in entries)
+    if generic:
+        # The statement has been planned generically at least once, so
+        # the plan the application uses is the generic one.
+        plan_state = "generic"
+    elif custom:
+        plan_state = "custom"
+    else:
+        plan_state = "unknown"
+    return {
+        "plan_state": plan_state,
+        "generic_plans": generic,
+        "custom_plans": custom,
+        "statements": entries,
+    }
+
+
+def build_previous_rank_statement(
+    tenant_id,
+    profile_id,
+    query_vector,
+    dimensions,
+    limit,
+):
+    """The ranking statement as it was **before** the correction of 2026-12-09.
+
+    The two vectors travelled as *text* parameters that the statement
+    cast to ``vector``.  With the custom plan the cast is folded into
+    a constant at planning time; with the generic plan it is evaluated
+    once per row, and the statement becomes an order of magnitude
+    slower.
+
+    The builder lives here so that the probes can compare the two
+    forms **in the same session**, on the same connection, with the
+    same prepared statement.  The production code is not touched: it is
+    the *older* form that the probes build, never the newer one.
+    """
+    from app.db.models.alert_embedding import AlertEmbedding
+    from app.db.models.normalized_alert import NormalizedAlert
+    from pgvector.sqlalchemy import Vector
+    from sqlalchemy import (
+        Boolean,
+        String,
+        and_,
+        bindparam,
+        case,
+        cast,
+        func,
+        literal,
+        select,
+    )
+
+    zero_vector = "[" + ",".join(["0"] * dimensions) + "]"
+    query_text = "[" + ",".join(repr(float(v)) for v in query_vector) + "]"
+    distance = case(
+        (bindparam("query_is_zero", value=False, type_=Boolean), literal(1.0)),
+        (
+            AlertEmbedding.embedding_v
+            == cast(
+                bindparam("zero_vector", value=zero_vector, type_=String), Vector()
+            ),
+            literal(1.0),
+        ),
+        else_=func.coalesce(
+            AlertEmbedding.embedding_v.cosine_distance(
+                cast(
+                    bindparam("query_vector", value=query_text, type_=String),
+                    Vector(),
+                )
+            ),
+            literal(1.0),
+        ),
+    )
+    inner = (
+        select(
+            AlertEmbedding.alert_id.label("alert_id"),
+            NormalizedAlert.title.label("title"),
+            distance.label("distance"),
+        )
+        .select_from(AlertEmbedding)
+        .join(
+            NormalizedAlert,
+            and_(
+                NormalizedAlert.id == AlertEmbedding.alert_id,
+                NormalizedAlert.tenant_id == AlertEmbedding.tenant_id,
+            ),
+        )
+        .where(
+            AlertEmbedding.tenant_id
+            == bindparam(
+                "tenant_id", value=tenant_id, type_=AlertEmbedding.tenant_id.type
+            ),
+            AlertEmbedding.model_name
+            == bindparam(
+                "profile_id", value=profile_id, type_=AlertEmbedding.model_name.type
+            ),
+            AlertEmbedding.embedding_v.is_not(None),
+            func.vector_dims(AlertEmbedding.embedding_v)
+            == bindparam("dimensions", value=dimensions),
+        )
+        .offset(0)
+    ).subquery()
+    return (
+        select(
+            inner.c.alert_id,
+            inner.c.title,
+            (literal(1.0) - inner.c.distance).label("score"),
+        )
+        .order_by(inner.c.distance, inner.c.alert_id)
+        .limit(bindparam("limit", value=limit))
+    )
 
 
 def _shape(outcome) -> dict:
@@ -650,16 +984,30 @@ def _parity(legacy: dict, exact: dict) -> dict:
     }
 
 
-def _explain(sync_connection, statement) -> dict:
-    """Run EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) on a statement.
+def _explain(sync_connection, statement, generic: bool = False) -> dict:
+    """Run EXPLAIN on a statement and return the plan.
 
     The plan is taken on a *synchronous* connection (psycopg2), because
     the compiled statement uses the named parameter style of that driver
     and ``EXPLAIN`` does not accept a prepared statement with
     positional parameters.
+
+    ``generic=False`` runs ``EXPLAIN (ANALYZE, BUFFERS, SETTINGS,
+    FORMAT JSON)``: the parameter values are known, so PostgreSQL plans
+    the statement with them -- that is the **custom** plan.
+
+    ``generic=True`` runs ``EXPLAIN (GENERIC_PLAN, FORMAT JSON)``:
+    PostgreSQL plans the statement *without* knowing the parameter
+    values -- that is the **generic** plan, the one a prepared
+    statement caches once it has been executed a few times.  The two
+    plans differ in shape, and the difference is a factor of eleven on
+    the skewed shape (see ``probe_prepared.py``).
     """
     compiled = statement.compile(dialect=sync_connection.dialect)
-    sql = "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) " + str(compiled)
+    if generic:
+        sql = "EXPLAIN (GENERIC_PLAN, FORMAT JSON) " + str(compiled)
+    else:
+        sql = "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, FORMAT JSON) " + str(compiled)
     raw = sync_connection.exec_driver_sql(sql, dict(compiled.params))
     plan = raw.scalar()
     return plan[0]
@@ -671,6 +1019,7 @@ def _plan_summary(plan: dict) -> dict:
     totals = {
         "execution_ms": round(plan.get("Execution Time", 0.0), 3),
         "planning_ms": round(plan.get("Planning Time", 0.0), 3),
+        "is_generic_plan": "Plan" in plan and "Execution Time" not in plan,
         "shared_hit_blocks": 0,
         "shared_read_blocks": 0,
         "rows": 0,
@@ -694,6 +1043,59 @@ def _plan_summary(plan: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _protocol() -> dict:
+    """How the numbers in this file were produced.
+
+    The protocol is part of the result: a number without the protocol
+    that produced it is not evidence.
+    """
+    return {
+        "measured_path": (
+            "the complete route: the readiness aggregate, the rollout "
+            "decision and the retrieval path the route then takes, "
+            "through the real AsyncSession over postgresql+asyncpg"
+        ),
+        "helper_path": (
+            "the exact ranking helper in isolation: one ranking "
+            "statement, no readiness aggregate -- it is published next "
+            "to the route and is never confused with it"
+        ),
+        "warmup_executions": WARMUP_EXECUTIONS,
+        "measured_executions": MIN_SAMPLES_FOR_PERCENTILE,
+        "connection": "one connection per block; every execution of a "
+        "block uses the same prepared statement",
+        "page_cache": "warm -- the cache is warmed before the block and "
+        "every execution of the block is a warm-cache execution",
+        "plan_state": (
+            "recorded per block from pg_prepared_statements: the "
+            "custom plan (the parameter values known) and the generic "
+            "plan (the values unknown).  The headline block is the "
+            "generic plan, which is the plan a long-lived pooled "
+            "connection uses; the custom plan is measured separately, "
+            "on a fresh measurement session"
+        ),
+        "percentile_method": (
+            "inclusive linear interpolation (NumPy/Excel PERCENTILE.INC, "
+            "NIST method 5); a p95 is published only when there are at "
+            f"least {MIN_SAMPLES_FOR_PERCENTILE} measured samples"
+        ),
+        "statement_count": (
+            "the number of statements the measured block issues, "
+            "counted by the engine's event hook"
+        ),
+        "rss_growth": (
+            "the largest growth of the resident memory of the process "
+            "during a single execution of the block"
+        ),
+        "statistics": (
+            "the statistics of the tables are refreshed with ANALYZE "
+            "after the bulk load and before anything is measured; the "
+            "stale-statistics case is measured separately by "
+            "probe_plan_stats.py and probe_stale_statistics.py"
+        ),
+    }
+
+
 async def run(out_path: Path, plans_dir: Path | None) -> None:
     from app.vector.exact import build_exact_rank_statement, build_readiness_statement
     from sqlalchemy import create_engine
@@ -707,6 +1109,7 @@ async def run(out_path: Path, plans_dir: Path | None) -> None:
 
     results = {
         "environment": await _environment(async_url),
+        "protocol": _protocol(),
         "scenarios": [],
     }
 
@@ -759,11 +1162,19 @@ async def run(out_path: Path, plans_dir: Path | None) -> None:
                     # warm-up is stated here so that no reader mistakes
                     # the numbers for a cold-cache measurement.
                     await _warm_cache(session, tenant_id, profile_id)
+
+                    # The complete route: the readiness aggregate, the
+                    # decision of the rollout and the retrieval path the
+                    # route then takes.  This is what a client waits
+                    # for, and it is the number that is published.
                     route = await _measure(
                         _route_call(session, tenant_id, vector, profile_id, limit),
                         engine,
                         ROUTE_REPEATS.get(total, repeats),
+                        label="complete route (readiness + the chosen path)",
+                        plan_state=lambda: _prepared_plan_state(session),
                     )
+
                     legacy = None
                     if total in LEGACY_SCALES:
                         legacy = await _measure(
@@ -772,7 +1183,13 @@ async def run(out_path: Path, plans_dir: Path | None) -> None:
                             ),
                             engine,
                             LEGACY_REPEATS.get(total, repeats),
+                            label="legacy helper (JSONB in, Python scoring)",
                         )
+
+                    # The exact ranking helper **in isolation**: one
+                    # statement, no readiness aggregate.  It is published
+                    # next to the route so that the two are not
+                    # conflated -- the route issues one statement more.
                     exact = await _measure(
                         _exact_call(
                             session,
@@ -783,7 +1200,53 @@ async def run(out_path: Path, plans_dir: Path | None) -> None:
                             limit,
                         ),
                         engine,
-                        repeats,
+                        EXACT_REPEATS.get(total, repeats),
+                        label="exact ranking helper (one ranking statement)",
+                        plan_state=lambda: _prepared_plan_state(session),
+                    )
+
+                # ---- the same block with the custom plan ------------------
+                # The generic plan is what a long-lived pooled
+                # connection uses, and it is the steady state the
+                # headline numbers describe.  The custom plan is the
+                # plan PostgreSQL builds while it still knows the
+                # parameter values; it is measured **separately**, on a
+                # fresh connection whose session is told to keep the
+                # custom plan, so that the two plan states can be
+                # compared with the same number of samples.
+                #
+                # The setting is a property of the *measurement
+                # session*.  It is not a global setting, it does not
+                # touch the server, the database or the pool, and
+                # production does not use it -- the production
+                # statement needs no such setting since the vectors are
+                # bound as vectors.
+                async with SessionLocal() as custom_session:
+                    await custom_session.execute(
+                        text("SET plan_cache_mode = force_custom_plan")
+                    )
+                    route_custom = await _measure(
+                        _route_call(
+                            custom_session, tenant_id, vector, profile_id, limit
+                        ),
+                        engine,
+                        ROUTE_REPEATS.get(total, repeats),
+                        label="complete route, custom plan (measurement session only)",
+                        plan_state=lambda: _prepared_plan_state(custom_session),
+                    )
+                    exact_custom = await _measure(
+                        _exact_call(
+                            custom_session,
+                            tenant_id,
+                            vector,
+                            profile_id,
+                            dimensions,
+                            limit,
+                        ),
+                        engine,
+                        EXACT_REPEATS.get(total, repeats),
+                        label="exact ranking helper, custom plan (measurement session only)",
+                        plan_state=lambda: _prepared_plan_state(custom_session),
                     )
 
                 # The plans of the statements of both paths.
@@ -797,6 +1260,14 @@ async def run(out_path: Path, plans_dir: Path | None) -> None:
                     with sync_engine.connect() as conn:
                         raw_plans["readiness"] = _explain(conn, readiness)
                         raw_plans["exact_rank"] = _explain(conn, rank)
+                        # The *generic* plan of the same statement -- the
+                        # one a prepared statement caches once PostgreSQL
+                        # stops planning with the parameter values.  The
+                        # plan above is the custom one (the values are
+                        # known), and the two differ.
+                        raw_plans["exact_rank_generic"] = _explain(
+                            conn, rank, generic=True
+                        )
                     plans = {k: _plan_summary(v) for k, v in raw_plans.items()}
                     if plans_dir is not None:
                         plans_dir.mkdir(parents=True, exist_ok=True)
@@ -809,6 +1280,8 @@ async def run(out_path: Path, plans_dir: Path | None) -> None:
                     "route": route,
                     "legacy": legacy,
                     "exact": exact,
+                    "route_custom_plan": route_custom,
+                    "exact_custom_plan": exact_custom,
                     "plans": plans,
                 }
                 if legacy is None:

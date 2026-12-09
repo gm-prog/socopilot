@@ -811,6 +811,214 @@ async def test_the_limit_is_applied_by_the_database(
 
 
 # ---------------------------------------------------------------------------
+# H. the vectors are bound as vectors, so that the database parses them
+#    once per execution and not once per row
+# ---------------------------------------------------------------------------
+
+
+def test_the_vector_parameters_are_bound_as_vectors():
+    """The statement declares the vector parameters with the vector type.
+
+    This is the guard against the generic-plan regression that the
+    independent review of 2026-12-09 found and that this change fixes.
+
+    The vector used to travel as a *text* parameter that the statement
+    cast to ``vector`` (``CAST($1::VARCHAR AS VECTOR)``).  With the
+    **custom** plan the cast is folded into a constant at planning
+    time.  With the **generic** plan -- the plan a prepared statement
+    caches after a handful of executions, which is what a long-lived
+    pooled connection uses -- the parameter is unknown at planning
+    time, the cast is no longer constant, and PostgreSQL parses the
+    text of the vector again **for every row of the tenant**.  At 9 000
+    rows that is 9 000 parses of a 768-dimension vector, and the
+    statement goes from 88 ms to 943 ms.
+
+    Binding the parameters with the type ``vector`` moves the parse to
+    the moment the parameter is bound, which happens once per
+    execution.  The assertion below is on the *rendered statement*, so
+    it does not depend on a timing, and it cannot be satisfied by a
+    statement that casts a text parameter.
+    """
+    from sqlalchemy.dialects.postgresql import asyncpg as asyncpg_dialect
+
+    from app.vector.exact import build_exact_rank_statement
+
+    statement = build_exact_rank_statement(
+        uuid4(), _profile().profile_id, QUERY, DIM, 10
+    )
+    rendered = str(statement.compile(dialect=asyncpg_dialect.dialect()))
+
+    # The vector parameters are cast to VECTOR, and they are not cast
+    # from VARCHAR: the cast of a text parameter is the defect.
+    assert "::VARCHAR AS VECTOR" not in rendered, rendered
+    assert "AS VECTOR)" in rendered, rendered
+
+    # The values themselves are still the vectors -- the change is the
+    # declared type, not the value.
+    compiled = statement.compile(dialect=asyncpg_dialect.dialect())
+    vectors = [v for k, v in compiled.params.items() if isinstance(v, list)]
+    assert len(vectors) == 2, compiled.params.keys()
+    assert vectors[0] == [0.0] * DIM, vectors[0]
+    assert vectors[1] == list(QUERY), vectors[1]
+
+
+def test_the_vector_travels_as_the_very_same_text_as_before():
+    """The correction changed the *declared type* of the parameter, not the value.
+
+    The statement used to build the text of the vector itself
+    (``"[" + ",".join(repr(float(v)) for v in vector) + "]"``) and to
+    bind it as a text parameter.  It now hands the list of floats to
+    pgvector's own ``Vector`` type, whose bind processor writes **the
+    same text** for the query vector -- byte for byte.  Only the
+    declared type of the parameter changed, and that is what moved the
+    parse from once per row to once per execution.
+
+    The **zero** vector is the one case where the text is not literally
+    the same: the old code wrote ``[0,0,0,0,0]`` and pgvector writes
+    ``[0.0,0.0,0.0,0.0,0.0]``.  The two are different strings and the
+    very same vector, so the test asserts the *equality of the parsed
+    vectors* in the database, and not the equality of the strings.
+    """
+    from pgvector.vector import Vector as PgVector
+    from sqlalchemy.dialects.postgresql import asyncpg as asyncpg_dialect
+
+    from app.vector.exact import build_exact_rank_statement
+
+    vector = [0.1, 1 / 3, -0.0, 1e-8, 0.5]
+    # The old formatter of the query vector, verbatim.
+    expected = "[" + ",".join(repr(float(v)) for v in vector) + "]"
+    assert PgVector._to_db([float(v) for v in vector]) == expected
+
+    statement = build_exact_rank_statement(
+        uuid4(), _profile().profile_id, vector, len(vector), 10
+    )
+    compiled = statement.compile(dialect=asyncpg_dialect.dialect())
+    bound = [value for value in compiled.params.values() if isinstance(value, list)]
+    assert len(bound) == 2, bound
+
+    texts = {PgVector._to_db(value) for value in bound}
+    # The query vector travels as the very same text as before.
+    assert expected in texts, texts
+    # The zero vector travels as pgvector's own text.
+    zero_text = PgVector._to_db([0.0] * len(vector))
+    assert zero_text in texts, texts
+    assert zero_text == "[" + ",".join(["0.0"] * len(vector)) + "]"
+    # ... and that is the very same vector as the old "[0,0,0,0,0]".
+    assert zero_text != "[" + ",".join(["0"] * len(vector)) + "]"
+
+
+async def test_the_zero_vector_is_the_same_vector_as_the_one_of_before(seeded):
+    """The zero vector the statement binds is *equal* to the one of before.
+
+    The text of the zero vector changed (``[0,0,0,0,0]`` became
+    ``[0.0,0.0,0.0,0.0,0.0]``); the vector did not.  This test asks
+    the **database** -- the parser of ``vector_in`` is the one that
+    decides -- whether the two texts are the same vector.
+    """
+    from pgvector.vector import Vector as PgVector
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.vector.exact import build_exact_rank_statement
+
+    dimensions = 5
+    old_text = "[" + ",".join(["0"] * dimensions) + "]"
+    new_text = "[" + ",".join(["0.0"] * dimensions) + "]"
+
+    engine = create_async_engine(os.environ["TEST_DATABASE_URL_ASYNC"])
+    SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with SessionLocal() as session:
+            equal = await session.execute(
+                text("SELECT CAST(:old AS VECTOR) = CAST(:new AS VECTOR)"),
+                {"old": old_text, "new": new_text},
+            )
+            assert equal.scalar() is True
+            # ... and the same for the vector of the statement itself.
+            statement = build_exact_rank_statement(
+                seeded["tenants"]["many"],
+                _profile().profile_id,
+                [0.25] * dimensions,
+                dimensions,
+                10,
+            )
+            compiled = statement.compile()
+            bound = [
+                value for value in compiled.params.values() if isinstance(value, list)
+            ]
+            assert len(bound) == 2, bound
+
+            zero = [value for value in bound if set(value) == {0.0}]
+            assert len(zero) == 1, bound
+            same = await session.execute(
+                text("SELECT CAST(:old AS VECTOR) = CAST(:new AS VECTOR)"),
+                {"old": old_text, "new": PgVector._to_db(zero[0])},
+            )
+            assert same.scalar() is True
+    finally:
+        await engine.dispose()
+
+
+async def test_the_prepared_statement_binds_the_vectors_as_vectors(
+    monkeypatch, seeded, async_client_factory
+):
+    """The database sees the vector parameters as vectors.
+
+    The proof is read from the catalogue of the server itself:
+    ``pg_prepared_statements.parameter_types`` holds the type of every
+    parameter of the prepared statement, and the type of the two vector
+    parameters has to be the ``vector`` type.  A statement that casts
+    a text parameter would show ``varchar`` there instead -- and that
+    is exactly the defect the guard above is about.
+
+    The row that is inspected is the one with the **most** parameters.
+    The query above matches its own text -- the pattern ``vector_dims``
+    appears in it -- and that self-match has no parameter at all, so
+    the order has to be decided by something else than the order of the
+    rows.
+    """
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from app.vector.exact import build_exact_rank_statement
+
+    tenant = seeded["tenants"]["many"]
+    resp = await async_client_factory(monkeypatch, tenant, limit=3)
+    assert resp.status_code == 200, resp.text
+
+    engine = create_async_engine(os.environ["TEST_DATABASE_URL_ASYNC"])
+    SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with SessionLocal() as session:
+            statement = build_exact_rank_statement(
+                tenant, _profile().profile_id, QUERY, DIM, 10
+            )
+            await session.execute(statement)
+            rows = (
+                await session.execute(
+                    text(
+                        "SELECT parameter_types FROM pg_prepared_statements "
+                        "WHERE statement LIKE '%vector_dims%' "
+                        "ORDER BY coalesce(array_length(parameter_types, 1), 0) DESC"
+                    )
+                )
+            ).all()
+    finally:
+        await engine.dispose()
+
+    assert rows, "the ranking statement was not prepared on the connection"
+    # ``parameter_types`` is an array of type names.
+    parameter_types = [str(name) for name in rows[0][0]]
+
+    # The two vector parameters -- the zero vector and the query vector
+    # -- are vectors.  The statement holds no other vector parameter.
+    assert parameter_types.count("vector") == 2, parameter_types
+    # The only textual parameter is the profile name, so the vector
+    # values do not travel as text any more.
+    assert parameter_types.count("character varying") == 1, parameter_types
+
+
+# ---------------------------------------------------------------------------
 # H. no N+1
 # ---------------------------------------------------------------------------
 

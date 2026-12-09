@@ -52,7 +52,7 @@ CONTROLS = [
         "NC-B3-the-zero-vector-rule",
         (
             """            AlertEmbedding.embedding_v
-            == cast(bindparam("zero_vector", value=zero_vector, type_=String), Vector()),
+            == cast(bindparam("zero_vector", value=zero_vector, type_=Vector()), Vector()),
             literal(1.0),
         ),""",
             """            False,

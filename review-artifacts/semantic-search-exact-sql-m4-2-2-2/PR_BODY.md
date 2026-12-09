@@ -3,7 +3,59 @@
 **Base:** `70f96ed53ea680641152bad76cc86498d5b45db4` (Stage A / PR #22, merged)
 **Target:** `fix/enrichment-outbox-recovery-20261108` (unchanged by this stage)
 
+> **This pull request was corrected by an independent review on
+> 2026-12-09.** The first version of its evidence was wrong; the
+> correction is described in §"The correction" below. The pull request
+> is kept in **draft** until the review is finished.
+
 ---
+
+## The correction
+
+The review reproduced the Stage B evidence independently and found three
+problems. All three are fixed, and **every number was regenerated from
+a measurement** — no number was edited by hand.
+
+1. **The p95 was not a percentile.** The old formula selected an
+   *index* (`ordered[int(n * 0.95) - 1]`); with two samples it
+   published the **minimum**, so the p95 could be **below** the p50.
+   The percentile is now the inclusive linear-interpolation method
+   (NumPy/Excel `PERCENTILE.INC`, NIST method 5), it is monotone in the
+   quantile, and **a p95 is not published from fewer than 30 measured
+   samples**. The unit tests cover the sample sizes 2, 5, 20 and 40 and
+   prove that the p95 can never be below the p50.
+2. **The measurement was not the application's method.** The blocks
+   measured with one warm-up and 2 to 7 repetitions, and the plan state
+   of the prepared statement was not controlled. Every block now
+   performs **8 warm-ups and 30 measured executions** on the **same
+   connection**, the page cache is labelled **warm**, and the plan
+   state of the measured executions is read from
+   `pg_prepared_statements` and recorded **per block**. The complete
+   route and the ranking helper are measured and published separately.
+3. **The statement bound the vectors as text — a ten-fold regression.**
+   The query vector and the zero vector travelled as text parameters
+   that the statement cast to `vector`. The custom plan folds the cast
+   into a constant; the **generic** plan — the plan a long-lived pooled
+   connection uses — evaluated it **once per row**, and the route went
+   from 87 ms to 881 ms. The two vector parameters are now declared
+   with the `vector` type, so the database parses them once per
+   execution. Measured in the **same session**, on the same connection
+   and with the same data, the statement of before the correction takes
+   **918.7 ms** and the statement of after it **91.2 ms** — a ratio of
+   **10.1**. The operators, the branches and the results are unchanged.
+   The query vector travels as byte for byte the same text as before;
+   the zero vector travels as the same **vector** in a different text
+   (`[0,0,0,0,0]` became `[0.0,0.0,0.0,0.0,0.0]`), and the database
+   itself is asked to confirm the equality. Four new tests pin the
+   correction.
+
+Nothing else was touched: not the tenant fence, not the authorisation,
+not the profile provenance, not the fallback rule, not the zero-vector
+semantics, not the dimension filter, not the join before the limit, not
+the response semantics, not the migrations, not the backfill, not the
+`OFFSET 0` fence, not the dimension of the column. No ANN/HNSW/IVFFlat,
+no Qdrant, no OpenSearch, no global setting, no change of the pool, no
+production data.
 
 ## What this stage does
 
@@ -72,7 +124,7 @@ The status semantics are unchanged:
    back to the complete legacy path. A partial answer — some rows from SQL,
    some from JSONB — is never produced.
 
-`backend/app/vector/exact.py` holds the whole decision, so the asynchronous
+`backend/app/vector/exact.py` holds the whole decision, so that the asynchronous
 route and the synchronous `VectorStore.semantic_search()` cannot drift apart.
 
 ## What is deliberately NOT in this stage
@@ -88,18 +140,18 @@ route and the synchronous `VectorStore.semantic_search()` cannot drift apart.
 
 ## Evidence
 
-The full evidence document — including the benchmark tables, the plan
-analyses, the negative controls and their transcripts — is in
+The full evidence document — including the measurement protocol, the
+benchmark tables, the plan analyses, the findings, the negative controls
+and their transcripts — is in
 [`review-artifacts/semantic-search-exact-sql-m4-2-2-2/EVIDENCE.md`](review-artifacts/semantic-search-exact-sql-m4-2-2-2/EVIDENCE.md).
 
 In short:
 
-* **25 new tests** against a **real PostgreSQL with pgvector**
+* **29 tests** against a **real PostgreSQL with pgvector**
   (`backend/tests/test_semantic_search_exact_db.py`), through the real ASGI
   application on a real `AsyncSession` over `postgresql+asyncpg` — a mocked
   session would prove nothing about the SQL. Passed against **pgvector 0.6.2
-  and 0.8.0** (25 / 25, and 91 / 91 together with the tenant-isolation and
-  embedding-contract suites).
+  and 0.8.0**.
 * the **parity with the legacy path is exact**: the same order, the same
   rounded scores, on vectors chosen so that every component is exactly
   representable as a float32.
@@ -110,29 +162,35 @@ In short:
   rule and the corresponding test fails. The implementation is restored
   after every control, and a control whose patch does not apply is reported
   as *inconclusive*, never as a pass.
-* the **benchmark** measures the production code (the route and its two
-  helpers) at 1 000 / 10 000 / 50 000 / 120 000 rows: wall-clock time, the
+* the **benchmark** measures the production code — the complete route and
+  the ranking helper, separately — at 1 000 / 10 000 / 50 000 / 120 000
+  rows: the p50, the p95, the minimum, the maximum, the sample count, the
   number of statements, the payload size, the growth of the resident
-  memory, and the parity — with the `EXPLAIN (ANALYZE, BUFFERS)` plans
-  stored next to the numbers. At 10 000 rows of one tenant: the exact path
-  needs **919 ms and one statement** where the legacy path needs
-  **3 549 ms and 16 statements**, and the resident memory of the process
-  grows by **0 bytes** where the legacy path grows by **353 MiB**. At
-  120 000 rows the exact path still needs one statement and 0 bytes, while
-  the legacy path would have to hold ~2.8 GB of Python floats in the
-  process — which is why it was not measured there, and why the result
-  file says so instead of leaving a hole.
+  memory, the plan state and the parity — with the
+  `EXPLAIN (ANALYZE, BUFFERS)` plans stored next to the numbers.
+  Every block performs **8 warm-ups and 30 measured executions** on the
+  same connection, with a warm page cache.
+* the **statement count does not depend on the limit**: the exact path
+  issues **one** statement, the route issues **two** for a fully converted
+  tenant, and the legacy path issues `1 + 3 × limit`.
+* the **memory of the process does not grow**: the exact path's growth of
+  the resident memory is **0 bytes** in every single measurement — the
+  vectors never travel to the process.
+* the **route never mixes the two paths**: for every measurement the answer
+  of the route is *identical* to the answer of the path it chose.
 * the **CI-equivalent validation**: every database suite against its own
   freshly migrated database, plus the OpenAPI determinism check and a
   comparison of the exported OpenAPI document with the one of the base
   commit — the two are **byte-identical**, so the endpoint's contract did
   not move.
-* the **hosted CI run of this pull request is green** (run `48315523360`):
-  "Backend tests (3.12)" → success, including the new fail-closed Stage B
-  gate, and the frontend job → success.
-* two **findings** the benchmark produced, both with a reproduction and a
-  transcript: the statistics decide the plan (§5.3), and the plan a
-  prepared statement caches (§5.4).
+* **three findings**, each with a reproduction through the actual
+  application path, a transcript and a raw report: the statistics decide
+  the plan; the plan a prepared statement caches; and the `OFFSET 0`
+  fence. The fence is **retained**: it costs nothing measurable — the
+  three forms of the inner sub-select are within the noise of each
+  other in an *interleaved* measurement — and it is a structural
+  guarantee that the planner may not pull the sub-select up.
+* the **hosted CI run of this pull request**: PR_CI_RUN_PLACEHOLDER
 
 ## The CI gate
 

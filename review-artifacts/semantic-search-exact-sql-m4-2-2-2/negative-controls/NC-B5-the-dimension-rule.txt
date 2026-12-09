@@ -2,11 +2,11 @@ F                                                                        [100%]
 =================================== FAILURES ===================================
 ___________ test_a_stored_vector_of_another_dimension_is_not_scored ____________
 
-self = <sqlalchemy.engine.base.Connection object at 0x7f2185800310>
-dialect = <sqlalchemy.dialects.postgresql.psycopg2.PGDialect_psycopg2 object at 0x7f2185900550>
-context = <sqlalchemy.dialects.postgresql.psycopg2.PGExecutionContext_psycopg2 object at 0x7f218587fb10>
-statement = <sqlalchemy.dialects.postgresql.base.PGCompiler object at 0x7f218587ee90>
-parameters = [{'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0,0,0]', ...}]
+self = <sqlalchemy.engine.base.Connection object at 0x7f6843ddda10>
+dialect = <sqlalchemy.dialects.postgresql.psycopg2.PGDialect_psycopg2 object at 0x7f6843e94610>
+context = <sqlalchemy.dialects.postgresql.psycopg2.PGExecutionContext_psycopg2 object at 0x7f6843f5cf10>
+statement = <sqlalchemy.dialects.postgresql.base.PGCompiler object at 0x7f6843df3b50>
+parameters = [{'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0.0,0.0,0.0]', ...}]
 
     def _exec_single_context(
         self,
@@ -120,11 +120,11 @@ parameters = [{'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vec
 /tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/base.py:1977: 
 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
 
-self = <sqlalchemy.dialects.postgresql.psycopg2.PGDialect_psycopg2 object at 0x7f2185900550>
-cursor = <cursor object at 0x7f21859d3e20; closed: -1>
+self = <sqlalchemy.dialects.postgresql.psycopg2.PGDialect_psycopg2 object at 0x7f6843e94610>
+cursor = <cursor object at 0x7f6843c20220; closed: -1>
 statement = 'SELECT anon_1.alert_id, anon_1.title, %(param_1)s - anon_1.distance AS score \nFROM (SELECT alert_embeddings.alert_id...g_v IS NOT NULL\n LIMIT ALL OFFSET %(param_5)s) AS anon_1 ORDER BY anon_1.distance, anon_1.alert_id \n LIMIT %(limit)s'
-parameters = {'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0,0,0]', ...}
-context = <sqlalchemy.dialects.postgresql.psycopg2.PGExecutionContext_psycopg2 object at 0x7f218587fb10>
+parameters = {'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0.0,0.0,0.0]', ...}
+context = <sqlalchemy.dialects.postgresql.psycopg2.PGExecutionContext_psycopg2 object at 0x7f6843f5cf10>
 
     def do_execute(self, cursor, statement, parameters, context=None):
 >       cursor.execute(statement, parameters)
@@ -134,8 +134,8 @@ E       psycopg2.errors.DataException: different vector dimensions 2 and 3
 
 The above exception was the direct cause of the following exception:
 
-sync_session = <sqlalchemy.orm.session.Session object at 0x7f21859022d0>
-seeded = {'tenants': {'full': UUID('b7b5ecdf-bc54-478e-8244-c17f62f8a052'), 'many': UUID('81762307-1355-48ce-9169-6e824e1e3e82'...5b8a978f5'), ...}, 'profile_id': 'ollama:test-model:3:none:8000', 'other_profile_id': 'ollama:other-model:3:none:8000'}
+sync_session = <sqlalchemy.orm.session.Session object at 0x7f6843f8a850>
+seeded = {'tenants': {'full': UUID('790cd3b7-b8a0-41e3-83d8-4530af9efc9f'), 'many': UUID('4b6a05bc-552d-4638-a95a-3fb0a4a422e3'...c58f85c17'), ...}, 'profile_id': 'ollama:test-model:3:none:8000', 'other_profile_id': 'ollama:other-model:3:none:8000'}
 
     async def test_a_stored_vector_of_another_dimension_is_not_scored(
         sync_session, seeded
@@ -227,11 +227,11 @@ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
     self.dialect.do_execute(
 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
 
-self = <sqlalchemy.dialects.postgresql.psycopg2.PGDialect_psycopg2 object at 0x7f2185900550>
-cursor = <cursor object at 0x7f21859d3e20; closed: -1>
+self = <sqlalchemy.dialects.postgresql.psycopg2.PGDialect_psycopg2 object at 0x7f6843e94610>
+cursor = <cursor object at 0x7f6843c20220; closed: -1>
 statement = 'SELECT anon_1.alert_id, anon_1.title, %(param_1)s - anon_1.distance AS score \nFROM (SELECT alert_embeddings.alert_id...g_v IS NOT NULL\n LIMIT ALL OFFSET %(param_5)s) AS anon_1 ORDER BY anon_1.distance, anon_1.alert_id \n LIMIT %(limit)s'
-parameters = {'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0,0,0]', ...}
-context = <sqlalchemy.dialects.postgresql.psycopg2.PGExecutionContext_psycopg2 object at 0x7f218587fb10>
+parameters = {'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0.0,0.0,0.0]', ...}
+context = <sqlalchemy.dialects.postgresql.psycopg2.PGExecutionContext_psycopg2 object at 0x7f6843f5cf10>
 
     def do_execute(self, cursor, statement, parameters, context=None):
 >       cursor.execute(statement, parameters)
@@ -243,13 +243,13 @@ E       FROM alert_embeddings JOIN normalized_alerts ON normalized_alerts.id = a
 E       WHERE alert_embeddings.tenant_id = %(tenant_id)s::UUID AND alert_embeddings.model_name = %(profile_id)s AND alert_embeddings.embedding_v IS NOT NULL
 E        LIMIT ALL OFFSET %(param_5)s) AS anon_1 ORDER BY anon_1.distance, anon_1.alert_id 
 E        LIMIT %(limit)s]
-E       [parameters: {'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0,0,0]', 'param_3': 1.0, 'query_vector': '[1.0,0.0,0.0]', 'param_4': 1.0, 'tenant_id': UUID('b7b5ecdf-bc54-478e-8244-c17f62f8a052'), 'profile_id': 'ollama:test-model:3:none:8000', 'param_5': 0, 'limit': 50}]
+E       [parameters: {'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0.0,0.0,0.0]', 'param_3': 1.0, 'query_vector': '[1.0,0.0,0.0]', 'param_4': 1.0, 'tenant_id': UUID('790cd3b7-b8a0-41e3-83d8-4530af9efc9f'), 'profile_id': 'ollama:test-model:3:none:8000', 'param_5': 0, 'limit': 50}]
 E       (Background on this error at: https://sqlalche.me/e/21/9h9h)
 
 /tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/default.py:1192: DataError
 =========================== short test summary info ============================
 FAILED tests/test_semantic_search_exact_db.py::test_a_stored_vector_of_another_dimension_is_not_scored
-1 failed in 0.48s
+1 failed in 0.47s
 /tmp/stageb-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
 The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
 

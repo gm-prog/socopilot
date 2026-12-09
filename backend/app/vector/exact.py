@@ -71,7 +71,7 @@ from typing import Any
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Boolean, String, and_, bindparam, case, cast, func, literal, select
+from sqlalchemy import Boolean, and_, bindparam, case, cast, func, literal, select
 from sqlalchemy.sql import Select
 
 from app.db.models.alert_embedding import AlertEmbedding
@@ -361,8 +361,43 @@ def _distance_expression(
     operator never sees a zero-norm vector and never produces a
     ``NaN``.  It is therefore correct for every pgvector version, and
     not only for the ones that answer ``NaN`` today.
+
+    The two vectors are bound as *vectors*, not as text
+    ----------------------------------------------------------------
+    The query vector and the zero vector travel to PostgreSQL as
+    parameters of the type ``vector``.  They used to travel as
+    parameters of the type ``text`` that the statement cast to
+    ``vector`` (``CAST($1::VARCHAR AS VECTOR)``).  The difference is
+    not cosmetic, and it is worth ten times the latency.
+
+    With the **custom** plan -- the plan PostgreSQL builds while it
+    still knows the parameter values -- the cast is folded into a
+    constant at planning time, so the vector is parsed once for the
+    whole statement.  With the **generic** plan -- the plan a
+    prepared statement caches after a handful of executions, which is
+    what a long-lived pooled connection uses -- the parameter is
+    unknown at planning time, the cast is no longer constant, and
+    PostgreSQL evaluates it **once per row**: it parses the text of
+    the query vector again for every row of the tenant.  At 9 000
+    rows that is 9 000 parses of a 768-dimension vector.
+
+    Binding the parameters as ``vector`` moves the parse to the moment
+    the parameter is bound, which happens once per execution.  The
+    values, the operators, the branches and therefore the results are
+    exactly the same; only the moment of the parse moves.  The
+    measurement is in ``review-artifacts/semantic-search-exact-sql-m4-2-2-2``:
+    in the same session, on the same connection and with the same
+    data, the statement before the change takes 918.7 ms (p50 of 30)
+    and the statement after the change 91.2 ms (p50 of 30) -- a ratio
+    of 10.1 -- while the custom plan costs the same in both cases.
+
+    The text form is still what the database receives -- the value is
+    handed over as text, which every driver (asyncpg included) knows
+    how to send, and the database parses it with the very parser that
+    wrote it.  Only the *declared type* of the parameter changed, so
+    that the parse happens once per execution and not once per row.
     """
-    zero_vector = "[" + ",".join(["0"] * dimensions) + "]"
+    zero_vector = [0.0] * dimensions
     return case(
         (
             bindparam("query_is_zero", value=query_is_zero, type_=Boolean),
@@ -370,7 +405,7 @@ def _distance_expression(
         ),
         (
             AlertEmbedding.embedding_v
-            == cast(bindparam("zero_vector", value=zero_vector, type_=String), Vector()),
+            == cast(bindparam("zero_vector", value=zero_vector, type_=Vector()), Vector()),
             literal(1.0),
         ),
         else_=func.coalesce(
@@ -378,8 +413,8 @@ def _distance_expression(
                 cast(
                     bindparam(
                         "query_vector",
-                        value=_vector_literal(query_vector),
-                        type_=String,
+                        value=[float(v) for v in query_vector],
+                        type_=Vector(),
                     ),
                     Vector(),
                 )
@@ -387,17 +422,6 @@ def _distance_expression(
             literal(1.0),
         ),
     )
-
-
-def _vector_literal(vector: Sequence[float]) -> str:
-    """The pgvector text form of a vector.
-
-    The vector travels as *text* and is cast by the database.  That is
-    deliberate: the value is handed to PostgreSQL as a text parameter,
-    which every driver (asyncpg included) knows how to send, and the
-    database parses it with the very parser that wrote it.
-    """
-    return "[" + ",".join(repr(float(v)) for v in vector) + "]"
 
 
 def _is_zero_vector(vector: Sequence[float]) -> bool:

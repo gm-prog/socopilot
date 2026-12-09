@@ -124,7 +124,7 @@ _______ test_a_zero_vector_scores_zero_and_ranks_above_a_negative_score ________
     |   File "/home/user/socopilot/backend/app/vector/exact.py", line 271, in build_exact_rank_statement
     |     distance = _distance_expression(query_vector, query_is_zero, dimensions)
     |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    |   File "/home/user/socopilot/backend/app/vector/exact.py", line 366, in _distance_expression
+    |   File "/home/user/socopilot/backend/app/vector/exact.py", line 401, in _distance_expression
     |     return case(
     |            ^^^^^
     |   File "/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/sql/_elements_constructors.py", line 937, in case
@@ -257,7 +257,7 @@ Traceback (most recent call last):
   File "/home/user/socopilot/backend/app/vector/exact.py", line 271, in build_exact_rank_statement
     distance = _distance_expression(query_vector, query_is_zero, dimensions)
                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "/home/user/socopilot/backend/app/vector/exact.py", line 366, in _distance_expression
+  File "/home/user/socopilot/backend/app/vector/exact.py", line 401, in _distance_expression
     return case(
            ^^^^^
   File "/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/sql/_elements_constructors.py", line 937, in case
@@ -273,9 +273,9 @@ ValueError: not enough values to unpack (expected 2, got 1)
 
 The above exception was the direct cause of the following exception:
 
-monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7ff2e96e3510>
-seeded = {'tenants': {'full': UUID('b20cee25-64b3-4962-94d5-a2c1e0458d1b'), 'many': UUID('7e2cfa61-32bb-4322-abc7-30a2c3e66c97'...b88b84187'), ...}, 'profile_id': 'ollama:test-model:3:none:8000', 'other_profile_id': 'ollama:other-model:3:none:8000'}
-async_client_factory = <function async_client_factory.<locals>._call at 0x7ff2e958e2a0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f1367298750>
+seeded = {'tenants': {'full': UUID('2a4591c8-f41c-4091-a2de-f6955c62f35c'), 'many': UUID('da5f1267-3732-46c6-a9a6-08e478b28da0'...36d38121a'), ...}, 'profile_id': 'ollama:test-model:3:none:8000', 'other_profile_id': 'ollama:other-model:3:none:8000'}
+async_client_factory = <function async_client_factory.<locals>._call at 0x7f1367196520>
 
     async def test_a_zero_vector_scores_zero_and_ranks_above_a_negative_score(
         monkeypatch, seeded, async_client_factory
@@ -400,7 +400,7 @@ app/api/v1/search.py:251: in _exact_sql_search
 app/vector/exact.py:271: in build_exact_rank_statement
     distance = _distance_expression(query_vector, query_is_zero, dimensions)
                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-app/vector/exact.py:366: in _distance_expression
+app/vector/exact.py:401: in _distance_expression
     return case(
 /tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/sql/_elements_constructors.py:937: in case
     return Case(*whens, value=value, else_=else_)
@@ -409,7 +409,7 @@ app/vector/exact.py:366: in _distance_expression
     self.whens = [
 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
 
-.0 = <tuple_iterator object at 0x7ff2e9479c90>
+.0 = <tuple_iterator object at 0x7f1367094730>
 
     self.whens = [
         (
@@ -427,11 +427,11 @@ E   ValueError: not enough values to unpack (expected 2, got 1)
 
 /tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/sql/elements.py:3680: ValueError
 ----------------------------- Captured stdout call -----------------------------
-2026-12-09 13:30:15 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
-2026-12-09 13:30:15 [info     ] semantic_search_path path=sql_exact total_rows=16 profile_rows=16 typed_null_rows=0 correlation_id=10725eb6-5599-4058-991a-a5fc560e1cb1
+2026-12-09 15:49:02 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+2026-12-09 15:49:02 [info     ] semantic_search_path path=sql_exact total_rows=16 profile_rows=16 typed_null_rows=0 correlation_id=8f379399-f089-4510-8367-ce04e15c9df8
 =========================== short test summary info ============================
 FAILED tests/test_semantic_search_exact_db.py::test_a_zero_vector_scores_zero_and_ranks_above_a_negative_score
-1 failed in 0.50s
+1 failed in 0.54s
 /tmp/stageb-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
 The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
 

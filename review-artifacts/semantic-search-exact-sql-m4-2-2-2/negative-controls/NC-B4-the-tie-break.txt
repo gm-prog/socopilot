@@ -2,9 +2,9 @@ F                                                                        [100%]
 =================================== FAILURES ===================================
 _______________ test_equal_distances_are_ordered_by_the_alert_id _______________
 
-monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f4c64d844d0>
-seeded = {'tenants': {'full': UUID('39ee8db4-552e-4bd8-a818-3470796c54bc'), 'many': UUID('da3da9a4-d6f9-40af-bb5d-ddd4b46f851b'...9979a28e0'), ...}, 'profile_id': 'ollama:test-model:3:none:8000', 'other_profile_id': 'ollama:other-model:3:none:8000'}
-async_client_factory = <function async_client_factory.<locals>._call at 0x7f4c64b9a160>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fb2b7045310>
+seeded = {'tenants': {'full': UUID('a6c62661-2a75-40ea-9c5e-8e0ff86aecfe'), 'many': UUID('bf6668df-cbbf-4363-93d9-b53deb9a7afe'...6ab3204b5'), ...}, 'profile_id': 'ollama:test-model:3:none:8000', 'other_profile_id': 'ollama:other-model:3:none:8000'}
+async_client_factory = <function async_client_factory.<locals>._call at 0x7fb2b70b23e0>
 
     async def test_equal_distances_are_ordered_by_the_alert_id(
         monkeypatch, seeded, async_client_factory
@@ -30,15 +30,15 @@ async_client_factory = <function async_client_factory.<locals>._call at 0x7f4c64
         # only by the distance would return them in the insertion order
         # and this assertion would fail.
 >       assert index_smaller < index_larger
-E       assert 11 < 10
+E       assert 12 < 11
 
 tests/test_semantic_search_exact_db.py:592: AssertionError
 ----------------------------- Captured stdout call -----------------------------
-2026-12-09 13:30:18 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
-2026-12-09 13:30:18 [info     ] semantic_search_path path=sql_exact total_rows=16 profile_rows=16 typed_null_rows=0 correlation_id=d9a3f7f5-9809-460b-8dda-69d60f72043a
+2026-12-09 15:49:05 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+2026-12-09 15:49:05 [info     ] semantic_search_path path=sql_exact total_rows=16 profile_rows=16 typed_null_rows=0 correlation_id=9ba379d4-ca8c-4e24-828d-84cfdcbfd29b
 =========================== short test summary info ============================
 FAILED tests/test_semantic_search_exact_db.py::test_equal_distances_are_ordered_by_the_alert_id
-1 failed in 0.19s
+1 failed in 0.22s
 /tmp/stageb-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
 The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
 

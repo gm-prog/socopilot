@@ -212,18 +212,30 @@ run**:
 | Exit | Meaning |
 |---|---|
 | `0` | The requested run completed successfully: everything it was asked to examine was examined, and nothing failed. |
-| `1` | The run did **not** complete successfully: the tenant is not fully converted, the run stalled, or an unexpected failure occurred — including a checkpoint that could not be written. |
+| `1` | The requested run did **not** complete successfully — for example, it stalled, it could not process the remaining active-profile rows, or it hit an execution, readiness, transaction or checkpoint failure. |
 | `2` | Usage error (unknown flag, missing `--tenant`, missing/mismatched `--confirm-tenant`, unusable `--resume-from` report). Nothing was written. |
 
-Exit code `0` describes the **run**, not the tenant. It does **not** say
-that the tenant is served by the exact SQL path.
+The exit code is a **run outcome**: it says what the requested run did. It
+does **not** say which retrieval path serves the tenant, and it does not
+say that the tenant is fully converted. `readiness.retrieval_path`
+identifies the retrieval path, and **only `sql_exact` means the tenant is
+fully converted** for the current Stage B retrieval path.
 
+A successful run and an unconverted tenant are not in conflict. A tenant
+whose readiness is `no_matches` — it holds no embedding at all — or
+`index_not_ready` — its embeddings all belong to another vector profile —
+is a perfectly successful **run** outcome, with `tenant_fully_converted`
+false: the run had nothing of the active profile to convert, and the
+tenant is nevertheless not served by `sql_exact`.
 `remaining_typed_null_rows == 0` — no typed-NULL row of the active profile
-is left — is **necessary** for the tenant to be served by `sql_exact`, but
-it is **not sufficient**. An empty tenant and a tenant whose embeddings all
-belong to another vector profile have no typed-NULL row of the active
-profile either, and neither of them is served by `sql_exact`. The four
-states Stage B distinguishes are the same ones the dry run reports:
+is left — is therefore **necessary** for the tenant to be served by
+`sql_exact`, but it is **not sufficient**: an empty tenant and a tenant
+whose embeddings all belong to another vector profile have no typed-NULL
+row of the active profile either, and neither of them is served by
+`sql_exact`.
+
+The four states Stage B distinguishes are the same ones the dry run
+reports:
 
 | State | `readiness.retrieval_path` | What it means |
 |---|---|---|

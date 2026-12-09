@@ -2,8 +2,11 @@
 
 **Base:** `70f96ed53ea680641152bad76cc86498d5b45db4` (Stage A / PR #22, merged)
 **Target:** `fix/enrichment-outbox-recovery-20261108` (unchanged by this stage)
-**Head of this pull request:** `0820c67ddbe43f893d3091613766c7cf97547169`
-**Hosted CI of that head:** run **`48345826051`** (run number **94**) — **success**
+**Head the measurements were made on:** `c496843006289f77c5b0841d7bb4029d6b03f560`
+**Hosted CI of that head:** run **`48364380905`** (run number **95**) — **success**
+(The head of the pull request is the documentation-only commit that carries this
+file, on top of `c496843`; it changes no executable file and has its own hosted
+run, named in the live description of this pull request.)
 
 > **This pull request was corrected by an independent review on
 > 2026-12-09, and corrected again by a second independent review on
@@ -272,21 +275,24 @@ In short:
   three forms of the inner sub-select are within the noise of each
   other in an *interleaved* measurement — and it is a structural
   guarantee that the planner may not pull the sub-select up.
-* the **hosted CI run of this pull request**: run **`48345826051`** (run
-  number **94**) of the head **`0820c67`** is **success** — the job
-  `Backend tests (3.12)` succeeded, and the fail-closed Stage B gate
+* the **hosted CI run of this pull request**: run **`48364380905`** (run
+  number **95**) of the head **`c496843`** — the head the measurements
+  were made on — is **success**: the job `Backend tests (3.12)`
+  succeeded, and the fail-closed Stage B gate
   reports **`30 passed; skipped=0; collected=30`**. The gate rejects a
   skip, so that number means that the suite **ran** on the hosted
-  service. The three runs of the pull request are:
+  service. The runs of the pull request are:
 
   | run number | run id | head | conclusion |
   |---|---|---|---|
   | 92 | `48343184383` | `a8478ea3c21f36de9ad00fabdec931f8875684bb` | success |
   | 93 | `48344497526` | `636493263e3a59cc031575670f7ca6362b82f7ba` | success |
-  | **94** | **`48345826051`** | **`0820c67ddbe43f893d3091613766c7cf97547169`** | **success** |
+  | 94 | `48345826051` | `0820c67ddbe43f893d3091613766c7cf97547169` | success |
+  | **95** | **`48364380905`** | **`c496843006289f77c5b0841d7bb4029d6b03f560`** | **success** |
 
   Run #92 carries the implementation correction; runs #93 and #94 are the
-  **two documentation-only commits** on top of it.
+  **two documentation-only commits** on top of it; run #95 carries the
+  **second correction**.
 
 ## The scope of every published latency
 

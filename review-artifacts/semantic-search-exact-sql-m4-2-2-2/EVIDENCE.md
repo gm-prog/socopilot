@@ -5,10 +5,13 @@ All results in this document were produced in the Arena sandbox on
 reachable) — the embedding call is stubbed in every test, exactly as the
 CI suites stub it.
 
-> **This document was rewritten by an independent review on 2026-12-09.**
-> The first version of it was **wrong** in three ways, and the correction
-> is described in §0. Every number below was **regenerated** from a
-> measurement; no number was edited by hand.
+> **This document was rewritten by an independent review on 2026-12-09,
+> and corrected again by a second independent review on 2026-12-09.**
+> The first version of it was **wrong** in three ways (§0), and the
+> first correction was wrong in three further ways (§8.1, §6.1 and
+> §4.1.2). Every number below was **regenerated** from a measurement;
+> no number was edited by hand, and the tables of the document are
+> **rendered** from the result files.
 
 ---
 
@@ -223,8 +226,9 @@ check the diff for):
 | Integration ref | `fix/enrichment-outbox-recovery-20261108` — unchanged |
 | Schema migration | **none** — the Alembic chain still ends at `d4e7b1a92c58` |
 | Pull request | **#23** — https://github.com/gm-prog/socopilot/pull/23 (kept in **draft**) |
-| Head commit of this document | **`0820c67ddbe43f893d3091613766c7cf97547169`** |
-| Hosted CI of that head | run **`48345826051`** (run number **94**), **success** — see §5.3 |
+| Head commit the measurements were made on | **`c496843006289f77c5b0841d7bb4029d6b03f560`** |
+| Hosted CI of that head | run **`48364380905`** (run number **95**), **success** — see §5.3 |
+| The head of the pull request | the documentation-only commit that carries this file, on top of `c496843`; the live pull-request description names it and its own run |
 
 The pins were verified before anything was changed: the remote base
 branch tip, the base of PR #23, the remote head branch and the head of
@@ -233,11 +237,12 @@ found to hold exactly one commit, directly parented by the required
 base. The pull request was put back into **draft** before the work
 started and was never marked ready, merged or force-pushed.
 
-**The three runs of the pull request** are listed in §5.3 with their
-commit identifiers. The head of the pull request carries the
-implementation correction `a8478ea` and **two documentation-only
-commits** on top of it (`6364932` and `0820c67`); neither of the two
-changes an executable file.
+**The runs of the pull request** are listed in §5.3 with their commit
+identifiers. The head of the pull request carries the implementation
+correction `a8478ea`, **two documentation-only commits** on top of it
+(`6364932` and `0820c67`), and then the **second correction**
+(`c496843`), which changes the code of the evidence and adds the
+thirtieth test of the suite.
 
 ---
 
@@ -590,33 +595,44 @@ The hosted CI run of the **final head** of PR #23 is green, including
 the Stage B gate:
 
 ```
-run                : 48345826051   (run number 94)
-head               : 0820c67ddbe43f893d3091613766c7cf97547169
+run                : 48364380905   (run number 95)
+head               : c496843006289f77c5b0841d7bb4029d6b03f560
 workflow           : CI
 conclusion         : success
 job "Backend tests (3.12)" : success
 job "Frontend lint, typecheck, test & build" : success
 ```
 
-The three runs of the pull request, with their commits:
+The runs of the pull request, with their commits:
 
 | run number | run id | head | conclusion |
 |---|---|---|---|
 | 92 | `48343184383` | `a8478ea3c21f36de9ad00fabdec931f8875684bb` | success |
 | 93 | `48344497526` | `636493263e3a59cc031575670f7ca6362b82f7ba` | success |
-| **94** | **`48345826051`** | **`0820c67ddbe43f893d3091613766c7cf97547169`** | **success** |
+| 94 | `48345826051` | `0820c67ddbe43f893d3091613766c7cf97547169` | success |
+| **95** | **`48364380905`** | **`c496843006289f77c5b0841d7bb4029d6b03f560`** | **success** |
 
 Run #92 is the **implementation correction** (`a8478ea`). Runs #93 and
 #94 are the **two documentation-only commits** on top of it — they
 record the run identifiers in this document and in the pull-request
-body, and they change no executable file. The head of the pull request
-is the commit of run #94.
+body, and they change no executable file. Run #95 is the **second
+correction** (the measurement scope, the before/after comparison, the
+statement count, the fence comment and the pinned base-versus-head
+reproduction), and it is the run of the head the measurements were made
+on.
 
-The annotations of run #94, read from the API of the run itself (not
+**This file is itself a documentation-only commit on top of `c496843`.**
+It changes no executable file, and it has its own hosted run, which the
+live pull-request description names. The pattern is the same as the one
+of runs #93 and #94: the document of a commit quotes the run of the
+commit it documents, because a pull request's run is created *after*
+the commit it runs.
+
+The annotations of run #95, read from the API of the run itself (not
 from the green badge):
 
 ```
-  Exact SQL semantic retrieval DB tests executed : 29 passed; skipped=0; collected=29
+  Exact SQL semantic retrieval DB tests executed : 30 passed; skipped=0; collected=30
   Tenant semantic-search isolation executed      : 7 passed; skipped=0; collected=7
   Typed vector storage and backfill DB tests executed : 46 passed; skipped=0; collected=46
   Semantic embedding re-index DB tests executed  : 10 passed; skipped=0; collected=10
@@ -629,15 +645,12 @@ outcome counts of the suite and rejects a skip. A green gate therefore
 means that the tests of the suite **ran** on the hosted service — not
 that they were skipped.
 
-**The 29 of run #94 and the 30 of the local suite.** Run #94 is the
-run of the head `0820c67`, which is the commit **before** the second
-correction: the **thirtyth** test of the suite — the one that pins the
-statement count of the empty-ranking branch (§4.1.2) — was added by
-that correction, so run #94 could only run the 29 tests that existed
-then. The correction therefore carries **its own** hosted run, and it
-is the run of the **final** head; it is recorded in the table above as
-soon as it exists. The local suite of the correction passes **30** on
-both pgvector versions (§4.4).
+**The 29 of run #94 and the 30 of run #95.** Run #94 is the run of the
+head `0820c67`, which is the commit **before** the second correction:
+the **thirtyth** test of the suite — the one that pins the statement
+count of the empty-ranking branch (§4.1.2) — was added by that
+correction, so run #94 could only run the 29 tests that existed then.
+Run #95 is the run of the final head, and it runs the **30** tests.
 
 The hosted job `Backend tests (3.12)` **succeeded** in full — its
 `pytest -q` step without a database included — and its separate OpenAPI

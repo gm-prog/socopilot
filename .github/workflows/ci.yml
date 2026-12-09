@@ -833,7 +833,8 @@ jobs:
         # nothing about it.
         run: |
           cd backend
-          set -o pipefail
+          set -euo pipefail
+          EXPECTED=55
           COLLECT_LOG=/tmp/stage-c-collect.txt
           RUN_LOG=/tmp/stage-c-run.txt
 
@@ -892,12 +893,12 @@ jobs:
 
           # 6. Parse the ACTUAL outcomes.  A zero pytest exit code is not
           #    a pass: a skip-only module also exits zero.
-          python3 - "${COLLECT_LOG}" "${RUN_LOG}" <<'PYEOF'
+          python3 - "${COLLECT_LOG}" "${RUN_LOG}" "${EXPECTED}" <<'PYEOF'
           import pathlib
           import re
           import sys
 
-          collect_log, run_log = sys.argv[1], sys.argv[2]
+          collect_log, run_log, expected = sys.argv[1], sys.argv[2], int(sys.argv[3])
 
           outcomes = (
               "passed", "failed", "error", "errors", "skipped",
@@ -937,13 +938,13 @@ jobs:
           deselected = counts["deselected"]
 
           problems = []
-          if collected < 1:
+          if collected != expected:
               problems.append(
-                  f"expected at least 1 collected test, the collection log reports {collected}"
+                  f"expected {expected} collected tests, the collection log reports {collected}"
               )
-          if passed != collected:
+          if passed != expected:
               problems.append(
-                  f"expected {collected} passed tests, the run reports {passed}"
+                  f"expected {expected} passed tests, the run reports {passed}"
               )
           if skipped:
               problems.append(

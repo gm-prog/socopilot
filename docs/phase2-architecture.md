@@ -59,7 +59,12 @@ migration and not an API request:
 `backend/scripts/backfill_typed_vectors.py`, described in
 [typed-vector-backfill-runbook.md](typed-vector-backfill-runbook.md). It
 converts the numbers that are already stored — it never calls an embedding
-provider and never re-embeds.
+provider and never re-embeds. It reports the readiness of the tenant by
+reading the **same** aggregate and applying the **same** decision function
+as the retrieval path above, so the operator's console and the search route
+cannot disagree; a mutating run (`--apply`) requires an explicit `--report`
+path, which is the per-batch checkpoint of the run and the hand-over to
+`--resume-from`.
 
 ## Replay
 

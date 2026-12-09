@@ -20,7 +20,18 @@ one tenant, drives the batches, commits each batch promptly, records what
 happened and writes a durable report.
 
 The command is dry-run by default.  Writing requires ``--apply`` **and**
-a second argument that repeats the tenant UUID exactly.
+a second argument that repeats the tenant UUID exactly **and** an explicit
+``--report`` path: the report is the per-batch checkpoint of the run, and a
+mutating run without one cannot be resumed and cannot be audited.
+
+The readiness of the tenant is **not** inferred from the number of rows
+this tool has converted.  It is read from the very aggregate Stage B reads
+before it chooses a retrieval path (``app.vector.exact``): the tenant row
+count, the active-profile row count and the active-profile typed-NULL count.
+A tenant without any embedding is ``no_matches``; a tenant whose embeddings
+all belong to another vector space is ``index_not_ready``; a tenant that
+still holds one active-profile row without its typed vector is
+``legacy_jsonb``; only a fully converted tenant is ``sql_exact``.
 
 Examples
 --------
@@ -59,8 +70,9 @@ Exit codes
 
 ``2``
     Usage error (argparse): unknown flag, missing ``--tenant``, a missing
-    or mismatched ``--confirm-tenant``, an unusable ``--resume-from``
-    report.  Nothing was written to the database.
+    or mismatched ``--confirm-tenant``, a missing ``--report`` on an
+    ``--apply`` run, an unusable ``--resume-from`` report.  Nothing was
+    written to the database.
 """
 
 from __future__ import annotations
@@ -102,12 +114,31 @@ from app.services.vector_backfill import (  # noqa: E402
     backfill_batch,
     count_backfill_targets,
 )
+from app.vector.exact import (  # noqa: E402
+    RetrievalPath,
+    TenantIndexReadiness,
+    build_readiness_statement,
+    rows_to_readiness,
+    select_path,
+)
 
 logger = get_logger(__name__)
 
 #: The version of the report format.  A reader that does not know the
 #: version must refuse the document rather than guess.
-REPORT_SCHEMA_VERSION = 1
+#:
+#: Version 2 differs from version 1 in two ways that matter for a
+#: *resumed* run:
+#:
+#: * the report carries an explicit ``resume`` block that states whether
+#:   the rejected-row ID inventory is **complete**, and
+#: * the rejected-row ID inventory is no longer truncated -- the cap
+#:   applies to the human-readable rejection/conflict *details* only.
+#:
+#: A version 1 report therefore cannot be resumed: it cannot prove that
+#: its exclusion inventory is complete.  The tool refuses it and names
+#: ``--full-retry`` as the recovery path.
+REPORT_SCHEMA_VERSION = 2
 
 #: The name of the tool, as it appears in the report.
 TOOL_NAME = "backfill_typed_vectors"
@@ -257,6 +288,37 @@ def _redacted_database_target() -> str | None:
         return None
 
 
+def _readiness_block(
+    readiness: TenantIndexReadiness | None,
+    path: RetrievalPath | None,
+) -> dict[str, Any] | None:
+    """The readiness of the tenant, as Stage B reads it.
+
+    The three counts are the ones Stage B's aggregate produces, and the
+    path is the one Stage B's ``select_path`` chooses from them.  The
+    tool does **not** derive the path from the number of rows it has
+    converted: "no rows of the active profile are missing their typed
+    vector" is a different statement from "this tenant is served by the
+    exact SQL path", and only the second one is an answer an operator
+    can act on.
+
+    ``None`` means the readiness could not be read at all -- the run
+    reports the failure separately, and a reader must not mistake a
+    missing readiness for a converted tenant.
+    """
+    if readiness is None or path is None:
+        return None
+    return {
+        "total_rows": readiness.total_rows,
+        "profile_rows": readiness.profile_rows,
+        "profile_typed_null_rows": readiness.profile_typed_null_rows,
+        "is_empty": readiness.is_empty,
+        "has_current_profile": readiness.has_current_profile,
+        "requires_legacy_path": readiness.requires_legacy_path,
+        "retrieval_path": path.value,
+    }
+
+
 def _build_report(
     *,
     options: RunOptions,
@@ -274,6 +336,8 @@ def _build_report(
     initial_estimate: int,
     initial_estimate_excluding: int,
     remaining: int | None,
+    readiness: TenantIndexReadiness | None,
+    retrieval_path: RetrievalPath | None,
     requested_scope_complete: bool,
     final: bool,
 ) -> dict[str, Any]:
@@ -282,7 +346,17 @@ def _build_report(
     Every key is distinct: the counters stay numbers and the detailed
     rows stay lists, so a consumer never has to guess which of the two a
     key holds.
+
+    The ``resume`` block is the part a *resumed* run depends on: it
+    states, explicitly, whether the rejected-row ID inventory -- the
+    exclusion set a resume inherits -- is complete.  The human-readable
+    rejection and conflict **details** are capped; the ID inventory is
+    not, because a truncated exclusion set is a silently forgotten
+    rejection.  The two truncations are therefore reported separately and
+    never conflated.
     """
+    details_truncated = len(rejections) > options.max_report_entries
+    conflicts_truncated = len(conflicts) > options.max_report_entries
     return {
         "schema_version": REPORT_SCHEMA_VERSION,
         "tool": TOOL_NAME,
@@ -319,12 +393,40 @@ def _build_report(
         "totals": totals,
         "rejections": rejections[: options.max_report_entries],
         "conflicts": conflicts[: options.max_report_entries],
-        "rejected_row_ids": excluded_row_ids[: options.max_report_entries],
-        "rejections_truncated": len(rejections) > options.max_report_entries,
-        "conflicts_truncated": len(conflicts) > options.max_report_entries,
-        "rejected_row_ids_truncated": len(excluded_row_ids) > options.max_report_entries,
+        # The authoritative exclusion inventory of a resumed run.  It is
+        # **not** capped: a truncated exclusion set is a silently
+        # forgotten rejection, and the run that inherits it would
+        # examine those rows again.  The cap applies to the
+        # human-readable details above, which carry the reasons.
+        "rejected_row_ids": list(excluded_row_ids),
+        "rejections_truncated": details_truncated,
+        "conflicts_truncated": conflicts_truncated,
+        "rejected_row_ids_truncated": False,
+        "readiness": _readiness_block(readiness, retrieval_path),
+        "resume": {
+            # The completeness of the exclusion inventory, stated
+            # explicitly so that a reader never has to infer it from a
+            # truncation flag that may itself be missing.
+            "rejected_row_ids_complete": True,
+            "rejected_row_ids_recorded": len(excluded_row_ids),
+            "rejected_row_ids_total": len(excluded_row_ids),
+            # The truncation of the *details* is a separate fact: it
+            # does not make the ID inventory incomplete.
+            "rejections_detail_truncated": details_truncated,
+            "conflicts_detail_truncated": conflicts_truncated,
+        },
         "remaining_typed_null_rows": remaining,
-        "tenant_fully_converted": remaining == 0 if remaining is not None else None,
+        # "Fully converted" is a statement about the **retrieval path**,
+        # not about the number of rows this tool converted.  A tenant
+        # without any embedding has no typed-NULL row either, and a
+        # tenant whose embeddings all belong to another vector space has
+        # none either -- neither of them is served by the exact SQL
+        # path, and neither of them may be reported as converted.
+        "tenant_fully_converted": (
+            retrieval_path is RetrievalPath.EXACT_SQL
+            if retrieval_path is not None
+            else None
+        ),
         "requested_scope_complete": requested_scope_complete,
         "outcome": outcome,
         "stop_reason": stop_reason,
@@ -429,7 +531,11 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser,
         "--report",
         type=Path,
         default=None,
-        help="where the JSON report is written, atomically",
+        help=(
+            "where the JSON report is written, atomically; REQUIRED with "
+            "--apply, because the report is the per-batch checkpoint of the "
+            "run"
+        ),
     )
     parser.add_argument(
         "--resume-from",
@@ -437,7 +543,8 @@ def _parse_args(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser,
         default=None,
         help=(
             "continue from a previous report: the rows it rejected are not "
-            "examined again"
+            "examined again; a checkpoint whose excluded-row inventory is not "
+            "known to be complete is refused"
         ),
     )
     parser.add_argument(
@@ -486,11 +593,136 @@ def _validate_args(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
                 f"--confirm-tenant {args.confirm_tenant} does not match "
                 f"--tenant {args.tenant}"
             )
+        if args.report is None:
+            # The report is the per-batch checkpoint of a mutating run:
+            # it is what a crashed run leaves behind, what a resume reads
+            # and what the operator audits afterwards.  A mutating run
+            # without it cannot be resumed and cannot be audited, so it
+            # is refused -- here, before a database session is opened
+            # and before anything is written.
+            parser.error(
+                "--apply requires --report <path>: the report is the per-batch "
+                "checkpoint of the run, the hand-over to --resume-from and the "
+                "audit trail of what was written"
+            )
 
 
 # ---------------------------------------------------------------------------
 # The resume report
 # ---------------------------------------------------------------------------
+
+
+def _resume_is_unsafe(path: Path, reason: str) -> UsageError:
+    """The error of a checkpoint that cannot be resumed safely.
+
+    The message names the reason, states that nothing was written, and
+    names the recovery path.  ``--full-retry`` is the recovery path on
+    purpose: it is the mode that examines every typed-NULL row again,
+    including the rows a previous run rejected, so it does not depend on
+    an exclusion inventory at all.
+    """
+    return UsageError(
+        f"the resume report {path} cannot be used: {reason}. The rejected-row "
+        "ID inventory of the checkpoint is therefore not known to be complete, "
+        "and a resume that silently forgot rejected rows would examine them "
+        "again. Nothing was written to the database. Recover with --full-retry "
+        "(it re-examines every typed-NULL row, including the rows a previous "
+        "run rejected, and needs no exclusion inventory), or resume from a "
+        "checkpoint whose inventory is complete."
+    )
+
+
+def _validate_resume_inventory(path: Path, document: dict[str, Any]) -> None:
+    """Refuse a checkpoint whose exclusion inventory is not known to be complete.
+
+    The exclusion inventory of a resumed run is the set of rows the
+    previous run rejected.  If that set is incomplete, the resumed run
+    silently examines the forgotten rows again -- it does not corrupt
+    anything, but it re-does work the operator was told had been done,
+    and the rejection it produces may differ from the original one.  The
+    safe behaviour is therefore to refuse the checkpoint.
+
+    The check is fail-closed in both directions: a checkpoint that says
+    its inventory is incomplete is refused, and a checkpoint that does
+    **not** say anything about completeness is refused as well -- an
+    unknown inventory is not a complete inventory.
+
+    The human-readable rejection and conflict **details** are a separate
+    thing: they are capped, and their truncation says nothing about the
+    completeness of the ID inventory.  A checkpoint whose details are
+    truncated but whose ID inventory is complete is therefore accepted.
+    """
+    metadata = document.get("resume")
+    if not isinstance(metadata, dict):
+        raise _resume_is_unsafe(
+            path,
+            "it carries no 'resume' block, so the completeness of the "
+            "excluded-row inventory cannot be established",
+        )
+
+    complete = metadata.get("rejected_row_ids_complete")
+    if not isinstance(complete, bool):
+        raise _resume_is_unsafe(
+            path,
+            "its 'resume.rejected_row_ids_complete' flag is missing or is not "
+            "a boolean, so the completeness of the excluded-row inventory "
+            "cannot be established",
+        )
+    if not complete:
+        raise _resume_is_unsafe(
+            path,
+            "its 'resume.rejected_row_ids_complete' flag is false: the "
+            "excluded-row inventory of the checkpoint is truncated",
+        )
+
+    recorded = metadata.get("rejected_row_ids_recorded")
+    total = metadata.get("rejected_row_ids_total")
+    if not isinstance(recorded, int) or isinstance(recorded, bool):
+        raise _resume_is_unsafe(
+            path,
+            "its 'resume.rejected_row_ids_recorded' counter is missing or is "
+            "not an integer, so the completeness of the excluded-row "
+            "inventory cannot be established",
+        )
+    if not isinstance(total, int) or isinstance(total, bool):
+        raise _resume_is_unsafe(
+            path,
+            "its 'resume.rejected_row_ids_total' counter is missing or is not "
+            "an integer, so the completeness of the excluded-row inventory "
+            "cannot be established",
+        )
+    if recorded != total:
+        raise _resume_is_unsafe(
+            path,
+            f"its excluded-row inventory is inconsistent: it reports "
+            f"{recorded} recorded row ids and {total} row ids in total",
+        )
+
+    inventory = document.get("rejected_row_ids")
+    if not isinstance(inventory, list):
+        raise _resume_is_unsafe(
+            path,
+            "it carries no 'rejected_row_ids' list, so the excluded-row "
+            "inventory cannot be established",
+        )
+    if len(inventory) != recorded:
+        raise _resume_is_unsafe(
+            path,
+            f"its excluded-row inventory is inconsistent: it reports {recorded} "
+            f"recorded row ids but the list holds {len(inventory)}",
+        )
+
+    # The legacy truncation flag is still honoured: a checkpoint that
+    # says its inventory was truncated is refused even when the newer
+    # metadata claims the opposite.  Two statements that disagree mean
+    # the checkpoint cannot be trusted.
+    legacy_flag = document.get("rejected_row_ids_truncated")
+    if legacy_flag is True:
+        raise _resume_is_unsafe(
+            path,
+            "its 'rejected_row_ids_truncated' flag is true, so the "
+            "excluded-row inventory of the checkpoint is truncated",
+        )
 
 
 def _load_resume_rejections(
@@ -505,6 +737,11 @@ def _load_resume_rejections(
     a resume report of another tenant, or of another profile, is refused.
     A report that cannot be read or understood is refused as well -- the
     tool never guesses what a damaged report meant.
+
+    The check of the exclusion inventory is the strictest of them: a
+    checkpoint whose inventory is not known to be complete is refused,
+    because a resume that silently forgot rejected rows would examine
+    them again.
     """
     try:
         raw = path.read_text(encoding="utf-8")
@@ -518,6 +755,13 @@ def _load_resume_rejections(
         raise UsageError(f"the resume report {path} is not a JSON object")
     version = document.get("schema_version")
     if version != REPORT_SCHEMA_VERSION:
+        if isinstance(version, int) and version < REPORT_SCHEMA_VERSION:
+            raise _resume_is_unsafe(
+                path,
+                f"it has schema version {version}, and a report of that version "
+                "carries no completeness metadata for its excluded-row "
+                "inventory",
+            )
         raise UsageError(
             f"the resume report {path} has schema version {version!r}, "
             f"this tool speaks version {REPORT_SCHEMA_VERSION}"
@@ -536,6 +780,13 @@ def _load_resume_rejections(
             f"{scope.get('profile_id')!r}, not to {profile_id!r}"
         )
 
+    # The completeness of the exclusion inventory, before the inventory
+    # is used for anything at all.
+    _validate_resume_inventory(path, document)
+
+    # The reasons are a courtesy: the *set* comes from the authoritative
+    # inventory, the detail lists only tell the operator why a row was
+    # rejected.
     reasons_by_id: dict[str, str] = {}
     for entry in document.get("rejections", []) or []:
         if not isinstance(entry, dict):
@@ -543,12 +794,10 @@ def _load_resume_rejections(
         row_id = entry.get("alert_embeddings_id")
         if isinstance(row_id, str):
             reasons_by_id[row_id] = str(entry.get("reason") or "rejected_by_an_earlier_run")
-    for row_id in document.get("rejected_row_ids", []) or []:
-        if isinstance(row_id, str):
-            reasons_by_id.setdefault(row_id, "rejected_by_an_earlier_run")
 
     excluded: list[tuple[UUID, str]] = []
-    for row_id, reason in reasons_by_id.items():
+    for row_id in document.get("rejected_row_ids", []) or []:
+        reason = reasons_by_id.get(row_id, "rejected_by_an_earlier_run")
         try:
             excluded.append((UUID(row_id), reason))
         except ValueError as exc:
@@ -641,12 +890,44 @@ def _run_batch(
             logger.debug("closing a batch session failed: %s", close_error)
 
 
+def _read_readiness(
+    factory,
+    *,
+    tenant_id: UUID,
+    profile_id: str,
+) -> tuple[TenantIndexReadiness, RetrievalPath]:
+    """The readiness of the tenant, read exactly as Stage B reads it.
+
+    The statement, the aggregate and the decision all come from
+    ``app.vector.exact``: the very same builder the asynchronous route
+    and the synchronous store use.  A parallel implementation here would
+    be a second definition of "is this tenant ready", and two
+    definitions drift.
+    """
+    with _read_session(factory) as session:
+        readiness = rows_to_readiness(
+            session.execute(
+                build_readiness_statement(tenant_id, profile_id)
+            ).one()
+        )
+    return readiness, select_path(readiness)
+
+
 def execute(
     options: RunOptions,
     *,
     session_factory=None,
 ) -> RunResult:
     """Run the conversion and build the report."""
+    if options.apply and options.report_path is None:
+        # The same safeguard the command line enforces, kept here so
+        # that the check cannot be bypassed by a caller of the module.
+        # It happens before a session is opened.
+        raise UsageError(
+            "--apply requires a report path: the report is the per-batch "
+            "checkpoint of the run, the hand-over to --resume-from and the "
+            "audit trail of what was written"
+        )
     factory = session_factory or _default_session_factory()
     run_id = str(uuid4())
     started_at = _utc_now()
@@ -665,6 +946,8 @@ def execute(
     error: str | None = None
     requested_scope_complete = False
     remaining: int | None = None
+    readiness: TenantIndexReadiness | None = None
+    retrieval_path: RetrievalPath | None = None
 
     with _read_session(factory) as session:
         initial_estimate = count_backfill_targets(
@@ -706,6 +989,8 @@ def execute(
             initial_estimate=initial_estimate,
             initial_estimate_excluding=initial_estimate_excluding,
             remaining=remaining,
+            readiness=readiness,
+            retrieval_path=retrieval_path,
             requested_scope_complete=requested_scope_complete,
             final=final,
         )
@@ -732,8 +1017,24 @@ def execute(
         # A dry run changes nothing, so the estimate *is* the number of
         # rows that would remain unconverted.
         remaining = initial_estimate
+        # The readiness of the tenant, read the way Stage B reads it.
+        try:
+            readiness, retrieval_path = _read_readiness(
+                factory,
+                tenant_id=options.tenant_id,
+                profile_id=options.profile_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - the failure is reported
+            error = (
+                f"the readiness could not be read: {type(exc).__name__}: {exc}"
+            ).split("\n")[0][:500]
+            stop_reason = "readiness_read_failed"
         document = write_checkpoint("dry_run", final=True)
-        return RunResult(exit_code=EXIT_OK, outcome="dry_run", report=document)
+        return RunResult(
+            exit_code=EXIT_INCOMPLETE if error else EXIT_OK,
+            outcome="failed" if error else "dry_run",
+            report=document,
+        )
 
     batch_index = 0
     while True:
@@ -880,6 +1181,24 @@ def execute(
         if not stop_reason:
             stop_reason = "final_count_failed"
 
+    # The readiness of the tenant, read after the last commit and read
+    # the way Stage B reads it.  It is the answer the operator needs:
+    # "which path serves this tenant now?"  It is not derived from the
+    # number of rows this run converted.
+    try:
+        readiness, retrieval_path = _read_readiness(
+            factory,
+            tenant_id=options.tenant_id,
+            profile_id=options.profile_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - the failure is reported
+        if error is None:
+            error = (
+                f"the readiness could not be read: {type(exc).__name__}: {exc}"
+            ).split("\n")[0][:500]
+        if not stop_reason:
+            stop_reason = "readiness_read_failed"
+
     if error is not None:
         outcome = "failed"
         exit_code = EXIT_INCOMPLETE
@@ -937,6 +1256,7 @@ def _print_header(options: RunOptions) -> None:
     print(f"  max input chars      : {profile['max_input_chars']}")
     print(f"  batch size           : {options.batch_size}")
     print(f"  limit                : {options.limit if options.limit is not None else '(none)'}")
+    print(f"  report               : {options.report_path or '(none)'}")
     print(f"  resume from          : {options.resume_from or '(none)'}")
     print(f"  full retry           : {'yes' if options.full_retry else 'no'}")
     target = _redacted_database_target()
@@ -954,6 +1274,7 @@ def _print_summary(report: dict[str, Any], report_path: Path | None) -> None:
         )
 
     totals = report["totals"]
+    readiness = report.get("readiness")
     print()
     print(f"  typed-NULL rows (tenant + active profile) : {report['estimate']['initial_typed_null_rows']}")
     print(f"  batches              : {totals['batches']}")
@@ -964,13 +1285,29 @@ def _print_summary(report: dict[str, Any], report_path: Path | None) -> None:
     print(f"  remaining typed-NULL : {report['remaining_typed_null_rows']}")
     print(f"  outcome              : {report['outcome']} ({report['stop_reason']})")
 
-    if report["remaining_typed_null_rows"] == 0:
-        print("  tenant fully converted: YES -- the tenant is served by the sql_exact path")
+    if readiness is None:
+        print("  readiness (Stage B)  : UNKNOWN -- the readiness could not be read")
     else:
         print(
-            "  tenant fully converted: NO -- the tenant is still served by the "
-            "legacy_jsonb path until the remaining typed-NULL rows are zero"
+            f"  readiness (Stage B)  : {readiness['retrieval_path']} "
+            f"(total rows {readiness['total_rows']}, "
+            f"active-profile rows {readiness['profile_rows']}, "
+            f"active-profile typed-NULL {readiness['profile_typed_null_rows']})"
         )
+        # The readiness is what Stage B does with this tenant, read from
+        # the same aggregate Stage B reads.  "No typed-NULL row is left"
+        # is a different statement, and it is not the one an operator
+        # needs.
+        if readiness["retrieval_path"] == "sql_exact":
+            print(
+                "  tenant fully converted: YES -- the tenant is served by the "
+                "sql_exact path"
+            )
+        else:
+            print(
+                "  tenant fully converted: NO -- the tenant is served by the "
+                f"{readiness['retrieval_path']} path"
+            )
 
     if report_path is not None:
         print(f"  report               : {report_path}")
@@ -996,6 +1333,12 @@ def main(argv: list[str] | None = None) -> int:
 
     prior_rejections: tuple[tuple[UUID, str], ...] = ()
     if args.resume_from is not None:
+        # The checkpoint is validated **here**, before ``execute`` is
+        # called: no database session has been opened at this point, and
+        # none is opened when the checkpoint turns out to be unusable.
+        # A checkpoint whose exclusion inventory is not known to be
+        # complete is refused, and so is one that belongs to another
+        # tenant or another profile.
         try:
             prior_rejections = _load_resume_rejections(
                 args.resume_from,

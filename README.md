@@ -1,4 +1,4 @@
-﻿# SOCoPilot
+# SOCoPilot
 
 **AI SIEM Alert Triage & False Positive Reducer**
 
@@ -27,15 +27,21 @@ This repository is linked to GitHub:
   backend pytest plus worker DB-session, Alembic-migration, and enrichment
   recovery/migration suites, with an informational real-broker step marked
   `continue-on-error: true` (a green run does not validate that step).
-- Semantic search: the typed `alert_embeddings.embedding_v` column (pgvector) is
-  additive — the JSONB `vector` column stays the canonical stored representation —
-  and the retrieval path is chosen per tenant (`sql_exact` once a tenant is fully
-  converted, `legacy_jsonb` until then). Converting the existing rows is an
-  **operator step**: `backend/scripts/backfill_typed_vectors.py`, documented in
-  `docs/typed-vector-backfill-runbook.md`. It is dry-run by default, converts the
-  numbers that are already stored, and never calls an embedding provider. No
-  production, staging or persistent database has been converted by it, and it does
-  not establish production readiness.
+  - Semantic search: the typed `alert_embeddings.embedding_v` column (pgvector) is
+    additive — the JSONB `vector` column stays the canonical stored representation —
+    and the retrieval path is chosen per tenant from the tenant's readiness
+    (`no_matches` when the tenant holds no embedding, `index_not_ready` when its
+    embeddings all belong to another vector space, `legacy_jsonb` while a
+    current-profile row still lacks its typed vector, `sql_exact` once the tenant is
+    fully converted). Converting the existing rows is an
+    **operator step**: `backend/scripts/backfill_typed_vectors.py`, documented in
+    `docs/typed-vector-backfill-runbook.md`. It is dry-run by default, converts the
+    numbers that are already stored, and never calls an embedding provider. A
+    mutating run (`--apply`) requires an explicit `--report` path: the report is the
+    per-batch checkpoint, the hand-over to `--resume-from` and the audit trail of
+    what was written. No
+    production, staging or persistent database has been converted by it, and it does
+    not establish production readiness.
 
 > Current maturity: active development. Functional for local development after dependency setup, but not production-ready or entirely consistent across documentation.
 

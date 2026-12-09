@@ -223,6 +223,63 @@ def _seed(session, tenant_id, alert_id, profile, count, *, malformed=0, model_na
     return ids
 
 
+def _seed_many_malformed(session, tenant_id, profile, count):
+    """Seed ``count`` malformed rows in bulk.
+
+    The fixture that crosses the 1 000-entry cap needs a thousand
+    broken rows, and a thousand single-row transactions would make the
+    test slow for no reason.  Every row gets its own alert, because
+    ``alert_embeddings.alert_id`` is unique.
+    """
+    from sqlalchemy import text
+
+    from app.db.models.normalized_alert import NormalizedAlert
+
+    alert_ids = []
+    for _ in range(count):
+        alert = NormalizedAlert(
+            id=uuid4(),
+            tenant_id=tenant_id,
+            fingerprint=f"fp-{uuid4().hex[:8]}",
+            time_bucket="2026-12-01T10:00:00Z",
+            source="siem",
+            title="a broken alert",
+            description=None,
+            severity="low",
+            status="NORMALIZED",
+            detected_at=datetime.now(UTC),
+            normalized_payload={},
+            lifecycle_state="new",
+            tags=[],
+        )
+        session.add(alert)
+        alert_ids.append(alert.id)
+    session.flush()
+
+    session.execute(
+        text(
+            """
+            INSERT INTO alert_embeddings
+                (id, alert_id, tenant_id, model_name, vector, text_source, embedding_v)
+            VALUES (:id, :alert_id, :tenant_id, :model_name, CAST(:v AS jsonb),
+                    'alert_summary', NULL)
+            """
+        ),
+        [
+            {
+                "id": str(uuid4()),
+                "alert_id": str(alert_id),
+                "tenant_id": str(tenant_id),
+                "model_name": profile.profile_id,
+                "v": json.dumps("not-an-array"),
+            }
+            for alert_id in alert_ids
+        ],
+    )
+    session.commit()
+    return alert_ids
+
+
 def _typed_null_rows(session, tenant_id, profile_id):
     from sqlalchemy import text
 
@@ -282,6 +339,18 @@ def _options(tenant_id, profile, **overrides):
     }
     values.update(overrides)
     return tool.RunOptions(**values)
+
+
+def _apply_options(tenant_id, profile, tmp_path, **overrides):
+    """The options of an apply run.
+
+    Every apply run of this suite writes its report: the tool refuses an
+    apply run without a report path, because the report is the
+    per-batch checkpoint of the run.  The helper therefore always gives
+    one -- a per-test path, so no two tests share a report.
+    """
+    overrides.setdefault("report_path", tmp_path / "report.json")
+    return _options(tenant_id, profile, apply=True, **overrides)
 
 
 class _RecordingSession:
@@ -471,7 +540,7 @@ def test_the_dry_run_does_not_call_an_embedding_provider(session, tenant, monkey
     assert result.exit_code == 0
 
 
-def test_the_apply_does_not_call_an_embedding_provider(session, tenant, monkeypatch):
+def test_the_apply_does_not_call_an_embedding_provider(session, tenant, monkeypatch, tmp_path):
     """The conversion never contacts a provider -- not even while writing."""
     _forbid_the_provider(monkeypatch)
 
@@ -480,7 +549,11 @@ def test_the_apply_does_not_call_an_embedding_provider(session, tenant, monkeypa
     _seed(session, tenant_id, alert_id, profile, 2)
 
     result = tool.execute(
-        _options(tenant_id, profile, apply=True), session_factory=_recording_factory()
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+        ), session_factory=_recording_factory()
     )
     assert result.exit_code == 0
     assert result.report["totals"]["rows_converted"] == 2
@@ -508,13 +581,17 @@ def test_the_active_profile_is_resolved_and_reported(session, tenant):
 # ---------------------------------------------------------------------------
 
 
-def test_the_apply_converts_the_rows_of_the_tenant(session, tenant):
+def test_the_apply_converts_the_rows_of_the_tenant(session, tenant, tmp_path):
     tenant_id, alert_id = tenant
     profile = _profile()
     _seed(session, tenant_id, alert_id, profile, 5)
 
     result = tool.execute(
-        _options(tenant_id, profile, apply=True), session_factory=_recording_factory()
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+        ), session_factory=_recording_factory()
     )
 
     assert result.exit_code == 0
@@ -526,7 +603,7 @@ def test_the_apply_converts_the_rows_of_the_tenant(session, tenant):
     assert _typed_null_rows(session, tenant_id, profile.profile_id) == 0
 
 
-def test_the_conversion_preserves_the_stored_jsonb_vector(session, tenant):
+def test_the_conversion_preserves_the_stored_jsonb_vector(session, tenant, tmp_path):
     """The typed column is a second representation, never a replacement."""
     from sqlalchemy import text
 
@@ -541,7 +618,11 @@ def test_the_conversion_preserves_the_stored_jsonb_vector(session, tenant):
     )
 
     tool.execute(
-        _options(tenant_id, profile, apply=True), session_factory=_recording_factory()
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+        ), session_factory=_recording_factory()
     )
 
     row = session.execute(
@@ -558,7 +639,7 @@ def test_the_conversion_preserves_the_stored_jsonb_vector(session, tenant):
     assert row[2] == profile.profile_id
 
 
-def test_the_run_is_fenced_to_its_tenant(session, tenant):
+def test_the_run_is_fenced_to_its_tenant(session, tenant, tmp_path):
     """Another tenant's rows are never selected nor written."""
     tenant_id, alert_id = tenant
     other_id = uuid4()
@@ -591,7 +672,11 @@ def test_the_run_is_fenced_to_its_tenant(session, tenant):
         _seed(session, other_id, other_alert.id, profile, 3)
 
         result = tool.execute(
-            _options(tenant_id, profile, apply=True),
+            _apply_options(
+                tenant_id,
+                profile,
+                tmp_path,
+            ),
             session_factory=_recording_factory(),
         )
 
@@ -609,7 +694,7 @@ def test_the_run_is_fenced_to_its_tenant(session, tenant):
         session.commit()
 
 
-def test_the_run_is_fenced_to_the_active_profile(session, tenant):
+def test_the_run_is_fenced_to_the_active_profile(session, tenant, tmp_path):
     """A row of another vector space is not converted."""
     tenant_id, alert_id = tenant
     profile = _profile()
@@ -618,7 +703,11 @@ def test_the_run_is_fenced_to_the_active_profile(session, tenant):
     _seed(session, tenant_id, alert_id, other_profile, 3, model_name=other_profile.profile_id)
 
     result = tool.execute(
-        _options(tenant_id, profile, apply=True), session_factory=_recording_factory()
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+        ), session_factory=_recording_factory()
     )
 
     assert result.exit_code == 0
@@ -631,7 +720,7 @@ def test_the_run_is_fenced_to_the_active_profile(session, tenant):
 # ---------------------------------------------------------------------------
 
 
-def test_every_batch_has_its_own_session_that_is_committed_and_closed(session, tenant):
+def test_every_batch_has_its_own_session_that_is_committed_and_closed(session, tenant, tmp_path):
     """One session per batch; commit, then close, then the next batch."""
     tenant_id, alert_id = tenant
     profile = _profile()
@@ -639,7 +728,12 @@ def test_every_batch_has_its_own_session_that_is_committed_and_closed(session, t
 
     factory = _recording_factory()
     result = tool.execute(
-        _options(tenant_id, profile, apply=True, batch_size=2),
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+            batch_size=2,
+        ),
         session_factory=factory,
     )
 
@@ -660,7 +754,7 @@ def test_every_batch_has_its_own_session_that_is_committed_and_closed(session, t
             assert timeline[index + 1] == "close"
 
 
-def test_a_failed_batch_is_rolled_back_and_stops_the_run(session, tenant, monkeypatch):
+def test_a_failed_batch_is_rolled_back_and_stops_the_run(session, tenant, monkeypatch, tmp_path):
     """An unexpected transaction failure rolls the batch back and stops."""
     tenant_id, alert_id = tenant
     profile = _profile()
@@ -681,7 +775,12 @@ def test_a_failed_batch_is_rolled_back_and_stops_the_run(session, tenant, monkey
 
     factory = _recording_factory()
     result = tool.execute(
-        _options(tenant_id, profile, apply=True, batch_size=2),
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+            batch_size=2,
+        ),
         session_factory=factory,
     )
 
@@ -741,14 +840,19 @@ def test_the_report_of_a_failed_run_holds_the_checkpoint_of_the_committed_batche
 # ---------------------------------------------------------------------------
 
 
-def test_a_rejected_row_does_not_consume_a_later_batch_slot(session, tenant):
+def test_a_rejected_row_does_not_consume_a_later_batch_slot(session, tenant, tmp_path):
     """A malformed row is excluded from the rest of the run."""
     tenant_id, alert_id = tenant
     profile = _profile()
     _seed(session, tenant_id, alert_id, profile, 4, malformed=2)
 
     result = tool.execute(
-        _options(tenant_id, profile, apply=True, batch_size=2),
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+            batch_size=2,
+        ),
         session_factory=_recording_factory(),
     )
 
@@ -763,14 +867,19 @@ def test_a_rejected_row_does_not_consume_a_later_batch_slot(session, tenant):
     assert result.report["rejections"][0]["reason"] == "not_a_json_array"
 
 
-def test_a_resume_does_not_examine_the_rows_a_previous_report_rejected(session, tenant):
+def test_a_resume_does_not_examine_the_rows_a_previous_report_rejected(session, tenant, tmp_path):
     """``--resume-from`` inherits the rejection set of the previous report."""
     tenant_id, alert_id = tenant
     profile = _profile()
     _seed(session, tenant_id, alert_id, profile, 2, malformed=1)
 
     first = tool.execute(
-        _options(tenant_id, profile, apply=True, batch_size=1),
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+            batch_size=1,
+        ),
         session_factory=_recording_factory(),
     )
     assert first.report["totals"]["rows_rejected"] == 1
@@ -782,10 +891,10 @@ def test_a_resume_does_not_examine_the_rows_a_previous_report_rejected(session, 
     # A fresh run with the prior rejections as its exclusion set: the
     # rejected row is not examined again.
     second = tool.execute(
-        _options(
+        _apply_options(
             tenant_id,
             profile,
-            apply=True,
+            tmp_path,
             prior_rejections=tuple((UUID(row_id), "rejected") for row_id in rejected_ids),
         ),
         session_factory=_recording_factory(),
@@ -800,20 +909,29 @@ def test_a_resume_does_not_examine_the_rows_a_previous_report_rejected(session, 
     assert second.report["stop_reason"] == "no_convertible_rows_remain"
 
 
-def test_a_full_retry_examines_the_rows_a_previous_run_rejected(session, tenant):
+def test_a_full_retry_examines_the_rows_a_previous_run_rejected(session, tenant, tmp_path):
     """``--full-retry`` starts with no exclusion at all."""
     tenant_id, alert_id = tenant
     profile = _profile()
     _seed(session, tenant_id, alert_id, profile, 1, malformed=1)
 
     first = tool.execute(
-        _options(tenant_id, profile, apply=True), session_factory=_recording_factory()
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+        ), session_factory=_recording_factory()
     )
     assert first.report["totals"]["rows_rejected"] == 1
     assert first.report["totals"]["rows_converted"] == 1
 
     retry = tool.execute(
-        _options(tenant_id, profile, apply=True, full_retry=True),
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+            full_retry=True,
+        ),
         session_factory=_recording_factory(),
     )
 
@@ -824,7 +942,7 @@ def test_a_full_retry_examines_the_rows_a_previous_run_rejected(session, tenant)
     assert retry.report["totals"]["rows_converted"] == 0
 
 
-def test_a_full_retry_converts_a_row_whose_data_was_repaired(session, tenant):
+def test_a_full_retry_converts_a_row_whose_data_was_repaired(session, tenant, tmp_path):
     """The repaired row is converted by the full retry."""
     from sqlalchemy import text
 
@@ -839,7 +957,11 @@ def test_a_full_retry_converts_a_row_whose_data_was_repaired(session, tenant):
     )
 
     first = tool.execute(
-        _options(tenant_id, profile, apply=True), session_factory=_recording_factory()
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+        ), session_factory=_recording_factory()
     )
     assert first.report["totals"]["rows_rejected"] == 1
 
@@ -851,7 +973,12 @@ def test_a_full_retry_converts_a_row_whose_data_was_repaired(session, tenant):
     session.commit()
 
     retry = tool.execute(
-        _options(tenant_id, profile, apply=True, full_retry=True),
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+            full_retry=True,
+        ),
         session_factory=_recording_factory(),
     )
 
@@ -888,6 +1015,7 @@ def test_a_resume_reads_the_rejections_of_the_report_on_disk(session, tenant, tm
             apply=True,
             resume_from=report_path,
             prior_rejections=prior,
+            report_path=tmp_path / "resumed.json",
         ),
         session_factory=_recording_factory(),
     )
@@ -924,18 +1052,10 @@ def test_a_run_that_cannot_write_its_report_stops(session, tenant, tmp_path, mon
 def test_a_resume_report_of_another_tenant_is_refused(tmp_path):
     """A resume report is scoped: it is never applied to another tenant."""
     report_path = tmp_path / "other.json"
-    report_path.write_text(
-        json.dumps(
-            {
-                "schema_version": tool.REPORT_SCHEMA_VERSION,
-                "scope": {
-                    "tenant_id": str(uuid4()),
-                    "profile_id": "ollama:some-model:768:none:8000",
-                },
-                "rejections": [],
-            }
-        ),
-        encoding="utf-8",
+    _complete_checkpoint(
+        report_path,
+        uuid4(),
+        "ollama:some-model:768:none:8000",
     )
     with pytest.raises(tool.UsageError):
         tool._load_resume_rejections(
@@ -947,18 +1067,10 @@ def test_a_resume_report_of_another_tenant_is_refused(tmp_path):
 
 def test_a_resume_report_of_another_profile_is_refused(tmp_path):
     report_path = tmp_path / "other-profile.json"
-    report_path.write_text(
-        json.dumps(
-            {
-                "schema_version": tool.REPORT_SCHEMA_VERSION,
-                "scope": {
-                    "tenant_id": str(uuid4()),
-                    "profile_id": "ollama:some-model:768:none:8000",
-                },
-                "rejections": [],
-            }
-        ),
-        encoding="utf-8",
+    _complete_checkpoint(
+        report_path,
+        uuid4(),
+        "ollama:some-model:768:none:8000",
     )
     with pytest.raises(tool.UsageError):
         tool._load_resume_rejections(
@@ -982,13 +1094,19 @@ def test_a_damaged_resume_report_is_refused(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_the_limit_bounds_the_rows_the_run_examines(session, tenant):
+def test_the_limit_bounds_the_rows_the_run_examines(session, tenant, tmp_path):
     tenant_id, alert_id = tenant
     profile = _profile()
     _seed(session, tenant_id, alert_id, profile, 10)
 
     result = tool.execute(
-        _options(tenant_id, profile, apply=True, limit=4, batch_size=3),
+        _apply_options(
+            tenant_id,
+            profile,
+            tmp_path,
+            limit=4,
+            batch_size=3,
+        ),
         session_factory=_recording_factory(),
     )
 
@@ -1005,7 +1123,7 @@ def test_the_limit_bounds_the_rows_the_run_examines(session, tenant):
 
 def test_a_run_whose_rows_are_all_locked_stops_and_does_not_claim_success(
     session, tenant
-):
+, tmp_path):
     """Every remaining row locked by another transaction is a stall."""
     from sqlalchemy import create_engine, text
 
@@ -1028,7 +1146,11 @@ def test_a_run_whose_rows_are_all_locked_stops_and_does_not_claim_success(
                 {"tenant_id": str(tenant_id)},
             )
             result = tool.execute(
-                _options(tenant_id, profile, apply=True),
+                _apply_options(
+                    tenant_id,
+                    profile,
+                    tmp_path,
+                ),
                 session_factory=_recording_factory(),
             )
     finally:
@@ -1252,3 +1374,613 @@ def test_the_command_runs_end_to_end(session, tenant, tmp_path):
     assert document["totals"]["rows_converted"] == 2
     assert _converted_rows(session, tenant_id, profile.profile_id) == 2
     assert _typed_null_rows(session, tenant_id, profile.profile_id) == 1
+
+
+# ---------------------------------------------------------------------------
+# 9. The readiness of the tenant -- the Stage B decision, not a guess
+# ---------------------------------------------------------------------------
+
+
+def _stage_b_readiness(session, tenant_id, profile_id):
+    """The readiness of the tenant, exactly as Stage B computes it.
+
+    This is the retrieval path of the *application*: the very aggregate
+    and the very decision function that ``app.api.v1.search`` and
+    ``app.vector.store`` use.  The command must agree with it -- a
+    second, parallel definition of "is this tenant ready" would drift
+    from the one that actually serves the search.
+    """
+    from app.vector.exact import (
+        build_readiness_statement,
+        rows_to_readiness,
+        select_path,
+    )
+
+    readiness = rows_to_readiness(
+        session.execute(build_readiness_statement(tenant_id, profile_id)).one()
+    )
+    return readiness, select_path(readiness)
+
+
+def test_an_empty_tenant_is_reported_as_no_matches(session, tenant, tmp_path):
+    """A tenant without any embedding has nothing to match.
+
+    It has no typed-NULL row either, so a report that infers the
+    readiness from that count would call it ``sql_exact``.  Stage B
+    calls it ``no_matches``: the tenant holds nothing at all.
+    """
+    tenant_id, _alert_id = tenant
+    profile = _profile()
+
+    result = tool.execute(
+        _options(tenant_id, profile, report_path=tmp_path / "report.json"),
+        session_factory=_recording_factory(),
+    )
+
+    readiness = result.report["readiness"]
+    assert readiness["total_rows"] == 0
+    assert readiness["profile_rows"] == 0
+    assert readiness["profile_typed_null_rows"] == 0
+    assert readiness["is_empty"] is True
+    assert readiness["retrieval_path"] == "no_matches"
+    assert result.report["tenant_fully_converted"] is False
+
+    # Stage B agrees.
+    _readiness, path = _stage_b_readiness(session, tenant_id, profile.profile_id)
+    assert path.value == readiness["retrieval_path"]
+
+
+def test_a_tenant_with_only_another_profile_is_reported_as_index_not_ready(
+    session, tenant, tmp_path
+):
+    """A tenant whose embeddings all belong to another vector space.
+
+    It has no typed-NULL row of the *active* profile either -- so a
+    report that inferred the readiness from that count would call it
+    ``sql_exact``.  Stage B calls it ``index_not_ready``: the index has
+    to be re-indexed for this profile, not converted.
+    """
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    other_profile = _profile(dimensions=4, model="other-e5")
+    _seed(session, tenant_id, alert_id, other_profile, 2, model_name=other_profile.profile_id)
+
+    result = tool.execute(
+        _options(tenant_id, profile, report_path=tmp_path / "report.json"),
+        session_factory=_recording_factory(),
+    )
+
+    readiness = result.report["readiness"]
+    assert readiness["total_rows"] == 2
+    assert readiness["profile_rows"] == 0
+    assert readiness["profile_typed_null_rows"] == 0
+    assert readiness["has_current_profile"] is False
+    assert readiness["retrieval_path"] == "index_not_ready"
+    assert result.report["tenant_fully_converted"] is False
+
+    _readiness, path = _stage_b_readiness(session, tenant_id, profile.profile_id)
+    assert path.value == readiness["retrieval_path"]
+
+
+def test_a_fully_converted_tenant_is_reported_as_sql_exact(session, tenant, tmp_path):
+    """The only state that is ``sql_exact``: the active profile is converted."""
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 3)
+
+    result = tool.execute(
+        _apply_options(tenant_id, profile, tmp_path),
+        session_factory=_recording_factory(),
+    )
+
+    readiness = result.report["readiness"]
+    assert readiness["total_rows"] == 3
+    assert readiness["profile_rows"] == 3
+    assert readiness["profile_typed_null_rows"] == 0
+    assert readiness["requires_legacy_path"] is False
+    assert readiness["retrieval_path"] == "sql_exact"
+    assert result.report["tenant_fully_converted"] is True
+
+    _readiness, path = _stage_b_readiness(session, tenant_id, profile.profile_id)
+    assert path.value == readiness["retrieval_path"]
+
+
+def test_a_tenant_with_one_unconverted_active_profile_row_is_legacy_jsonb(
+    session, tenant, tmp_path
+):
+    """One row of the active profile without its typed vector is enough."""
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 2, malformed=1)
+
+    result = tool.execute(
+        _apply_options(tenant_id, profile, tmp_path),
+        session_factory=_recording_factory(),
+    )
+
+    readiness = result.report["readiness"]
+    assert readiness["profile_rows"] == 3
+    assert readiness["profile_typed_null_rows"] == 1
+    assert readiness["requires_legacy_path"] is True
+    assert readiness["retrieval_path"] == "legacy_jsonb"
+    assert result.report["remaining_typed_null_rows"] == 1
+    assert result.report["tenant_fully_converted"] is False
+
+    _readiness, path = _stage_b_readiness(session, tenant_id, profile.profile_id)
+    assert path.value == readiness["retrieval_path"]
+
+
+def test_the_rows_of_other_profiles_do_not_distort_the_active_profile_readiness(
+    session, tenant, tmp_path
+):
+    """The unread rows of another vector space do not hold the tenant back.
+
+    They are counted in the *total*, but the readiness of the active
+    profile is decided by the active-profile rows alone -- which is
+    exactly what Stage B decides.
+    """
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    other_profile = _profile(dimensions=4, model="other-e5")
+    _seed(session, tenant_id, alert_id, profile, 2)
+    _seed(session, tenant_id, alert_id, other_profile, 3, model_name=other_profile.profile_id)
+
+    result = tool.execute(
+        _apply_options(tenant_id, profile, tmp_path),
+        session_factory=_recording_factory(),
+    )
+
+    readiness = result.report["readiness"]
+    assert readiness["total_rows"] == 5
+    assert readiness["profile_rows"] == 2
+    assert readiness["profile_typed_null_rows"] == 0
+    assert readiness["retrieval_path"] == "sql_exact"
+    # The other profile's rows were not touched.
+    assert _typed_null_rows(session, tenant_id, other_profile.profile_id) == 3
+
+    _readiness, path = _stage_b_readiness(session, tenant_id, profile.profile_id)
+    assert path.value == readiness["retrieval_path"]
+
+
+def test_the_cli_and_stage_b_agree_on_every_readiness_state(session, tenant, tmp_path):
+    """The same fixture, read through both paths, gives the same answer.
+
+    The ladder walks the four states Stage B distinguishes.  At every
+    step the path the command reports is the path ``select_path``
+    chooses from the very same aggregate.
+    """
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    other_profile = _profile(dimensions=4, model="other-e5")
+
+    def cli_path() -> str:
+        result = tool.execute(
+            _options(tenant_id, profile, report_path=tmp_path / "report.json"),
+            session_factory=_recording_factory(),
+        )
+        return result.report["readiness"]["retrieval_path"]
+
+    def stage_b_path() -> str:
+        _readiness, path = _stage_b_readiness(session, tenant_id, profile.profile_id)
+        return path.value
+
+    # 1. the tenant holds nothing at all.
+    assert cli_path() == "no_matches"
+    assert stage_b_path() == "no_matches"
+
+    # 2. the tenant holds embeddings of another vector space only.
+    _seed(session, tenant_id, alert_id, other_profile, 2, model_name=other_profile.profile_id)
+    assert cli_path() == "index_not_ready"
+    assert stage_b_path() == "index_not_ready"
+
+    # 3. the tenant holds rows of the active profile that are not converted.
+    _seed(session, tenant_id, alert_id, profile, 2)
+    assert cli_path() == "legacy_jsonb"
+    assert stage_b_path() == "legacy_jsonb"
+
+    # 4. the active profile is converted: the exact SQL path may serve it.
+    tool.execute(
+        _apply_options(tenant_id, profile, tmp_path),
+        session_factory=_recording_factory(),
+    )
+    assert cli_path() == "sql_exact"
+    assert stage_b_path() == "sql_exact"
+
+
+# ---------------------------------------------------------------------------
+# 10. The resume checkpoint -- fail closed
+# ---------------------------------------------------------------------------
+
+
+def _write_checkpoint(path, document):
+    path.write_text(json.dumps(document, indent=2, sort_keys=True), encoding="utf-8")
+    return path
+
+
+def _complete_checkpoint(path, tenant_id, profile_id, *, row_ids=(), **overrides):
+    """A checkpoint whose exclusion inventory is complete.
+
+    The metadata is written explicitly -- this is the shape a report of
+    this tool carries, and the shape a resume is allowed to trust.
+    """
+    inventory = [str(row_id) for row_id in row_ids]
+    document = {
+        "schema_version": tool.REPORT_SCHEMA_VERSION,
+        "tool": tool.TOOL_NAME,
+        "scope": {"tenant_id": str(tenant_id), "profile_id": profile_id},
+        "rejections": [],
+        "rejected_row_ids": inventory,
+        "rejected_row_ids_truncated": False,
+        "resume": {
+            "rejected_row_ids_complete": True,
+            "rejected_row_ids_recorded": len(inventory),
+            "rejected_row_ids_total": len(inventory),
+            "rejections_detail_truncated": False,
+            "conflicts_detail_truncated": False,
+        },
+    }
+    document.update(overrides)
+    return _write_checkpoint(path, document)
+
+
+def test_a_complete_checkpoint_resumes_and_excludes_every_rejected_row(
+    session, tenant, tmp_path
+):
+    """The hand-over: every rejected row of the first run is excluded."""
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 2, malformed=3)
+    report_path = tmp_path / "first.json"
+
+    first = tool.execute(
+        _apply_options(tenant_id, profile, tmp_path, report_path=report_path),
+        session_factory=_recording_factory(),
+    )
+    assert first.report["totals"]["rows_rejected"] == 3
+    assert len(first.report["rejected_row_ids"]) == 3
+
+    prior = tool._load_resume_rejections(
+        report_path, tenant_id=tenant_id, profile_id=profile.profile_id
+    )
+    assert len(prior) == 3
+    assert {str(row_id) for row_id, _reason in prior} == set(
+        first.report["rejected_row_ids"]
+    )
+
+    resumed = tool.execute(
+        _apply_options(tenant_id, profile, tmp_path, prior_rejections=prior),
+        session_factory=_recording_factory(),
+    )
+    assert resumed.report["totals"]["rows_examined"] == 0
+    assert (
+        resumed.report["estimate"]["initial_typed_null_rows_excluding_prior_rejections"]
+        == 0
+    )
+    assert resumed.report["stop_reason"] == "no_convertible_rows_remain"
+
+
+def test_a_checkpoint_with_a_truncated_rejected_id_inventory_is_refused(tmp_path):
+    """A truncated inventory is refused: a resume would forget the rows."""
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "truncated.json"
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=[uuid4(), uuid4()])
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["resume"]["rejected_row_ids_complete"] = False
+    _write_checkpoint(path, document)
+
+    with pytest.raises(tool.UsageError) as excinfo:
+        tool._load_resume_rejections(
+            path, tenant_id=tenant_id, profile_id=profile_id
+        )
+    message = str(excinfo.value)
+    assert "truncated" in message
+    assert "--full-retry" in message
+
+
+def test_a_checkpoint_without_the_completeness_metadata_is_refused(tmp_path):
+    """An unknown inventory is not a complete inventory."""
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "no-metadata.json"
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=[uuid4()])
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    del document["resume"]
+    _write_checkpoint(path, document)
+
+    with pytest.raises(tool.UsageError) as excinfo:
+        tool._load_resume_rejections(
+            path, tenant_id=tenant_id, profile_id=profile_id
+        )
+    message = str(excinfo.value)
+    assert "cannot be established" in message
+    assert "--full-retry" in message
+
+
+def test_a_checkpoint_with_inconsistent_completeness_metadata_is_refused(tmp_path):
+    """Two counters that disagree mean the checkpoint cannot be trusted."""
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "inconsistent.json"
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=[uuid4(), uuid4()])
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["resume"]["rejected_row_ids_total"] = 99
+    _write_checkpoint(path, document)
+
+    with pytest.raises(tool.UsageError) as excinfo:
+        tool._load_resume_rejections(
+            path, tenant_id=tenant_id, profile_id=profile_id
+        )
+    assert "inconsistent" in str(excinfo.value)
+
+
+def test_a_checkpoint_whose_inventory_is_shorter_than_it_claims_is_refused(tmp_path):
+    """The recorded counter has to match the list it describes."""
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "short.json"
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=[uuid4(), uuid4()])
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["rejected_row_ids"] = document["rejected_row_ids"][:1]
+    _write_checkpoint(path, document)
+
+    with pytest.raises(tool.UsageError) as excinfo:
+        tool._load_resume_rejections(
+            path, tenant_id=tenant_id, profile_id=profile_id
+        )
+    assert "inconsistent" in str(excinfo.value)
+
+
+def test_a_checkpoint_with_the_legacy_truncation_flag_is_refused(tmp_path):
+    """Two statements that disagree mean the checkpoint cannot be trusted."""
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "legacy-flag.json"
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=[uuid4()])
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["rejected_row_ids_truncated"] = True
+    _write_checkpoint(path, document)
+
+    with pytest.raises(tool.UsageError) as excinfo:
+        tool._load_resume_rejections(
+            path, tenant_id=tenant_id, profile_id=profile_id
+        )
+    assert "truncated" in str(excinfo.value)
+
+
+def test_an_unsafe_checkpoint_is_refused_before_the_database_is_touched(
+    session, tenant, tmp_path, monkeypatch
+):
+    """The refusal happens before a session is opened, not after it.
+
+    The session factory is replaced by one that fails the test when it
+    is called: a refusal that had opened a connection would raise
+    instead of returning the usage code.
+    """
+    tenant_id, _alert_id = tenant
+    profile = _active_profile()
+    path = tmp_path / "truncated.json"
+    _complete_checkpoint(path, tenant_id, profile.profile_id, row_ids=[uuid4()])
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["resume"]["rejected_row_ids_complete"] = False
+    _write_checkpoint(path, document)
+
+    def _explode(*args, **kwargs):
+        raise AssertionError("the database must not be touched")
+
+    monkeypatch.setattr(tool, "_default_session_factory", _explode)
+
+    exit_code = tool.main(
+        [
+            "--tenant",
+            str(tenant_id),
+            "--apply",
+            "--confirm-tenant",
+            str(tenant_id),
+            "--resume-from",
+            str(path),
+            "--report",
+            str(tmp_path / "report.json"),
+        ]
+    )
+    assert exit_code == tool.EXIT_USAGE
+    assert not (tmp_path / "report.json").exists()
+
+
+def test_the_full_retry_does_not_read_a_checkpoint_at_all(
+    session, tenant, tmp_path, monkeypatch
+):
+    """``--full-retry`` starts with no exclusion -- it is not a resume.
+
+    It never reads the checkpoint, so it does not depend on the
+    completeness of an exclusion inventory: that is the recovery path
+    of a checkpoint that cannot be resumed.
+    """
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 1, malformed=1)
+    report_path = tmp_path / "first.json"
+
+    first = tool.execute(
+        _apply_options(tenant_id, profile, tmp_path, report_path=report_path),
+        session_factory=_recording_factory(),
+    )
+    assert first.report["totals"]["rows_rejected"] == 1
+
+    # The checkpoint is unusable -- and the full retry does not care.
+    document = json.loads(report_path.read_text(encoding="utf-8"))
+    document["resume"]["rejected_row_ids_complete"] = False
+    _write_checkpoint(report_path, document)
+
+    def _explode(*args, **kwargs):
+        raise AssertionError("the full retry must not read a checkpoint")
+
+    monkeypatch.setattr(tool, "_load_resume_rejections", _explode)
+
+    retry = tool.execute(
+        _apply_options(tenant_id, profile, tmp_path, full_retry=True),
+        session_factory=_recording_factory(),
+    )
+    # The rejected row is examined again.
+    assert retry.report["totals"]["rows_examined"] == 1
+    assert retry.report["totals"]["rows_rejected"] == 1
+    assert retry.report["scope"]["full_retry"] is True
+    assert retry.report["scope"]["resume_from"] is None
+
+
+def test_more_than_a_thousand_rejected_rows_keep_a_complete_id_inventory(
+    session, tenant, tmp_path
+):
+    """The human-readable details are capped; the ID inventory is not.
+
+    The fixture crosses the default cap of 1 000 entries on purpose: a
+    test with a handful of mocked rows would not prove anything about
+    the boundary.  The details are truncated -- the *inventory* is
+    complete, and it is the inventory a resume needs.
+    """
+    tenant_id, _alert_id = tenant
+    profile = _profile()
+    count = tool.DEFAULT_MAX_REPORT_ENTRIES + 5
+    _seed_many_malformed(session, tenant_id, profile, count)
+    report_path = tmp_path / "many.json"
+
+    result = tool.execute(
+        _apply_options(tenant_id, profile, tmp_path, report_path=report_path),
+        session_factory=_recording_factory(),
+    )
+
+    assert result.report["totals"]["rows_rejected"] == count
+    # The details are capped ...
+    assert len(result.report["rejections"]) == tool.DEFAULT_MAX_REPORT_ENTRIES
+    assert result.report["rejections_truncated"] is True
+    assert result.report["resume"]["rejections_detail_truncated"] is True
+    # ... and the inventory is not.
+    assert len(result.report["rejected_row_ids"]) == count
+    assert result.report["resume"]["rejected_row_ids_complete"] is True
+    assert result.report["resume"]["rejected_row_ids_recorded"] == count
+    assert result.report["resume"]["rejected_row_ids_total"] == count
+
+    # The checkpoint is therefore usable, and it excludes every row.
+    prior = tool._load_resume_rejections(
+        report_path, tenant_id=tenant_id, profile_id=profile.profile_id
+    )
+    assert len(prior) == count
+
+    resumed = tool.execute(
+        _apply_options(tenant_id, profile, tmp_path, prior_rejections=prior),
+        session_factory=_recording_factory(),
+    )
+    assert resumed.report["totals"]["rows_examined"] == 0
+    assert (
+        resumed.report["estimate"]["initial_typed_null_rows_excluding_prior_rejections"]
+        == 0
+    )
+
+
+# ---------------------------------------------------------------------------
+# 11. The report of a mutating run is not optional
+# ---------------------------------------------------------------------------
+
+
+def test_apply_without_a_report_is_refused_before_the_database_is_touched(
+    session, tenant, monkeypatch, capsys
+):
+    """``--apply`` without ``--report`` is a usage error.
+
+    The session factory is replaced by one that fails the test when it
+    is called, so the refusal is proved to happen before a connection
+    is opened -- and before anything is written.
+    """
+    tenant_id, _alert_id = tenant
+
+    def _explode(*args, **kwargs):
+        raise AssertionError("the database must not be touched")
+
+    monkeypatch.setattr(tool, "_default_session_factory", _explode)
+
+    with pytest.raises(SystemExit) as excinfo:
+        tool.main(
+            [
+                "--tenant",
+                str(tenant_id),
+                "--apply",
+                "--confirm-tenant",
+                str(tenant_id),
+            ]
+        )
+    assert excinfo.value.code == tool.EXIT_USAGE
+    captured = capsys.readouterr()
+    assert "--report" in captured.err
+
+
+def test_the_module_refuses_an_apply_run_without_a_report_path(session, tenant):
+    """The safeguard cannot be bypassed through the module either."""
+    tenant_id, _alert_id = tenant
+    profile = _profile()
+
+    def _explode(*args, **kwargs):
+        raise AssertionError("the database must not be touched")
+
+    with pytest.raises(tool.UsageError):
+        tool.execute(
+            _options(tenant_id, profile, apply=True),
+            session_factory=_explode,
+        )
+
+
+def test_apply_with_a_report_persists_its_per_batch_checkpoint(
+    session, tenant, tmp_path, monkeypatch
+):
+    """The report is written after every batch, not only at the end."""
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 4)
+    report_path = tmp_path / "report.json"
+
+    written: list[dict] = []
+    original = tool.write_report_atomic
+
+    def _record(path, document):
+        written.append(document)
+        return original(path, document)
+
+    monkeypatch.setattr(tool, "write_report_atomic", _record)
+
+    result = tool.execute(
+        _apply_options(tenant_id, profile, tmp_path, batch_size=2),
+        session_factory=_recording_factory(),
+    )
+
+    assert result.exit_code == 0
+    # Two batches, so at least two in-progress checkpoints and the final
+    # one.
+    checkpoints = [document for document in written if document["run"]["final"] is False]
+    assert len(checkpoints) == 2
+    assert [document["outcome"] for document in checkpoints] == ["in_progress", "in_progress"]
+    assert checkpoints[0]["totals"]["rows_converted"] == 2
+    assert checkpoints[1]["totals"]["rows_converted"] == 4
+    # The final document is on disk.
+    final = json.loads(report_path.read_text(encoding="utf-8"))
+    assert final["run"]["final"] is True
+    assert final["totals"]["rows_converted"] == 4
+
+
+def test_a_dry_run_without_a_report_is_supported(session, tenant):
+    """A dry run writes nothing, so it needs no report path."""
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 2)
+
+    result = tool.execute(
+        _options(tenant_id, profile),
+        session_factory=_recording_factory(),
+    )
+    assert result.exit_code == tool.EXIT_OK
+    assert result.outcome == "dry_run"
+    assert result.report["run"]["mode"] == "dry_run"
+    assert _typed_null_rows(session, tenant_id, profile.profile_id) == 2

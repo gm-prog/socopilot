@@ -89,10 +89,10 @@ python scripts/backfill_typed_vectors.py --tenant <uuid> [options]
 | `--confirm-tenant <uuid>` | none | Must be **exactly** the `--tenant` UUID. Required with `--apply`. |
 | `--batch-size <n>` | `100` | Rows per batch. One transaction per batch. |
 | `--limit <n>` | none | Operator-controlled bound: at most *n* rows are **examined** in this run (a canary). |
-| `--report <path>` | none | Where the JSON report is written (atomically). Without it the report is printed to stdout. |
-| `--resume-from <path>` | none | Continue from a previous report: the rows that report rejected are not examined again. |
+| `--report <path>` | none | Where the JSON report is written (atomically). **Required with `--apply`** — the report is the per-batch checkpoint of the run. A dry run may omit it: the report is then printed to stdout. |
+| `--resume-from <path>` | none | Continue from a previous report: the rows that report rejected are not examined again. A checkpoint whose excluded-row inventory is not known to be complete is refused. |
 | `--full-retry` | off | Examine **every** typed-NULL row again, including the rows a previous run rejected. Mutually exclusive with `--resume-from`. |
-| `--max-report-entries <n>` | `1000` | Upper bound on the rejection/conflict entries written into the report (the run itself is never bounded by it). |
+| `--max-report-entries <n>` | `1000` | Upper bound on the **human-readable** rejection/conflict entries written into the report (the run itself is never bounded by it, and the excluded-row ID inventory is never truncated — see [§9](#9-reading-the-report)). |
 
 ### Safety defaults
 
@@ -101,6 +101,12 @@ python scripts/backfill_typed_vectors.py --tenant <uuid> [options]
   it makes the target of a destructive operation explicit.
 * A missing or mismatched `--confirm-tenant` is refused **before any
   database connection is opened**.
+* **`--apply` requires `--report <path>`.** The report is written after
+  every batch, so it is the checkpoint a crashed run leaves behind, the
+  hand-over to `--resume-from` and the audit trail of what was written. A
+  mutating run without one cannot be resumed and cannot be audited, so it
+  is refused — before a database session is opened and before anything is
+  written. There is no opt-out flag.
 * `--tenant` has no default and no "all tenants" value.
 * `--limit` bounds the work; an unbounded run is the operator's explicit
   choice.
@@ -130,14 +136,34 @@ apply mode writes, so it can be inspected before anything is mutated.
   typed-NULL rows (tenant + active profile) : 1234
 ```
 
-A dry run that finds `0` rows means one of three things, and the report
-distinguishes them by the profile it prints:
+A dry run reports the **readiness of the tenant** — the retrieval path Stage B
+would choose for it — and the three counts that decision is made from. It
+does not infer the readiness from the number of rows it would convert,
+because "no typed-NULL row of the active profile is left" is a different
+statement from "this tenant is served by the exact SQL path".
 
-* the tenant has no embeddings at all (`no_matches`);
-* the tenant's embeddings belong to **another** vector space — they must be
-  re-indexed, not converted (`index_not_ready`);
-* the tenant is already converted (`0` typed-NULL rows of the active
-  profile).
+```
+  typed-NULL rows (tenant + active profile) : 4
+  remaining typed-NULL : 4
+  outcome              : dry_run (dry_run)
+  readiness (Stage B)  : legacy_jsonb (total rows 4, active-profile rows 4, active-profile typed-NULL 4)
+  tenant fully converted: NO -- the tenant is served by the legacy_jsonb path
+```
+
+The four states are the ones Stage B distinguishes (see
+[§10.2](#102-sql_exact-versus-legacy_jsonb)):
+
+| State | `readiness.retrieval_path` | What it means |
+|---|---|---|
+| the tenant holds no embedding at all | `no_matches` | There is nothing to match. The search succeeds and returns nothing. |
+| the tenant's embeddings all belong to **another** vector space | `index_not_ready` | The index has to be re-indexed for this profile — not converted. |
+| the tenant still holds one active-profile row without its typed vector | `legacy_jsonb` | Not fully converted: the complete legacy path serves the result. |
+| every active-profile row has its typed vector | `sql_exact` | PostgreSQL ranks the tenant's typed vectors. |
+
+A dry run that finds `0` typed-NULL rows of the active profile is **not**
+by itself a converted tenant: an empty tenant and a tenant whose embeddings
+all belong to another vector space have none either, and the readiness line
+is what tells them apart.
 
 ---
 
@@ -213,6 +239,75 @@ The resume report is checked before anything is written: if its tenant or
 its profile does not match the requested scope, the run refuses to start
 (exit `2`). A resume report of another tenant is never applied to this one.
 
+### The excluded-row inventory must be complete
+
+The exclusion set is the list of rows the previous run rejected. A resume
+that inherits an **incomplete** list would silently examine the forgotten
+rows again: the run would not corrupt anything, but it would re-do work the
+operator was told had been done, and the rejection it produces may differ
+from the original one. The tool therefore **fails closed**: a checkpoint
+whose excluded-row inventory is not known to be complete is refused, before
+a database session is opened and before anything is written.
+
+Every report of this tool carries the completeness of its inventory
+explicitly, in the `resume` block:
+
+```json
+"resume": {
+  "rejected_row_ids_complete": true,
+  "rejected_row_ids_recorded": 1005,
+  "rejected_row_ids_total": 1005,
+  "rejections_detail_truncated": true,
+  "conflicts_detail_truncated": false
+}
+```
+
+A checkpoint is refused when
+
+* it carries no `resume` block, or no `rejected_row_ids_complete` flag — an
+  unknown inventory is not a complete inventory;
+* the flag is `false` — the inventory is truncated;
+* `rejected_row_ids_recorded` and `rejected_row_ids_total` disagree, or
+  they do not match the length of the `rejected_row_ids` list — the
+  checkpoint contradicts itself;
+* its legacy `rejected_row_ids_truncated` flag says `true` while the
+  `resume` block says the inventory is complete — two statements that
+  disagree mean the checkpoint cannot be trusted.
+
+The refusal names the recovery path:
+
+```
+the resume report /var/tmp/backfill-tenant.json cannot be used: its
+'resume.rejected_row_ids_complete' flag is false: the excluded-row
+inventory of the checkpoint is truncated. ... Nothing was written to the
+database. Recover with --full-retry (it re-examines every typed-NULL row,
+including the rows a previous run rejected, and needs no exclusion
+inventory), or resume from a checkpoint whose inventory is complete.
+```
+
+**The truncation of the human-readable details is a different thing.** The
+`rejections` and `conflicts` lists carry the *reasons* and are capped at
+`--max-report-entries` (1 000 by default); the `rejected_row_ids`
+**inventory is not capped**, because a truncated exclusion set is a
+silently forgotten rejection. A checkpoint whose details are truncated but
+whose inventory is complete is therefore accepted — and it excludes every
+row, not only the first 1 000.
+
+> A report of a tenant with *n* rejected rows carries *n* row ids — about
+> 37 bytes each. A pathological tenant produces a large report; that is the
+> price of an inventory that can be trusted.
+
+### The supported recovery path
+
+| Situation | What to do |
+|---|---|
+| the checkpoint's inventory is complete | `--resume-from <report>` — the rejected rows are excluded, everything else is examined again. |
+| the checkpoint's inventory is truncated, missing or inconsistent | `--full-retry` — it starts with **no** exclusion and re-examines every typed-NULL row, including the rows a previous run rejected. It needs no inventory, so it cannot inherit an incomplete one. |
+| the report was lost | `--full-retry` as well. A lost report cannot be reconstructed; the rows it rejected are re-examined. |
+
+`--resume-from` and `--full-retry` are mutually exclusive: one inherits an
+exclusion set, the other starts without one.
+
 ---
 
 ## 8. Full retry (re-examine prior rejections)
@@ -244,20 +339,29 @@ never sees a half-written document.
 
 | Key | Meaning |
 |---|---|
-| `schema_version` | The report format version (`1`). |
+| `schema_version` | The report format version (`2`). A version 1 report predates the completeness metadata and **cannot** be resumed — see [§7](#the-excluded-row-inventory-must-be-complete). |
 | `run` | `run_id`, start/end timestamps, duration, mode, host, Python version, the redacted database target. |
-| `scope` | Tenant, the complete active profile (id, provider, model, dimensions, prefix policy, input bound), batch size, limit, resume source, full-retry flag. |
+| `scope` | Tenant, the complete active profile (id, provider, model, dimensions, prefix policy, input bound), batch size, limit, report path, resume source, full-retry flag. |
 | `estimate.initial_typed_null_rows` | The number of typed-NULL rows of the tenant **and** the active profile when the run started. This is the size of the job. |
 | `estimate.initial_typed_null_rows_excluding_prior_rejections` | The same number without the rows a resumed run excludes. |
 | `batches[]` | One entry per batch: `planned`, `converted`, `rejected`, `conflicts`, `reason_counts`, timings, and the number of excluded rows at that point. |
 | `totals` | `batches`, `rows_examined`, `rows_converted`, `rows_rejected`, `rows_conflicted`, `excluded_row_ids`. |
-| `rejections[]` | The rows that were **not** converted because their stored value is malformed, with the reason code, the observed/expected dimensions and a safe detail. |
-| `conflicts[]` | The rows whose conditional update matched nothing — somebody else wrote them, or their tenant/profile/source changed after they were selected. The backfill did not touch them. |
+| `rejections[]` | The rows that were **not** converted because their stored value is malformed, with the reason code, the observed/expected dimensions and a safe detail. Capped at `--max-report-entries`. |
+| `conflicts[]` | The rows whose conditional update matched nothing — somebody else wrote them, or their tenant/profile/source changed after they were selected. The backfill did not touch them. Capped at `--max-report-entries`. |
+| `rejected_row_ids[]` | **The authoritative excluded-row inventory** of a resumed run: every row id this run rejected, plus every row id it inherited from a resumed run. Never truncated. |
+| `resume` | The completeness metadata of the excluded-row inventory (`rejected_row_ids_complete`, `rejected_row_ids_recorded`, `rejected_row_ids_total`) and the truncation state of the human-readable details (`rejections_detail_truncated`, `conflicts_detail_truncated`). A resumed run refuses a checkpoint whose `resume` block does not establish a complete inventory. |
+| `readiness` | The readiness of the tenant **as Stage B computes it**: `total_rows`, `profile_rows`, `profile_typed_null_rows`, the three predicates (`is_empty`, `has_current_profile`, `requires_legacy_path`) and the resulting `retrieval_path` (`no_matches`, `index_not_ready`, `legacy_jsonb`, `sql_exact`). `null` when the readiness could not be read — the report then carries the failure in `error`. |
 | `remaining_typed_null_rows` | **The authoritative number**: the typed-NULL rows of the tenant and the active profile, re-counted in the database *after* the last commit. |
 | `outcome` | `dry_run`, `complete`, `bounded`, `incomplete` or `failed`. |
 | `stop_reason` | Why the loop ended (`limit_reached`, `no_convertible_rows_remain`, `no_progress_rows_locked`, `transaction_error`, …). |
 | `requested_scope_complete` | Whether the run finished its own scope without an error and without a stall. |
-| `tenant_fully_converted` | `remaining_typed_null_rows == 0`. |
+| `tenant_fully_converted` | Whether **Stage B would serve this tenant with the exact SQL path** — that is, `readiness.retrieval_path == "sql_exact"`. It is *not* `remaining_typed_null_rows == 0`: an empty tenant and a tenant whose embeddings all belong to another vector space have no typed-NULL row either, and neither of them is served by `sql_exact`. |
+
+> `outcome` and `tenant_fully_converted` answer different questions.
+> `outcome` describes the **run** ("did it do what it was asked to do?"),
+> `tenant_fully_converted` describes the **tenant** ("which path serves it
+> now?"). A run can complete successfully and leave the tenant on the
+> legacy path.
 
 ### What the report never contains
 
@@ -320,12 +424,24 @@ SELECT count(*) FILTER (WHERE model_name = :profile_id AND embedding_v IS NULL) 
 
 Stage B decides the retrieval path from that same aggregate
 (`backend/app/vector/exact.py`, `build_readiness_statement` +
-`select_path`):
+`select_path`). The tool reads **the same statement** and applies **the
+same decision function** — there is no second definition of "is this tenant
+ready" that could drift from the one that actually serves the search.
 
-| `typed_null_rows` | Readiness | Path |
-|---|---|---|
-| `> 0` | `requires_legacy_path` | `legacy_jsonb` — the complete legacy path serves the result. |
-| `= 0` (and the tenant holds rows of the active profile) | fully converted | `sql_exact` — PostgreSQL ranks the tenant's typed vectors. |
+The aggregate has three counts, and the decision uses all three:
+
+| `total_rows` | `profile_rows` | `profile_typed_null_rows` | Readiness | Path |
+|---:|---:|---:|---|---|
+| `0` | `0` | `0` | `is_empty` | `no_matches` — the tenant holds nothing at all; there is nothing to match. |
+| `> 0` | `0` | `0` | `not has_current_profile` | `index_not_ready` — the tenant's embeddings all belong to another vector space; they have to be re-indexed, not converted. |
+| `> 0` | `> 0` | `> 0` | `requires_legacy_path` | `legacy_jsonb` — the complete legacy path serves the result. |
+| `> 0` | `> 0` | `0` | fully converted | `sql_exact` — PostgreSQL ranks the tenant's typed vectors. |
+
+The first two rows are the ones a count of typed-NULL rows cannot
+distinguish from the last one: an empty tenant and a tenant whose
+embeddings all belong to another profile have **no** typed-NULL row of the
+active profile either. Their `profile_typed_null_rows` is `0`, but they
+are not converted, and they are not served by `sql_exact`.
 
 A tenant is **never** served by a mixture: while a single current-profile
 row lacks its typed vector, the whole result is served by the legacy path.
@@ -335,6 +451,9 @@ The path that served a request is logged by the search route:
 ```
 semantic_search_path path=sql_exact total_rows=1234 profile_rows=1234 typed_null_rows=0
 ```
+
+The tool reports the same four counts and the same path in its `readiness`
+block, so the operator's console and the search route cannot disagree.
 
 ### 10.3 The typed value really is the stored value
 
@@ -406,6 +525,14 @@ is therefore explicit:
    `--full-retry` examines every typed-NULL row again, the malformed rows
    whose rejection was lost with the report are found again — and converted
    if the stored data was repaired in the meantime.
+5. **A checkpoint that cannot be trusted is refused, not used.** A resume
+   whose excluded-row inventory is truncated, missing or inconsistent is
+   refused before anything is written — see
+   [§7](#the-excluded-row-inventory-must-be-complete). The alternative —
+   silently inheriting a partial exclusion set — would re-examine rows the
+   operator was told had been rejected, and that is exactly the kind of
+   "checkpoint that lies" this model refuses. The recovery is a full
+   retry.
 
 ---
 
@@ -620,28 +747,166 @@ failed batch are still typed-NULL, so the next run picks them up.
 
 ## 15. What was executed, and what was not
 
-Executed in the development environment against a **disposable**
-PostgreSQL 16.2 with pgvector 0.6.2 (the schema migrated to Alembic head):
+### 15.1 The environment
 
-| Suite | Result |
+| Item | Value |
 |---|---|
-| `tests/test_typed_vector_backfill_runner_db.py` (this tool) | **36 passed, 0 skipped** |
-| `tests/test_typed_vector_storage_db.py` (Stage A, the fail-closed gate) | 46 passed, 0 skipped — the gate's expected count is unchanged |
-| `tests/test_semantic_search_exact_db.py` (Stage B) | 30 passed, 0 skipped |
-| `tests/test_embedding_reindex_db.py` | 10 passed, 0 skipped |
-| `tests/test_security_p0_db.py` | 26 passed |
-| `tests/test_alert_workflow_db.py` + `tests/test_alert_workflow_concurrency.py` | 39 passed |
-| `tests/test_worker_db_config.py` + `tests/test_worker_db_session_lifecycle.py` | 22 passed |
-| `tests/test_enrichment_recovery.py` + `tests/test_enrichment_migration.py` + `tests/test_model_migration_parity.py` | 59 passed |
-| `tests/test_tenant_search_isolation.py` | 7 passed |
-| the general backend suite (`pytest -q`, no database URL) | 377 passed, 283 skipped |
+| Python | 3.11.2 |
+| PostgreSQL | **16.2** (disposable, `pgserver` bundle, listening on `127.0.0.1:55432`) |
+| pgvector | **0.6.2** (`SELECT extversion FROM pg_extension WHERE extname='vector'`) |
+| Schema | migrated to Alembic head `d4e7b1a92c58` before every database-backed suite |
+| Integration base | `f9a8d561e9cec58e8cda5ae4ab87d577bf1bdc9e` |
+| Production / staging / persistent database | **never contacted** — every command below points at the disposable instance |
 
-The command itself was also run by hand against the disposable database —
-a dry run, a bounded canary, a resume from the canary's report and a full
-retry — and the verification queries of [§10](#10-final-verification) were
-executed there.
+### 15.2 The database-backed suites
+
+Each command ran with `TEST_DATABASE_URL` and `DATABASE_URL` pointing at the
+disposable instance, after the public schema had been dropped, recreated
+and migrated to head. The exit code is the exit code of `pytest` itself.
+
+| Command (`cd backend && …`) | Exit | Result |
+|---|---:|---|
+| `pytest -q tests/test_typed_vector_backfill_runner_db.py -rs` | 0 | **55 passed, 0 skipped** |
+| `pytest -q tests/test_typed_vector_storage_db.py -rs` (Stage A) | 0 | **46 passed, 0 skipped** — the gate's expected count is unchanged |
+| `pytest -q tests/test_semantic_search_exact_db.py -rs` (Stage B) | 0 | **30 passed, 0 skipped** |
+| `pytest -q tests/test_embedding_reindex_db.py -rs` | 0 | **10 passed, 0 skipped** |
+| `pytest -q tests/test_security_p0_db.py -rs` | 0 | **26 passed, 0 skipped** |
+| `pytest -q tests/test_alert_workflow_db.py tests/test_alert_workflow_concurrency.py -rs` | 0 | **39 passed, 0 skipped** |
+| `pytest -q tests/test_worker_db_config.py tests/test_worker_db_session_lifecycle.py -rs` | 0 | **22 passed, 0 skipped** |
+| `pytest -q tests/test_tenant_search_isolation.py -rs` | 0 | **7 passed, 0 skipped** |
+| `pytest -q tests/test_enrichment_recovery.py tests/test_enrichment_migration.py tests/test_model_migration_parity.py -rs` — with `ENRICHMENT_MIGRATION_TEST_SERVER_URL` **unset** | 0 | **54 passed, 5 skipped, 0 failed** |
+| the same command with `ENRICHMENT_MIGRATION_TEST_SERVER_URL` **set** (the configuration of the CI step) | 0 | **59 passed, 0 skipped, 0 failed** |
+
+The enrichment suite has **two** configurations, and the numbers must not be
+mixed: the five migration-parity tests are *skipped* when
+`ENRICHMENT_MIGRATION_TEST_SERVER_URL` is unset, so the same suite is
+"54 passed, 5 skipped" there and "59 passed" when the URL is set. The CI
+step sets the URL. An earlier version of this section reported "59 passed"
+together with "5 skipped" — two different environments in one line.
+
+### 15.3 The general backend suite (no database URL)
+
+| Command | Exit | Result |
+|---|---:|---|
+| `cd backend && pytest -q` with `DATABASE_URL`, `TEST_DATABASE_URL` and `TEST_DATABASE_URL_ASYNC` **unset** | 0 | **377 passed, 304 skipped, 0 failed** |
+
+This is the configuration the CI "Backend tests" step uses
+(`cd backend && pytest -q`, `APP_ENV=test`, no database URL). Every
+database-backed suite of this repository is **skipped** in it — a skip is
+reported as a skip, never as a pass — which is exactly why the database
+suites have their own fail-closed CI gates.
+
+### 15.4 The 283-versus-285 discrepancy, resolved
+
+Two documents of the first Stage C pass disagreed about the general
+suite's skip count: the implementation report said `377 passed, 285
+skipped`, and §15 of the runbook said `377 passed, 283 skipped`.
+
+The original test log was not preserved, so the discrepancy was resolved by
+**reproducing both numbers** instead of choosing one by intuition. Both
+were reproduced exactly, and the difference is fully explained:
+
+| Stage C module | General suite (no database URL) | Where the number appears |
+|---|---|---|
+| 34 collected tests | `377 passed, 283 skipped` | the runbook's §15 |
+| 36 collected tests | `377 passed, 285 skipped` | the implementation report |
+
+The reproduction (each row is the general suite run against a tree with
+that Stage C module):
+
+```
+$ git archive 7098ccb | tar -x -C /tmp/discrepancy     # the committed Stage C tree
+$ pytest -q tests/test_typed_vector_backfill_runner_db.py --collect-only
+36 tests collected
+$ cd backend && pytest -q            # no DATABASE_URL / TEST_DATABASE_URL
+377 passed, 285 skipped, 3 warnings in 8.01s
+
+$ # the same tree with the two tests that were added last removed
+$ pytest -q tests/test_typed_vector_backfill_runner_db.py --collect-only
+34 tests collected
+$ cd backend && pytest -q            # no DATABASE_URL / TEST_DATABASE_URL
+377 passed, 283 skipped, 3 warnings in 6.84s
+```
+
+**Why the two numbers existed.** The runbook's `283` was measured while the
+Stage C module still collected **34** tests; the implementation report's
+`285` was measured after the last two Stage C tests had been added, when
+the module collected **36**. The `passed` count was `377` in both cases —
+the Stage C module is entirely *skipped* without a database URL, so it can
+only move the *skipped* count. The runbook was simply not updated after
+those two tests were added; **neither number was wrong**, they described
+two different states of the tree.
+
+The correction pass added 19 further Stage C tests (36 → 55), so the
+general suite's skip count is now **304** — the same mechanism, the same
+configuration, the same command, and the `passed` count is still exactly
+**377**.
+
+### 15.5 The CI gate of this tool
+
+The Stage C gate is fail-closed and requires an **exact** count, derived
+from the actual collection (`55`), not a lower bound:
+
+```
+collected=55, passed=55, skipped=0, failed=0, xfailed=0, xpassed=0, deselected=0
+```
+
+The gate was exercised against every failure mode and rejected each one:
+a missing test, a deleted test, an unexpected skip, a failure, an error,
+an xfail, an xpass, a deselection, a wrong expected count and a collection
+error. The Stage A gate (exactly 46) and the Stage B gate are unchanged.
+
+### 15.6 The OpenAPI contract
+
+```
+$ python scripts/export_openapi.py --check
+OK: /home/user/socopilot/openapi.json matches the generated OpenAPI document.
+$ python scripts/export_openapi.py --output /tmp/openapi-first.json
+Generated /tmp/openapi-first.json (74360 bytes, UTF-8).
+$ python scripts/export_openapi.py --output /tmp/openapi-second.json
+Generated /tmp/openapi-second.json (74360 bytes, UTF-8).
+$ cmp /tmp/openapi-first.json /tmp/openapi-second.json
+(the two exports are identical)
+```
+
+### 15.7 The command itself, by hand
+
+Against the disposable database, with one tenant holding three convertible
+rows and one malformed row:
+
+| Step | Command | Exit | Observed |
+|---|---|---:|---|
+| dry run | `--tenant <uuid>` | 0 | `readiness (Stage B): legacy_jsonb (total rows 4, active-profile rows 4, active-profile typed-NULL 4)`; nothing written |
+| bounded apply | `--apply --confirm-tenant <uuid> --batch-size 2 --report …` | 1 | 3 converted, 1 rejected, 1 typed-NULL row left; `readiness: legacy_jsonb` |
+| valid resume | `--apply … --resume-from <report> --report …` | 1 | 0 rows examined — the rejected row is excluded |
+| truncated resume | `--apply … --resume-from <truncated report> --report …` | **2** | refused; nothing written; **no report written** |
+| full retry | `--apply … --full-retry --report …` | 1 | 1 row examined again — the rejected row is not excluded |
+| apply without a report | `--apply --confirm-tenant <uuid>` | **2** | refused before a database session is opened |
 
 **Not** executed: the tool has **not** been run against production, staging
 or any persistent user database, and no real tenant has been converted. The
 procedure in [§4](#4-dry-run-writes-nothing) – [§8](#8-full-retry-re-examine-prior-rejections)
 has been exercised only against the disposable database of the test suite.
+
+### 15.8 The remaining operational limitations
+
+* **The conversion has not been run against production data.** Everything
+  above was executed against a disposable PostgreSQL 16.2 with pgvector
+  0.6.2 on one tenant per test.
+* **No measurement at production row counts.** The lock pressure a
+  whole-tenant run puts on the live writers, and the runtime of such a
+  run, are unknown; the [canary](#5-canary-bounded-apply) is the
+  instrument for that.
+* **The `sql_exact` path has not been validated against production data
+  through this tool.**
+* **The report grows with the number of rejected rows.** The excluded-row
+  inventory is never truncated, so a tenant with *n* rejected rows produces
+  a report of roughly 37 · *n* bytes. The human-readable details stay
+  capped at `--max-report-entries`.
+* **The resume inventory is only as good as the report on disk.** A
+  checkpoint whose file was edited, truncated or produced by a different
+  tool is refused rather than used — the refusal is the intended
+  behaviour, not a defect, but it means the operator has to fall back to
+  `--full-retry`.
+* **No ANN index.** The typed column carries no index; the conversion
+  changes the *storage* of the vectors, not the *plan* of the search.

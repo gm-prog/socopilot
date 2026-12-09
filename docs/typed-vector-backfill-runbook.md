@@ -756,7 +756,12 @@ failed batch are still typed-NULL, so the next run picks them up.
 | pgvector | **0.6.2** (`SELECT extversion FROM pg_extension WHERE extname='vector'`) |
 | Schema | migrated to Alembic head `d4e7b1a92c58` before every database-backed suite |
 | Integration base | `f9a8d561e9cec58e8cda5ae4ab87d577bf1bdc9e` |
+| The commit the evidence below belongs to | `e53ba1f0d03d3c988a278fa65df11bd7e81b0aec` — *"fix: harden typed-vector backfill readiness and resume"* |
 | Production / staging / persistent database | **never contacted** — every command below points at the disposable instance |
+
+Every number in this section was produced by the commands below, on the
+disposable instance, against that commit — the tree that carries the
+corrections. The commit that names it is a documentation-only follow-up.
 
 ### 15.2 The database-backed suites
 

@@ -1,0 +1,29 @@
+seeded 120000 rows, tenant rows 108000, dim 768
+
+--- the plan with the statistics of the empty table (reltuples -1) ---
+Limit rows=1 cost=12.66
+  Sort rows=1 cost=12.66
+    Subquery Scan rows=1 cost=12.64
+      Nested Loop rows=1 cost=12.64
+        Index Scan rows=1 cost=4.32
+        Index Scan rows=1 cost=8.3
+
+WITHOUT ANALYZE: DID NOT FINISH within 120s (QueryCanceled), reltuples -1
+
+--- the plan after ANALYZE (reltuples 120000) ---
+Limit rows=10 cost=7316.06
+  Sort rows=488 cost=7317.25
+    Subquery Scan rows=488 cost=7305.49
+      Gather rows=488 cost=7304.27
+        Nested Loop rows=287 cost=6255.47
+          Seq Scan rows=318 cost=4078.76
+          Index Scan rows=1 cost=6.84
+
+AFTER ANALYZE: 0.9s, execution 875.24 ms, reltuples 120000
+Limit rows=10 loops=1 time=875.212
+  Sort rows=10 loops=1 time=875.209
+    Subquery Scan rows=108000 loops=1 time=851.793
+      Gather rows=108000 loops=1 time=838.154
+        Nested Loop rows=54000 loops=2 time=831.343
+          Seq Scan rows=54000 loops=2 time=431.246
+          Index Scan rows=1 loops=108000 time=0.002

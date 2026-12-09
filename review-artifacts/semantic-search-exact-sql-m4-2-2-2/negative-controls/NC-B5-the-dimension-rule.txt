@@ -1,0 +1,256 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___________ test_a_stored_vector_of_another_dimension_is_not_scored ____________
+
+self = <sqlalchemy.engine.base.Connection object at 0x7f2185800310>
+dialect = <sqlalchemy.dialects.postgresql.psycopg2.PGDialect_psycopg2 object at 0x7f2185900550>
+context = <sqlalchemy.dialects.postgresql.psycopg2.PGExecutionContext_psycopg2 object at 0x7f218587fb10>
+statement = <sqlalchemy.dialects.postgresql.base.PGCompiler object at 0x7f218587ee90>
+parameters = [{'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0,0,0]', ...}]
+
+    def _exec_single_context(
+        self,
+        dialect: Dialect,
+        context: ExecutionContext,
+        statement: Union[str, Compiled],
+        parameters: Optional[_AnyMultiExecuteParams],
+    ) -> CursorResult[Unpack[TupleAny]]:
+        """continue the _execute_context() method for a single DBAPI
+        cursor.execute() or cursor.executemany() call.
+    
+        """
+        if dialect.bind_typing is BindTyping.SETINPUTSIZES:
+            generic_setinputsizes = context._prepare_set_input_sizes()
+    
+            if generic_setinputsizes:
+                try:
+                    dialect.do_set_input_sizes(
+                        context.cursor, generic_setinputsizes, context
+                    )
+                except BaseException as e:
+                    self._handle_dbapi_exception(
+                        e, str(statement), parameters, None, context
+                    )
+    
+        cursor, str_statement, parameters = (
+            context.cursor,
+            context.statement,
+            context.parameters,
+        )
+    
+        effective_parameters: Optional[_AnyExecuteParams]
+    
+        if not context.executemany:
+            effective_parameters = parameters[0]
+        else:
+            effective_parameters = parameters
+    
+        evt_handled: bool = False
+        try:
+            if self._has_events or self.engine._has_events:
+                for fn in self.dispatch.before_cursor_execute:
+                    str_statement, effective_parameters = fn(
+                        self,
+                        cursor,
+                        str_statement,
+                        effective_parameters,
+                        context,
+                        context.executemany,
+                    )
+    
+            if self._echo:
+                self._log_info(str_statement)
+    
+                stats = context._get_cache_stats()
+    
+                self._log_parameters(
+                    effective_parameters, stats, ismulti=context.executemany
+                )
+    
+            if context.execute_style is ExecuteStyle.EXECUTEMANY:
+                effective_parameters = cast(
+                    "_CoreMultiExecuteParams", effective_parameters
+                )
+                if self.dialect._has_events:
+                    for fn in self.dialect.dispatch.do_executemany:
+                        if fn(
+                            cursor,
+                            str_statement,
+                            effective_parameters,
+                            context,
+                        ):
+                            evt_handled = True
+                            break
+                if not evt_handled:
+                    self.dialect.do_executemany(
+                        cursor,
+                        str_statement,
+                        effective_parameters,
+                        context,
+                    )
+            elif not effective_parameters and context.no_parameters:
+                if self.dialect._has_events:
+                    for fn in self.dialect.dispatch.do_execute_no_params:
+                        if fn(cursor, str_statement, context):
+                            evt_handled = True
+                            break
+                if not evt_handled:
+                    self.dialect.do_execute_no_params(
+                        cursor, str_statement, context
+                    )
+            else:
+                effective_parameters = cast(
+                    "_CoreSingleExecuteParams", effective_parameters
+                )
+                if self.dialect._has_events:
+                    for fn in self.dialect.dispatch.do_execute:
+                        if fn(
+                            cursor,
+                            str_statement,
+                            effective_parameters,
+                            context,
+                        ):
+                            evt_handled = True
+                            break
+                if not evt_handled:
+>                   self.dialect.do_execute(
+                        cursor, str_statement, effective_parameters, context
+                    )
+
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/base.py:1977: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <sqlalchemy.dialects.postgresql.psycopg2.PGDialect_psycopg2 object at 0x7f2185900550>
+cursor = <cursor object at 0x7f21859d3e20; closed: -1>
+statement = 'SELECT anon_1.alert_id, anon_1.title, %(param_1)s - anon_1.distance AS score \nFROM (SELECT alert_embeddings.alert_id...g_v IS NOT NULL\n LIMIT ALL OFFSET %(param_5)s) AS anon_1 ORDER BY anon_1.distance, anon_1.alert_id \n LIMIT %(limit)s'
+parameters = {'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0,0,0]', ...}
+context = <sqlalchemy.dialects.postgresql.psycopg2.PGExecutionContext_psycopg2 object at 0x7f218587fb10>
+
+    def do_execute(self, cursor, statement, parameters, context=None):
+>       cursor.execute(statement, parameters)
+E       psycopg2.errors.DataException: different vector dimensions 2 and 3
+
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/default.py:1192: DataException
+
+The above exception was the direct cause of the following exception:
+
+sync_session = <sqlalchemy.orm.session.Session object at 0x7f21859022d0>
+seeded = {'tenants': {'full': UUID('b7b5ecdf-bc54-478e-8244-c17f62f8a052'), 'many': UUID('81762307-1355-48ce-9169-6e824e1e3e82'...5b8a978f5'), ...}, 'profile_id': 'ollama:test-model:3:none:8000', 'other_profile_id': 'ollama:other-model:3:none:8000'}
+
+    async def test_a_stored_vector_of_another_dimension_is_not_scored(
+        sync_session, seeded
+    ):
+        """A row of the current profile but of another dimension is not scored.
+    
+        pgvector refuses to compare vectors of different dimensions, so the
+        dimension is checked in SQL -- and a row of the wrong dimension is
+        not a low score, it is no score at all.
+        """
+        from app.db.models.alert_embedding import AlertEmbedding
+        from app.db.models.normalized_alert import NormalizedAlert
+        from app.vector.exact import (
+            build_exact_rank_statement,
+            build_readiness_statement,
+            rows_to_hits,
+            rows_to_readiness,
+        )
+    
+        profile = _profile()
+        tenant = seeded["tenants"]["full"]
+        alert_id = uuid4()
+        sync_session.add(
+            NormalizedAlert(
+                id=alert_id,
+                tenant_id=tenant,
+                fingerprint=f"fp-{alert_id.hex}",
+                time_bucket="stageb",
+                source="firewall",
+                title="wrong dimension",
+                severity="medium",
+                status="NORMALIZED",
+                detected_at=datetime.now(UTC),
+                normalized_payload={},
+                lifecycle_state="new",
+                tags=[],
+            )
+        )
+        sync_session.flush()
+        sync_session.add(
+            AlertEmbedding(
+                id=uuid4(),
+                tenant_id=tenant,
+                alert_id=alert_id,
+                model_name=profile.profile_id,
+                vector=[1.0, 0.0],  # two dimensions, not three
+                embedding_v=[1.0, 0.0],
+            )
+        )
+        sync_session.commit()
+        try:
+            readiness = rows_to_readiness(
+                sync_session.execute(
+                    build_readiness_statement(tenant, profile.profile_id)
+                ).one()
+            )
+            assert readiness.profile_typed_null_rows == 0
+            # The statement does not fail, and the row of the wrong dimension
+            # is not among the results.
+            hits = rows_to_hits(
+>               sync_session.execute(
+                    build_exact_rank_statement(
+                        tenant, profile.profile_id, QUERY, DIM, 50
+                    )
+                ).all()
+            )
+
+tests/test_semantic_search_exact_db.py:682: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/orm/session.py:2555: in execute
+    return self._execute_internal(
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/orm/session.py:2445: in _execute_internal
+    compile_state_cls.orm_execute_statement(
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/orm/context.py:367: in orm_execute_statement
+    result = conn.execute(
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/base.py:1494: in execute
+    return meth(
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/sql/elements.py:534: in _execute_on_connection
+    return connection._execute_clauseelement(
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/base.py:1714: in _execute_clauseelement
+    ret = self._execute_context(
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/base.py:1868: in _execute_context
+    return self._exec_single_context(
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/base.py:1996: in _exec_single_context
+    self._handle_dbapi_exception(
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/base.py:2351: in _handle_dbapi_exception
+    raise sqlalchemy_exception.with_traceback(exc_info[2]) from e
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/base.py:1977: in _exec_single_context
+    self.dialect.do_execute(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <sqlalchemy.dialects.postgresql.psycopg2.PGDialect_psycopg2 object at 0x7f2185900550>
+cursor = <cursor object at 0x7f21859d3e20; closed: -1>
+statement = 'SELECT anon_1.alert_id, anon_1.title, %(param_1)s - anon_1.distance AS score \nFROM (SELECT alert_embeddings.alert_id...g_v IS NOT NULL\n LIMIT ALL OFFSET %(param_5)s) AS anon_1 ORDER BY anon_1.distance, anon_1.alert_id \n LIMIT %(limit)s'
+parameters = {'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0,0,0]', ...}
+context = <sqlalchemy.dialects.postgresql.psycopg2.PGExecutionContext_psycopg2 object at 0x7f218587fb10>
+
+    def do_execute(self, cursor, statement, parameters, context=None):
+>       cursor.execute(statement, parameters)
+E       sqlalchemy.exc.DataError: (psycopg2.errors.DataException) different vector dimensions 2 and 3
+E       
+E       [SQL: SELECT anon_1.alert_id, anon_1.title, %(param_1)s - anon_1.distance AS score 
+E       FROM (SELECT alert_embeddings.alert_id AS alert_id, normalized_alerts.title AS title, CASE WHEN %(query_is_zero)s THEN %(param_2)s WHEN (alert_embeddings.embedding_v = CAST(%(zero_vector)s AS VECTOR)) THEN %(param_3)s ELSE coalesce(alert_embeddings.embedding_v <=> CAST(%(query_vector)s AS VECTOR), %(param_4)s) END AS distance 
+E       FROM alert_embeddings JOIN normalized_alerts ON normalized_alerts.id = alert_embeddings.alert_id AND normalized_alerts.tenant_id = alert_embeddings.tenant_id 
+E       WHERE alert_embeddings.tenant_id = %(tenant_id)s::UUID AND alert_embeddings.model_name = %(profile_id)s AND alert_embeddings.embedding_v IS NOT NULL
+E        LIMIT ALL OFFSET %(param_5)s) AS anon_1 ORDER BY anon_1.distance, anon_1.alert_id 
+E        LIMIT %(limit)s]
+E       [parameters: {'param_1': 1.0, 'query_is_zero': False, 'param_2': 1.0, 'zero_vector': '[0,0,0]', 'param_3': 1.0, 'query_vector': '[1.0,0.0,0.0]', 'param_4': 1.0, 'tenant_id': UUID('b7b5ecdf-bc54-478e-8244-c17f62f8a052'), 'profile_id': 'ollama:test-model:3:none:8000', 'param_5': 0, 'limit': 50}]
+E       (Background on this error at: https://sqlalche.me/e/21/9h9h)
+
+/tmp/stageb-venv/lib/python3.11/site-packages/sqlalchemy/engine/default.py:1192: DataError
+=========================== short test summary info ============================
+FAILED tests/test_semantic_search_exact_db.py::test_a_stored_vector_of_another_dimension_is_not_scored
+1 failed in 0.48s
+/tmp/stageb-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))

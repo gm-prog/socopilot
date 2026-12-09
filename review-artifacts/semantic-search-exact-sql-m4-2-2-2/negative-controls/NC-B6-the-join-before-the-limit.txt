@@ -1,0 +1,40 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________ test_a_cross_tenant_row_neither_leaks_nor_takes_a_slot ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f9246fdff50>
+seeded = {'tenants': {'full': UUID('5824cd19-7af1-4f66-96dd-6f09cbaa58dd'), 'many': UUID('94448eaf-4350-48c6-b0c0-d8200952bc77'...80f3c235d'), ...}, 'profile_id': 'ollama:test-model:3:none:8000', 'other_profile_id': 'ollama:other-model:3:none:8000'}
+async_client_factory = <function async_client_factory.<locals>._call at 0x7f9246e8e0c0>
+
+    async def test_a_cross_tenant_row_neither_leaks_nor_takes_a_slot(
+        monkeypatch, seeded, async_client_factory
+    ):
+        """An embedding of an alert of another tenant is not a result.
+    
+        The legacy path filtered the alert *after* the ranking, so such a row
+        consumed one of the K slots.  The exact path joins the alerts before
+        the limit, so it does not.
+        """
+        tenant = seeded["tenants"]["mismatch"]
+        resp = await async_client_factory(monkeypatch, tenant, limit=1)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+    
+        assert len(body["results"]) == 1
+>       assert body["results"][0]["alert_id"] == str(seeded["alerts"]["mismatch_alert"])
+E       AssertionError: assert 'd2914b4d-4aa...-e24aa2f5fb89' == 'b1342c5d-42c...-b549066c8e45'
+E         
+E         - b1342c5d-42c2-4bb8-b5e2-b549066c8e45
+E         + d2914b4d-4aa7-4440-bb18-e24aa2f5fb89
+
+tests/test_semantic_search_exact_db.py:499: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-09 13:30:25 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+2026-12-09 13:30:25 [info     ] semantic_search_path path=sql_exact total_rows=2 profile_rows=2 typed_null_rows=0 correlation_id=e40fc8bf-1802-46fa-a3d4-d54a82b8bf5b
+=========================== short test summary info ============================
+FAILED tests/test_semantic_search_exact_db.py::test_a_cross_tenant_row_neither_leaks_nor_takes_a_slot
+1 failed in 0.20s
+/tmp/stageb-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))

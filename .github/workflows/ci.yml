@@ -636,6 +636,177 @@ jobs:
           TEST_DATABASE_URL: postgresql+psycopg2://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
           TEST_DATABASE_URL_ASYNC: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
           DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+      - name: Exact SQL semantic retrieval database tests (ephemeral PostgreSQL service)
+        # Stage B (M4.2.2.2): the ranking of the semantic search happens in
+        # the database.  This suite proves it against a real PostgreSQL
+        # with pgvector -- the parity with the legacy path, the rollout
+        # rule, the tenant fence, the zero-vector semantics and the
+        # constant statement count.
+        #
+        # The module skips itself when TEST_DATABASE_URL is absent, and
+        # pytest exits ZERO for a skip-only module.  The general backend
+        # step runs "pytest -q" without that variable, so without this
+        # gate the suite would never be executed in CI -- a silently
+        # unverified control.
+        #
+        # The gate needs a database whose CONTENT it controls: the
+        # preceding steps leave rows of their own behind.  The public
+        # schema is therefore dropped, recreated and migrated to head
+        # again, exactly like the typed-vector gate above does.
+        run: |
+          cd backend
+          set -o pipefail
+          COLLECT_LOG=/tmp/stage-b-collect.txt
+          RUN_LOG=/tmp/stage-b-run.txt
+
+          # 1. The variable has to be there at all.
+          if [ -z "${TEST_DATABASE_URL:-}" ]; then
+            echo "::error::TEST_DATABASE_URL is not set: the Stage B semantic retrieval gate cannot execute"
+            exit 1
+          fi
+
+          # 2. The suite has to exist.
+          if [ ! -f tests/test_semantic_search_exact_db.py ]; then
+            echo "::error::backend/tests/test_semantic_search_exact_db.py does not exist"
+            exit 1
+          fi
+
+          # 3. A separate collection run must succeed on its own.
+          if ! pytest tests/test_semantic_search_exact_db.py --collect-only -q >"${COLLECT_LOG}" 2>&1; then
+            echo "::error::collection of tests/test_semantic_search_exact_db.py failed"
+            cat "${COLLECT_LOG}"
+            exit 1
+          fi
+
+          # 4. The schema is reset so that the suite sees a controlled
+          #    population.  pipefail keeps a pytest failure visible
+          #    through the tee, and PIPESTATUS carries pytest's own code.
+          python3 - <<'PYEOF'
+          import os
+
+          from sqlalchemy import create_engine, text
+
+          engine = create_engine(os.environ["TEST_DATABASE_URL"])
+          try:
+              with engine.begin() as connection:
+                  connection.execute(text("DROP SCHEMA public CASCADE"))
+                  connection.execute(text("CREATE SCHEMA public"))
+          finally:
+              engine.dispose()
+          print("the public schema was dropped and recreated")
+          PYEOF
+          python -m alembic upgrade head
+
+          # 5. The actual run.
+          set +e
+          pytest -q tests/test_semantic_search_exact_db.py -rs 2>&1 | tee "${RUN_LOG}"
+          PYTEST_RC=${PIPESTATUS[0]}
+          set -e
+
+          if [ "${PYTEST_RC}" -ne 0 ]; then
+            echo "::error::the Stage B semantic retrieval database suite failed (pytest exit code ${PYTEST_RC})"
+            exit 1
+          fi
+
+          # 6. Parse the ACTUAL outcomes.  A zero pytest exit code is not
+          #    a pass: a skip-only module also exits zero.
+          python3 - "${COLLECT_LOG}" "${RUN_LOG}" <<'PYEOF'
+          import pathlib
+          import re
+          import sys
+
+          collect_log, run_log = sys.argv[1], sys.argv[2]
+
+          outcomes = (
+              "passed", "failed", "error", "errors", "skipped",
+              "xfailed", "xpassed", "deselected",
+          )
+
+          collect_text = pathlib.Path(collect_log).read_text(encoding="utf-8", errors="replace")
+          run_text = pathlib.Path(run_log).read_text(encoding="utf-8", errors="replace")
+
+          collected = 0
+          for line in reversed(collect_text.splitlines()):
+              match = re.search(r"(\d+)\s+tests? collected", line)
+              if match:
+                  collected = int(match.group(1))
+                  break
+
+          summary = ""
+          for line in run_text.splitlines():
+              if not re.search(r"\bin\s+[0-9.]+s", line):
+                  continue
+              if any(re.search(rf"\b{name}\b", line) for name in outcomes):
+                  summary = line
+
+          counts = {name: 0 for name in outcomes}
+          for value, name in re.findall(r"(\d+)\s+(\w+)", summary):
+              if name in counts:
+                  counts[name] = int(value)
+          singular = re.search(r"\b(\d+)\s+errors?\b", summary)
+          if singular:
+              counts["error"] = max(counts["error"], int(singular.group(1)))
+
+          passed = counts["passed"]
+          skipped = counts["skipped"]
+          failed = counts["failed"] + counts["error"]
+          xfailed = counts["xfailed"]
+          xpassed = counts["xpassed"]
+          deselected = counts["deselected"]
+
+          problems = []
+          if collected < 1:
+              problems.append(
+                  f"expected at least 1 collected test, the collection log reports {collected}"
+              )
+          if passed != collected:
+              problems.append(
+                  f"expected {collected} passed tests, the run reports {passed}"
+              )
+          if skipped:
+              problems.append(
+                  f"{skipped} test(s) were SKIPPED, not executed -- a skipped database "
+                  "test is a silently unverified control"
+              )
+          if failed:
+              problems.append(f"{failed} test(s) failed or errored")
+          if xfailed:
+              problems.append(f"{xfailed} test(s) were xfailed")
+          if xpassed:
+              problems.append(f"{xpassed} test(s) were xpassed")
+          if deselected:
+              problems.append(f"{deselected} test(s) were deselected")
+
+          if problems:
+              for problem in problems:
+                  print(f"::error::{problem}")
+              print(
+                  f"Stage B semantic retrieval DB gate REJECTED the result (collected={collected}, "
+                  f"passed={passed}, skipped={skipped}, failed={failed}, "
+                  f"xfailed={xfailed}, xpassed={xpassed}, deselected={deselected})",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+
+          print(
+              f"Exact SQL semantic retrieval DB tests executed: {passed} passed; "
+              f"skipped=0; collected={collected}"
+          )
+          print(
+              f"::notice title=Exact SQL semantic retrieval DB tests executed::"
+              f"{passed} passed; skipped=0; collected={collected}"
+          )
+          PYEOF
+        env:
+          APP_ENV: test
+          # Explicit psycopg2 dialect: the Stage B fixture builds a
+          # SYNCHRONOUS SQLAlchemy engine from TEST_DATABASE_URL, so the
+          # driver must be named.  Ephemeral CI service-container
+          # credentials only: job-scoped, disposable, no external or
+          # production resource involved.
+          TEST_DATABASE_URL: postgresql+psycopg2://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+          TEST_DATABASE_URL_ASYNC: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
+          DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
       - name: REAL broker enrichment integration (disposable Redis service)
         # Informational: real Redis service + isolated worker processes
         # launched by the tests via the active interpreter. The

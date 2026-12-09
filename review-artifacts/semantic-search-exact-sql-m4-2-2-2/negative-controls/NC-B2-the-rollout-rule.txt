@@ -1,0 +1,44 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+________ test_a_partially_converted_tenant_is_served_by_the_legacy_path ________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f0dbcbceb90>
+seeded = {'tenants': {'full': UUID('d5be42d6-1231-491d-be70-e5ec6a0c9705'), 'many': UUID('1dec9d21-b9e1-4a84-946c-b817f2f6a34a'...f26222c74'), ...}, 'profile_id': 'ollama:test-model:3:none:8000', 'other_profile_id': 'ollama:other-model:3:none:8000'}
+sync_session = <sqlalchemy.orm.session.Session object at 0x7f0dbcbe3310>
+async_client_factory = <function async_client_factory.<locals>._call at 0x7f0dbca9a200>
+
+    async def test_a_partially_converted_tenant_is_served_by_the_legacy_path(
+        monkeypatch, seeded, sync_session, async_client_factory
+    ):
+        """One unconverted row sends the *whole* tenant back to the legacy path.
+    
+        The row without a typed vector is invisible to the SQL path.  If the
+        exact path were used for the converted rows alone, the answer would
+        be a mixture -- and the unconverted row would silently disappear.
+        """
+        tenant = seeded["tenants"]["partial"]
+        recorder = _Recorder()
+        resp = await async_client_factory(
+            monkeypatch, tenant, limit=10, recorder=recorder
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+    
+        # The legacy path served the result: the unconverted row is in it.
+        ids = {r["alert_id"] for r in body["results"]}
+        assert str(seeded["alerts"]["partial_typed"]) in ids
+>       assert str(seeded["alerts"]["partial_untyped"]) in ids
+E       AssertionError: assert 'f872a4ef-3b76-4c5a-92ff-3eb5402d090a' in {'e37dcb8f-f36c-4d98-aded-35e47ca4cb56'}
+E        +  where 'f872a4ef-3b76-4c5a-92ff-3eb5402d090a' = str(UUID('f872a4ef-3b76-4c5a-92ff-3eb5402d090a'))
+
+tests/test_semantic_search_exact_db.py:454: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-09 13:30:12 [info     ] http_request                   client=127.0.0.1 method=POST path=/api/v1/search/semantic
+2026-12-09 13:30:12 [info     ] semantic_search_path path=sql_exact total_rows=2 profile_rows=2 typed_null_rows=1 correlation_id=9bc3c9aa-56c9-4ba6-828a-93e0b3c70bed
+=========================== short test summary info ============================
+FAILED tests/test_semantic_search_exact_db.py::test_a_partially_converted_tenant_is_served_by_the_legacy_path
+1 failed in 0.20s
+/tmp/stageb-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))

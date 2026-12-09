@@ -1,0 +1,38 @@
+rows 10000, tenant rows 9000, dim 768
+
+--- OFFSET $11 (a bound parameter) ---
+  executions:    104.9      78.3      77.9      78.4      80.3     889.4    1023.5     921.9     892.3     884.0
+  plan cache: {'generic_plans': 5, 'custom_plans': 5}
+  execution of the cached plan: 898.6 ms
+  Limit rows=50 loops=1 time=898.599
+    Sort rows=50 loops=1 time=898.595
+      Subquery Scan rows=9000 loops=1 time=895.848
+        Limit rows=9000 loops=1 time=894.109
+          Nested Loop rows=9000 loops=1 time=892.945
+            Bitmap Heap Scan rows=9000 loops=1 time=32.473
+              Bitmap Index Scan rows=9000 loops=1 time=0.143
+            Index Scan rows=1 loops=9000 time=0.002
+
+--- OFFSET 0  (a literal)          ---
+  executions:     77.6      77.3      78.1      79.0      78.1     928.8     915.6     896.1     898.7     914.7
+  plan cache: {'generic_plans': 5, 'custom_plans': 5}
+  execution of the cached plan: 907.7 ms
+  Limit rows=50 loops=1 time=907.638
+    Sort rows=50 loops=1 time=907.632
+      Subquery Scan rows=9000 loops=1 time=904.903
+        Nested Loop rows=9000 loops=1 time=902.977
+          Bitmap Heap Scan rows=9000 loops=1 time=32.596
+            Bitmap Index Scan rows=9000 loops=1 time=0.154
+          Index Scan rows=1 loops=9000 time=0.002
+
+--- no fence at all               ---
+  executions:    117.3     116.5     117.2     114.6     149.1    1843.3    1746.5    1810.4    2040.6    1730.5
+  plan cache: {'generic_plans': 5, 'custom_plans': 5}
+  execution of the cached plan: 1775.4 ms
+  Limit rows=50 loops=1 time=1775.334
+    Sort rows=50 loops=1 time=1775.329
+      Nested Loop rows=9000 loops=1 time=1771.544
+        Bitmap Heap Scan rows=9000 loops=1 time=37.529
+          Bitmap Index Scan rows=9000 loops=1 time=0.19
+        Index Scan rows=1 loops=9000 time=0.002
+

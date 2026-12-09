@@ -1,0 +1,347 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index fdce254..60bad3a 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -832,17 +832,18 @@ jobs:
+         # expected count; this gate is a SEPARATE one and changes
+         # nothing about it.
+         #
+-        # The expected count is 70: it is the number of tests the module
++        # The expected count is 72: it is the number of tests the module
+         # actually collects (55 before the checkpoint-validity and
+         # report-durability corrections, plus the 12 tests those
+         # corrections added, plus the 3 tests of the dry-run checkpoint
++        # correction, plus the 2 tests of the final-checkpoint error
+         # correction).  It is an exact count, not a lower bound, so a
+         # test that disappears and a test that is added are both
+         # failures.
+         run: |
+           cd backend
+           set -euo pipefail
+-          EXPECTED=70
++          EXPECTED=72
+           COLLECT_LOG=/tmp/stage-c-collect.txt
+           RUN_LOG=/tmp/stage-c-run.txt
+ 
+diff --git a/backend/scripts/backfill_typed_vectors.py b/backend/scripts/backfill_typed_vectors.py
+index e7756db..2785a3b 100644
+--- a/backend/scripts/backfill_typed_vectors.py
++++ b/backend/scripts/backfill_typed_vectors.py
+@@ -1366,10 +1366,30 @@ def execute(
+     try:
+         document = write_checkpoint(outcome, final=True)
+     except Exception as exc:  # noqa: BLE001 - the failure is reported
++        # The final checkpoint can fail exactly like the checkpoint of a
++        # batch and like the checkpoint of a dry run: the report is
++        # written, the replacement happens, and the directory sync can
++        # still fail afterwards.  The failure is reported the same way
++        # it is there, and it does not escape as a traceback.
++        #
++        # The failure is **always** recorded -- an earlier error must
++        # not swallow it -- and an earlier error is not lost either: a
++        # transaction failure, a failed final count and a failed
++        # readiness read all stay in the message.  The checkpoint
++        # failure is the one the run stopped on, so it is the one the
++        # report names in its stop reason.
++        report_error = _report_write_error(exc)
+         if error is None:
+-            error = _report_write_error(exc)
+-            outcome = "failed"
+-            exit_code = EXIT_INCOMPLETE
++            error = report_error
++        else:
++            error = f"{error}; then the report write failed: {report_error}"
++        stop_reason = "report_write_failed"
++        outcome = "failed"
++        exit_code = EXIT_INCOMPLETE
++        # The document is built in memory, so the failure can be
++        # returned without repeating the filesystem operation that just
++        # failed -- a second attempt would fail the same way and would
++        # hide the original failure.
+         document = current_report(outcome, final=True, finished_at=_utc_now())
+     return RunResult(exit_code=exit_code, outcome=outcome, report=document)
+ 
+diff --git a/backend/tests/test_typed_vector_backfill_runner_db.py b/backend/tests/test_typed_vector_backfill_runner_db.py
+index 5a07462..1ce5469 100644
+--- a/backend/tests/test_typed_vector_backfill_runner_db.py
++++ b/backend/tests/test_typed_vector_backfill_runner_db.py
+@@ -1586,6 +1586,139 @@ def test_a_dry_run_that_fails_twice_reports_both_failures(
+         assert forbidden not in error.lower()
+ 
+ 
++def test_a_final_checkpoint_that_fails_is_reported_even_after_a_successful_run(
++    session, tenant, tmp_path, monkeypatch
++):
++    """The final checkpoint of a successful run is a checkpoint like any other.
++
++    The run examined no convertible row, so it wrote no per-batch
++    checkpoint: the final write is the **only** write the run makes.
++    When that write fails, the failure has to be recorded -- the run may
++    not keep the success it had before the write was attempted, and its
++    stop reason may not name something other than the failed checkpoint.
++
++    The write that fails is the real one: the atomic replacement happens
++    and the directory sync afterwards is what cannot be confirmed.  The
++    report file is therefore **present**, and the message says so -- it
++    never claims the report is absent or that anything was rolled back.
++    """
++    tenant_id, alert_id = tenant
++    profile = _profile()
++    # The tenant holds no embeddings at all: the run has nothing to
++    # examine, so no batch runs and no per-batch checkpoint is written.
++    report_path = tmp_path / "report.json"
++
++    real_fsync = os.fsync
++
++    def _fsync(fd):
++        try:
++            mode = os.fstat(fd).st_mode
++        except OSError:  # pragma: no cover - the descriptor is valid
++            mode = 0
++        if stat.S_ISDIR(mode):
++            raise OSError("the device is full")
++        return real_fsync(fd)
++
++    monkeypatch.setattr(tool.os, "fsync", _fsync)
++
++    try:
++        result = tool.execute(
++            _options(tenant_id, profile, apply=True, report_path=report_path),
++            session_factory=_recording_factory(),
++        )
++    except BaseException as exc:  # pragma: no cover - the failure path
++        pytest.fail(
++            f"the failed final checkpoint escaped as {type(exc).__name__}: {exc}"
++        )
++
++    # A deliberate, non-zero result -- not a silent success.
++    assert result.exit_code == tool.EXIT_INCOMPLETE
++    assert result.exit_code != 0
++    assert result.outcome == "failed"
++
++    # The stop reason names the checkpoint failure, not the reason the
++    # loop happened to end with.
++    assert result.report["stop_reason"] == "report_write_failed"
++
++    # The message explains the report-write / durability failure.
++    error = result.report["error"]
++    assert "the report" in error
++    assert "durability" in error
++    assert "the device is full" in error
++    for forbidden in ("rolled back", "is absent", "was not written", "no report"):
++        assert forbidden not in error.lower()
++
++    # The atomic replacement had already happened, so the file is there.
++    assert report_path.exists()
++
++
++def test_an_earlier_failure_and_a_failed_final_checkpoint_are_both_reported(
++    session, tenant, tmp_path, monkeypatch
++):
++    """Two failures in one run: neither of them may be lost.
++
++    The first batch fails, and the final checkpoint fails as well.  The
++    operator has to be told about **both**: the first failure says what
++    went wrong in the database, the second says that the evidence of the
++    run could not be persisted.  A report that names only one of the two
++    hides a failure, and the hidden one is the one that would have told
++    the operator that the run left nothing behind.
++
++    The failed batch is rolled back and the run stops, so no per-batch
++    checkpoint is written either: the final write is the only write, and
++    it is the one that fails.
++    """
++    tenant_id, alert_id = tenant
++    profile = _profile()
++    _seed(session, tenant_id, alert_id, profile, 4)
++    report_path = tmp_path / "report.json"
++
++    real_fsync = os.fsync
++
++    def _fsync(fd):
++        try:
++            mode = os.fstat(fd).st_mode
++        except OSError:  # pragma: no cover - the descriptor is valid
++            mode = 0
++        if stat.S_ISDIR(mode):
++            raise OSError("the device is full")
++        return real_fsync(fd)
++
++    monkeypatch.setattr(tool.os, "fsync", _fsync)
++
++    def _explode_on_the_first_batch(*args, **kwargs):
++        raise RuntimeError("the database went away")
++
++    monkeypatch.setattr(tool, "backfill_batch", _explode_on_the_first_batch)
++
++    result = tool.execute(
++        _options(tenant_id, profile, apply=True, batch_size=2, report_path=report_path),
++        session_factory=_recording_factory(),
++    )
++
++    # The run did not succeed.
++    assert result.exit_code == tool.EXIT_INCOMPLETE
++    assert result.exit_code != 0
++    assert result.outcome == "failed"
++
++    # The checkpoint failure is the one the run stopped on.
++    assert result.report["stop_reason"] == "report_write_failed"
++
++    error = result.report["error"]
++    # The original transaction failure is preserved ...
++    assert "the database went away" in error
++    assert "RuntimeError" in error
++    # ... and the checkpoint failure is reported as well.
++    assert "the report write failed" in error
++    assert "durability" in error
++    assert "the device is full" in error
++    for forbidden in ("rolled back", "is absent", "was not written", "no report"):
++        assert forbidden not in error.lower()
++
++    # The atomic replacement had already happened, so the file is there.
++    assert report_path.exists()
++
++
+ def test_the_report_carries_the_run_metadata_and_the_totals(session, tenant, tmp_path):
+     tenant_id, alert_id = tenant
+     profile = _profile()
+diff --git a/docs/typed-vector-backfill-runbook.md b/docs/typed-vector-backfill-runbook.md
+index fce7a2f..5de8819 100644
+--- a/docs/typed-vector-backfill-runbook.md
++++ b/docs/typed-vector-backfill-runbook.md
+@@ -206,14 +206,52 @@ python scripts/backfill_typed_vectors.py \
+ Without `--limit` the run keeps going until there is nothing left for it to
+ examine. The run is **bounded by the data**, not by a time or a row count.
+ 
+-The exit code of an unbounded run is the authoritative answer:
++The exit code of an unbounded run is the authoritative answer **about the
++run**:
+ 
+ | Exit | Meaning |
+ |---|---|
+-| `0` | The tenant is fully converted: `remaining_typed_null_rows == 0`. |
+-| `1` | The tenant is **not** fully converted, the run stalled, or an unexpected failure occurred. |
++| `0` | The requested run completed successfully: everything it was asked to examine was examined, and nothing failed. |
++| `1` | The requested run did **not** complete successfully — for example, it stalled, it could not process the remaining active-profile rows, or it hit an execution, readiness, transaction or checkpoint failure. |
+ | `2` | Usage error (unknown flag, missing `--tenant`, missing/mismatched `--confirm-tenant`, unusable `--resume-from` report). Nothing was written. |
+ 
++The exit code is a **run outcome**: it says what the requested run did. It
++does **not** say which retrieval path serves the tenant, and it does not
++say that the tenant is fully converted. `readiness.retrieval_path`
++identifies the retrieval path, and **only `sql_exact` means the tenant is
++fully converted** for the current Stage B retrieval path.
++
++A successful run and an unconverted tenant are not in conflict. A tenant
++whose readiness is `no_matches` — it holds no embedding at all — or
++`index_not_ready` — its embeddings all belong to another vector profile —
++is a perfectly successful **run** outcome, with `tenant_fully_converted`
++false: the run had nothing of the active profile to convert, and the
++tenant is nevertheless not served by `sql_exact`.
++`remaining_typed_null_rows == 0` — no typed-NULL row of the active profile
++is left — is therefore **necessary** for the tenant to be served by
++`sql_exact`, but it is **not sufficient**: an empty tenant and a tenant
++whose embeddings all belong to another vector profile have no typed-NULL
++row of the active profile either, and neither of them is served by
++`sql_exact`.
++
++The four states Stage B distinguishes are the same ones the dry run
++reports:
++
++| State | `readiness.retrieval_path` | What it means |
++|---|---|---|
++| the tenant holds no embedding at all | `no_matches` | There is nothing to match. The search succeeds and returns nothing. |
++| the tenant's embeddings all belong to **another** vector profile | `index_not_ready` | The index has to be re-indexed for this profile — not converted. |
++| the tenant still holds one active-profile row without its typed vector | `legacy_jsonb` | Not fully converted: the complete legacy path serves the result. |
++| every active-profile row has its typed vector | `sql_exact` | Fully converted: PostgreSQL ranks the tenant's typed vectors. |
++
++**Only `sql_exact` means the tenant is fully converted for the current
++Stage B retrieval path.** The operator therefore reads the report's
++`readiness.retrieval_path` and `tenant_fully_converted` fields — the exit
++code and the remaining count alone do not tell them which path serves the
++tenant. See [§4](#4-dry-run-writes-nothing),
++[§9](#9-reading-the-report) and
++[§10.2](#102-sql_exact-versus-legacy_jsonb).
++
+ ---
+ 
+ ## 7. Resume
+@@ -456,7 +494,13 @@ SELECT count(*) FILTER (WHERE model_name = :profile_id AND embedding_v IS NULL)
+  WHERE tenant_id = :tenant_id;
+ ```
+ 
+-`typed_null_rows = 0` means the tenant is fully converted.
++`typed_null_rows = 0` means that no row of the active profile is left
++unconverted. It does **not** mean that the tenant is served by
++`sql_exact`: an empty tenant and a tenant whose embeddings all belong to
++another vector profile have no typed-NULL row of the active profile
++either. The path that serves the tenant is `readiness.retrieval_path`, and
++the report states it in `tenant_fully_converted` — see
++[§10.2](#102-sql_exact-versus-legacy_jsonb).
+ 
+ ### 10.2 `sql_exact` versus `legacy_jsonb`
+ 
+@@ -845,11 +889,11 @@ failed batch are still typed-NULL, so the next run picks them up.
+ | pgvector | **0.6.2** (`SELECT extversion FROM pg_extension WHERE extname='vector'`) |
+ | Schema | migrated to Alembic head `d4e7b1a92c58` before every database-backed suite |
+ | Integration base | `f9a8d561e9cec58e8cda5ae4ab87d577bf1bdc9e` |
+-| The commit the evidence below belongs to | `455e12d7e10c7d7f952289964985121463eef8a0` — *"fix: handle dry-run report durability failures"* |
++| The commit the evidence below belongs to | `9a7f619b23dbe70c3e0a572f359e2badb95f066a` — *"fix: record the final checkpoint failure and correct the success definition"* |
+ | Production / staging / persistent database | **never contacted** — every command below points at the disposable instance |
+ 
+ Every number in this section was produced by the commands below, on the
+-disposable instance, against that commit — the tree that carries the v4
++disposable instance, against that commit — the tree that carries the v5
+ corrections. The commit that names it is a documentation-only follow-up.
+ 
+ ### 15.2 The database-backed suites
+@@ -860,7 +904,7 @@ and migrated to head. The exit code is the exit code of `pytest` itself.
+ 
+ | Command (`cd backend && …`) | Exit | Result |
+ |---|---:|---|
+-| `pytest -q tests/test_typed_vector_backfill_runner_db.py -rs` | 0 | **70 passed, 0 skipped** |
++| `pytest -q tests/test_typed_vector_backfill_runner_db.py -rs` | 0 | **72 passed, 0 skipped** |
+ | `pytest -q tests/test_typed_vector_storage_db.py -rs` (Stage A) | 0 | **46 passed, 0 skipped** — the gate's expected count is unchanged |
+ | `pytest -q tests/test_semantic_search_exact_db.py -rs` (Stage B) | 0 | **30 passed, 0 skipped** |
+ | `pytest -q tests/test_embedding_reindex_db.py -rs` | 0 | **10 passed, 0 skipped** |
+@@ -882,22 +926,22 @@ together with "5 skipped" — two different environments in one line.
+ 
+ | Command | Exit | Result |
+ |---|---:|---|
+-| `cd backend && pytest -q` with `DATABASE_URL`, `TEST_DATABASE_URL` and `TEST_DATABASE_URL_ASYNC` **unset** | 0 | **377 passed, 319 skipped, 3 warnings, 0 failed** |
++| `cd backend && pytest -q` with `DATABASE_URL`, `TEST_DATABASE_URL` and `TEST_DATABASE_URL_ASYNC` **unset** | 0 | **377 passed, 321 skipped, 3 warnings, 0 failed** |
+ 
+ | Item | Value |
+ |---|---|
+ | Command | `cd backend && env -u DATABASE_URL -u TEST_DATABASE_URL -u TEST_DATABASE_URL_ASYNC APP_ENV=test SECRET_KEY=… pytest -q` |
+-| Tree | the commit named in [§15.1](#151-the-environment) — the v3 tree |
++| Tree | the commit named in [§15.1](#151-the-environment) |
+ | Python | 3.11.2 |
+ | Database environment | **no database** — the three URL variables are unset, so every database-backed suite skips itself |
+ | Exit code | 0 |
+-| Result | 377 passed, 319 skipped, 3 warnings |
++| Result | 377 passed, 321 skipped, 3 warnings |
+ 
+ The `passed` count is **377** on every tree — the Stage C module is
+ entirely *skipped* without a database URL, so it can only move the
+-*skipped* count. The corrected tree's Stage C module collects 70 tests,
+-and the module's 70 tests account for the difference between the 249
+-skips of the rest of the repository and the 319 skips above.
++*skipped* count. The corrected tree's Stage C module collects 72 tests,
++and the module's 72 tests account for the difference between the 249
++skips of the rest of the repository and the 321 skips above.
+ 
+ This is the configuration the CI "Backend tests" step uses
+ (`cd backend && pytest -q`, `APP_ENV=test`, no database URL). Every
+@@ -977,10 +1021,10 @@ across every tree — the Stage C module moves only the `skipped` count.
+ ### 15.5 The CI gate of this tool
+ 
+ The Stage C gate is fail-closed and requires an **exact** count, derived
+-from the actual collection (`70`), not a lower bound:
++from the actual collection (`72`), not a lower bound:
+ 
+ ```
+-collected=70, passed=70, skipped=0, failed=0, xfailed=0, xpassed=0, deselected=0
++collected=72, passed=72, skipped=0, failed=0, xfailed=0, xpassed=0, deselected=0
+ ```
+ 
+ The gate was exercised against every failure mode and rejected each one:

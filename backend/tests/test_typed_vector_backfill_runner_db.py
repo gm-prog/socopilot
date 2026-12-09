@@ -29,6 +29,7 @@ What is proved here:
 
 import json
 import os
+import stat
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1218,6 +1219,216 @@ def test_the_report_is_replaced_not_appended(session, tenant, tmp_path):
     assert document["totals"]["rows_converted"] == 0
 
 
+# ---------------------------------------------------------------------------
+# The durability of the report write
+# ---------------------------------------------------------------------------
+
+
+def _fsync_spy(monkeypatch):
+    """Record every ``fsync``, and *what* it was given.
+
+    The file's contents and the directory entry are two different
+    objects, and the writer syncs both.  A spy that only counted the
+    calls could not tell them apart -- and a test that patched
+    ``os.fsync`` outright would fail the *file* sync instead of the
+    directory one.  The kind is therefore captured at call time, while
+    the descriptor is still open.
+    """
+    calls: list[str] = []
+    real_fsync = os.fsync
+
+    def _spy(fd):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:  # pragma: no cover - the descriptor is valid
+            mode = 0
+        calls.append("directory" if stat.S_ISDIR(mode) else "file")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(tool.os, "fsync", _spy)
+    return calls
+
+
+def test_a_successful_report_write_syncs_the_file_and_the_directory(
+    tmp_path, monkeypatch
+):
+    """The durability guarantee is made of two separate syncs.
+
+    The *contents* of the report are made durable by the file's own
+    ``fsync``; the *name* of the report is made durable by the
+    directory's ``fsync``.  Only the second one makes the replacement
+    survive a crash of the machine, so both have to happen.
+    """
+    calls = _fsync_spy(monkeypatch)
+    report_path = tmp_path / "report.json"
+
+    tool.write_report_atomic(report_path, {"hello": "world"})
+
+    assert "file" in calls, f"the file itself was not fsync-ed: {calls}"
+    assert "directory" in calls, f"the directory was not fsync-ed: {calls}"
+
+
+def test_a_directory_that_cannot_be_opened_is_surfaced(tmp_path, monkeypatch):
+    """A directory that cannot be opened for the sync is not a success."""
+    real_open = os.open
+    directory = os.fspath(tmp_path)
+
+    def _open(path, flags, *args, **kwargs):
+        if os.fspath(path) == directory:
+            raise OSError("the directory is gone")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(tool.os, "open", _open)
+
+    with pytest.raises(tool.ReportDurabilityError) as excinfo:
+        tool.write_report_atomic(tmp_path / "report.json", {"hello": "world"})
+
+    message = str(excinfo.value)
+    assert "was replaced" in message
+    assert "could not be opened" in message
+    assert "durability" in message
+
+
+def test_a_directory_fsync_that_fails_is_surfaced(tmp_path, monkeypatch):
+    """A failing directory ``fsync`` is not a success either."""
+    real_fsync = os.fsync
+
+    def _fsync(fd):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:  # pragma: no cover - the descriptor is valid
+            mode = 0
+        if stat.S_ISDIR(mode):
+            raise OSError("the device is full")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(tool.os, "fsync", _fsync)
+
+    with pytest.raises(tool.ReportDurabilityError) as excinfo:
+        tool.write_report_atomic(tmp_path / "report.json", {"hello": "world"})
+
+    message = str(excinfo.value)
+    assert "was replaced" in message
+    assert "could not be fsync-ed" in message
+    assert "durability" in message
+
+
+def test_the_writer_never_reports_success_when_the_durability_is_unconfirmed(
+    tmp_path, monkeypatch
+):
+    """The failure is honest about what did and did not happen.
+
+    The atomic replacement had already happened when the directory sync
+    failed, so the report **is** on disk.  The error must not claim that
+    the report is absent, and it must not claim that the replacement
+    was rolled back: neither is true.
+    """
+    real_fsync = os.fsync
+
+    def _fsync(fd):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:  # pragma: no cover - the descriptor is valid
+            mode = 0
+        if stat.S_ISDIR(mode):
+            raise OSError("the device is full")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(tool.os, "fsync", _fsync)
+
+    report_path = tmp_path / "report.json"
+    with pytest.raises(tool.ReportDurabilityError) as excinfo:
+        tool.write_report_atomic(report_path, {"hello": "world"})
+
+    # The replacement happened: the file is there.
+    assert report_path.exists()
+    assert json.loads(report_path.read_text(encoding="utf-8")) == {"hello": "world"}
+
+    message = str(excinfo.value)
+    assert "was replaced" in message
+    for forbidden in ("rolled back", "is absent", "was not written", "no report"):
+        assert forbidden not in message.lower(), (
+            f"the message must not claim {forbidden!r}: {message}"
+        )
+
+
+def test_the_atomic_replacement_survives_the_durability_check(
+    tmp_path, monkeypatch
+):
+    """The replacement itself is untouched by the new failure behaviour.
+
+    The temporary file is still created in the target directory, the
+    replacement is still atomic, and no temporary file is left behind.
+    """
+    real_open = os.open
+    seen: list[str] = []
+
+    def _open(path, flags, *args, **kwargs):
+        seen.append(os.fspath(path))
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(tool.os, "open", _open)
+
+    report_path = tmp_path / "nested" / "report.json"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    tool.write_report_atomic(report_path, {"hello": "world"})
+
+    # The temporary file was created in the same directory as the report.
+    # The spy also saw the directory itself, opened for the sync -- that
+    # one is not the temporary file.
+    directory = os.fspath(report_path.parent)
+    temporary = [
+        p for p in seen if p != directory and os.path.dirname(p) == directory
+    ]
+    assert temporary, f"the temporary file was not created in the target directory: {seen}"
+
+    # The report is in place, and nothing else is left in the directory.
+    assert report_path.exists()
+    assert sorted(p.name for p in report_path.parent.iterdir()) == ["report.json"]
+
+
+def test_a_run_whose_directory_sync_fails_records_the_failure_honestly(
+    session, tenant, tmp_path, monkeypatch
+):
+    """The run records the failure without pretending the checkpoint was durable.
+
+    The batch that was already committed is committed: nothing is rolled
+    back.  What the report says is that the checkpoint could not be
+    confirmed durable -- not that it is missing, and not that the batch
+    was undone.
+    """
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 4)
+    report_path = tmp_path / "report.json"
+
+    real_fsync = os.fsync
+
+    def _fsync(fd):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:  # pragma: no cover - the descriptor is valid
+            mode = 0
+        if stat.S_ISDIR(mode):
+            raise OSError("the device is full")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(tool.os, "fsync", _fsync)
+
+    result = tool.execute(
+        _options(tenant_id, profile, apply=True, batch_size=2, report_path=report_path),
+        session_factory=_recording_factory(),
+    )
+
+    assert result.exit_code == 1
+    assert result.outcome == "failed"
+    assert result.report["stop_reason"] == "report_write_failed"
+    assert "durability" in result.report["error"]
+    assert "the device is full" in result.report["error"]
+    for forbidden in ("rolled back", "is absent", "was not written"):
+        assert forbidden not in result.report["error"].lower()
+
+
 def test_the_report_carries_the_run_metadata_and_the_totals(session, tenant, tmp_path):
     tenant_id, alert_id = tenant
     profile = _profile()
@@ -1733,6 +1944,186 @@ def test_a_checkpoint_whose_inventory_is_shorter_than_it_claims_is_refused(tmp_p
             path, tenant_id=tenant_id, profile_id=profile_id
         )
     assert "inconsistent" in str(excinfo.value)
+
+
+def test_a_checkpoint_with_a_non_string_row_id_is_refused(tmp_path):
+    """A row id that is not a string is not a row id.
+
+    The inventory is the set of rows the resumed run excludes.  An
+    entry that is not a string cannot be turned into a row id at all,
+    and the tool must refuse the checkpoint rather than skip the entry
+    and continue with a partial inventory.
+    """
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "non-string-id.json"
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=[uuid4()])
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["rejected_row_ids"] = [12345]
+    document["resume"]["rejected_row_ids_recorded"] = 1
+    document["resume"]["rejected_row_ids_total"] = 1
+    _write_checkpoint(path, document)
+
+    with pytest.raises(tool.UsageError) as excinfo:
+        tool._load_resume_rejections(
+            path, tenant_id=tenant_id, profile_id=profile_id
+        )
+    message = str(excinfo.value)
+    assert "not a string" in message
+    assert "cannot be established" in message
+    assert "--full-retry" in message
+
+
+def test_a_checkpoint_with_a_malformed_row_id_is_refused(tmp_path):
+    """A row id that is not a UUID is refused, not skipped."""
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "malformed-id.json"
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=[uuid4()])
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["rejected_row_ids"] = ["not-a-uuid"]
+    document["resume"]["rejected_row_ids_recorded"] = 1
+    document["resume"]["rejected_row_ids_total"] = 1
+    _write_checkpoint(path, document)
+
+    with pytest.raises(tool.UsageError) as excinfo:
+        tool._load_resume_rejections(
+            path, tenant_id=tenant_id, profile_id=profile_id
+        )
+    message = str(excinfo.value)
+    assert "invalid row id" in message
+    assert "cannot be established" in message
+    assert "--full-retry" in message
+
+
+def test_a_checkpoint_with_a_duplicated_row_id_is_refused(tmp_path):
+    """A duplicate in place of a missing row is refused.
+
+    The length counters cannot see this: the inventory has exactly as
+    many entries as it claims.  It has one row twice and therefore one
+    rejected row fewer than the checkpoint says it has.
+    """
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "duplicate-id.json"
+    row_id = uuid4()
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=[row_id])
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["rejected_row_ids"] = [str(row_id), str(row_id)]
+    document["resume"]["rejected_row_ids_recorded"] = 2
+    document["resume"]["rejected_row_ids_total"] = 2
+    _write_checkpoint(path, document)
+
+    with pytest.raises(tool.UsageError) as excinfo:
+        tool._load_resume_rejections(
+            path, tenant_id=tenant_id, profile_id=profile_id
+        )
+    message = str(excinfo.value)
+    assert "duplicate row id" in message
+    assert "cannot be established" in message
+    assert "--full-retry" in message
+
+
+def test_a_checkpoint_with_an_equivalent_but_differently_spelled_row_id_is_refused(
+    tmp_path,
+):
+    """Two spellings of one UUID are one row, not two.
+
+    ``UUID`` accepts the upper case form, the braced form and the
+    ``urn:uuid:`` form.  They are the same row, so a checkpoint that
+    lists two of them holds a duplicate -- and the length counters would
+    not notice.
+    """
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "equivalent-ids.json"
+    row_id = uuid4()
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=[row_id])
+
+    canonical = str(row_id)
+    upper = canonical.upper()
+    braced = "{" + canonical + "}"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["rejected_row_ids"] = [upper, braced]
+    document["resume"]["rejected_row_ids_recorded"] = 2
+    document["resume"]["rejected_row_ids_total"] = 2
+    _write_checkpoint(path, document)
+
+    with pytest.raises(tool.UsageError) as excinfo:
+        tool._load_resume_rejections(
+            path, tenant_id=tenant_id, profile_id=profile_id
+        )
+    message = str(excinfo.value)
+    assert "duplicate row id" in message
+    assert canonical in message
+    assert "--full-retry" in message
+
+
+def test_a_checkpoint_with_distinct_row_ids_is_still_accepted(tmp_path):
+    """The strict check does not refuse a checkpoint that is genuinely fine.
+
+    The refusal of the duplicate must not be a blanket refusal: a
+    checkpoint whose inventory holds distinct, valid UUIDs is the normal
+    case and has to resume.
+    """
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "distinct-ids.json"
+    row_ids = [uuid4() for _ in range(3)]
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=row_ids)
+
+    excluded = tool._load_resume_rejections(
+        path, tenant_id=tenant_id, profile_id=profile_id
+    )
+    assert len(excluded) == 3
+    assert {str(row_id) for row_id, _reason in excluded} == {
+        str(row_id) for row_id in row_ids
+    }
+
+
+def test_a_checkpoint_with_a_damaged_row_id_is_refused_before_the_database_is_touched(
+    tmp_path, monkeypatch
+):
+    """The refusal happens before a session is opened, not after it.
+
+    The same is true for a damaged *ID* as for a damaged counter: the
+    session factory is replaced by one that fails the test when it is
+    called.
+    """
+    tenant_id = uuid4()
+    profile_id = "ollama:some-model:768:none:8000"
+    path = tmp_path / "damaged-id.json"
+    _complete_checkpoint(path, tenant_id, profile_id, row_ids=[uuid4()])
+
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["rejected_row_ids"] = ["not-a-uuid"]
+    document["resume"]["rejected_row_ids_recorded"] = 1
+    document["resume"]["rejected_row_ids_total"] = 1
+    _write_checkpoint(path, document)
+
+    def _explode(*args, **kwargs):
+        raise AssertionError("the database must not be touched")
+
+    monkeypatch.setattr(tool, "_default_session_factory", _explode)
+
+    exit_code = tool.main(
+        [
+            "--tenant",
+            str(tenant_id),
+            "--apply",
+            "--confirm-tenant",
+            str(tenant_id),
+            "--resume-from",
+            str(path),
+            "--report",
+            str(tmp_path / "report.json"),
+        ]
+    )
+    assert exit_code == tool.EXIT_USAGE
+    assert not (tmp_path / "report.json").exists()
 
 
 def test_a_checkpoint_with_the_legacy_truncation_flag_is_refused(tmp_path):

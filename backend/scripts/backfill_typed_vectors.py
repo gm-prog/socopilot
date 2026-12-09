@@ -222,6 +222,24 @@ class UsageError(Exception):
     """The run must not start (a usage error, nothing was written)."""
 
 
+class ReportDurabilityError(OSError):
+    """The report was replaced, but its durability could not be confirmed.
+
+    The replacement of the report file is atomic, and the *contents* of
+    the new file are on disk once the file itself has been ``fsync``-ed.
+    What makes the replacement survive a crash of the **machine** is a
+    further ``fsync`` of the **directory** that holds the file: only
+    then is the new directory entry itself durable.
+
+    When that directory sync cannot be completed, the report *is* on
+    disk -- the atomic replacement already happened -- but the operator
+    cannot be told that it will still be there after a power loss.  This
+    error says exactly that, and nothing more: it does **not** claim
+    that the report is absent, and it does **not** claim that the
+    replacement was rolled back.
+    """
+
+
 # ---------------------------------------------------------------------------
 # The report
 # ---------------------------------------------------------------------------
@@ -434,6 +452,25 @@ def _build_report(
     }
 
 
+def _report_write_error(exc: BaseException) -> str:
+    """The message of a failed report write.
+
+    A **durability** failure is not a "the report is missing" failure:
+    the atomic replacement already happened, and the only thing that
+    could not be confirmed is that the new name survives a crash of the
+    machine.  The message says exactly that.  It never claims the
+    checkpoint was rolled back -- a report that is on disk but whose
+    durability is unknown is still evidence, and the operator has to be
+    told that it is there.
+    """
+    if isinstance(exc, ReportDurabilityError):
+        return (
+            "the report was written but its durability could not be "
+            f"confirmed: {exc}"
+        )
+    return f"the report could not be written: {exc}"
+
+
 def write_report_atomic(path: Path, report: dict[str, Any]) -> Path:
     """Write the report to ``path``, replacing it atomically.
 
@@ -443,8 +480,20 @@ def write_report_atomic(path: Path, report: dict[str, Any]) -> Path:
     which is atomic.  A reader therefore sees either the previous document
     or the new one -- never a half-written one.
 
-    The directory is ``fsync``-ed afterwards so the replacement itself
-    survives a crash of the machine, not only a crash of the process.
+    The **directory** is ``fsync``-ed afterwards, so the replacement
+    itself survives a crash of the machine, not only a crash of the
+    process: the file's contents being durable and the directory entry
+    being durable are two different things, and only the second one makes
+    the *name* of the file survive a power loss.
+
+    That directory sync is part of the guarantee, so a directory that
+    cannot be opened for it, or an ``fsync`` of it that fails, is
+    **surfaced** rather than swallowed: a silent success would claim a
+    durability this write did not achieve.  When the failure happens the
+    replacement has already happened, so the error says precisely that --
+    the report was replaced, but its durability could not be confirmed.
+    It does not claim that the report is absent, and it does not claim
+    that the replacement was undone.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -459,6 +508,11 @@ def write_report_atomic(path: Path, report: dict[str, Any]) -> Path:
             os.fsync(handle.fileno())
         os.replace(temporary_name, path)
     except BaseException:
+        # A failure *before* the replacement leaves the temporary file
+        # behind; it is removed here.  A failure after the replacement
+        # cannot happen in this block -- the replacement is its last
+        # statement -- so the temporary file is never removed after it
+        # has become the report.
         try:
             os.unlink(temporary_name)
         except OSError:
@@ -466,14 +520,28 @@ def write_report_atomic(path: Path, report: dict[str, Any]) -> Path:
         raise
     try:
         directory_fd = os.open(str(path.parent), os.O_RDONLY)
-    except OSError:
-        return path
+    except OSError as exc:
+        raise ReportDurabilityError(
+            f"the report {path} was replaced, but its directory "
+            f"{path.parent} could not be opened for the required directory "
+            f"sync, so the durability of the replacement could not be "
+            f"confirmed: {exc}"
+        ) from exc
     try:
         os.fsync(directory_fd)
-    except OSError:
-        pass
+    except OSError as exc:
+        raise ReportDurabilityError(
+            f"the report {path} was replaced, but its directory "
+            f"{path.parent} could not be fsync-ed, so the durability of the "
+            f"replacement could not be confirmed: {exc}"
+        ) from exc
     finally:
-        os.close(directory_fd)
+        try:
+            os.close(directory_fd)
+        except OSError:
+            # The sync has already been attempted; a failing close must
+            # not mask its outcome.
+            pass
     return path
 
 
@@ -651,6 +719,12 @@ def _validate_resume_inventory(path: Path, document: dict[str, Any]) -> None:
     thing: they are capped, and their truncation says nothing about the
     completeness of the ID inventory.  A checkpoint whose details are
     truncated but whose ID inventory is complete is therefore accepted.
+
+    The **IDs** themselves are checked as well.  A length counter cannot
+    tell a complete inventory from one in which a duplicate stands in
+    place of a missing ID: both have the same length.  A checkpoint whose
+    inventory carries a malformed ID, or the same ID twice, therefore
+    cannot be trusted either, and is refused the same way.
     """
     metadata = document.get("resume")
     if not isinstance(metadata, dict):
@@ -711,6 +785,50 @@ def _validate_resume_inventory(path: Path, document: dict[str, Any]) -> None:
             f"its excluded-row inventory is inconsistent: it reports {recorded} "
             f"recorded row ids but the list holds {len(inventory)}",
         )
+
+    # The IDs must be usable before the inventory is used for anything.
+    #
+    # The length counters above cannot tell a complete inventory from one
+    # in which a duplicate stands in place of a missing ID: both have the
+    # same length, so a checkpoint that lost one row and repeated another
+    # would pass the count check.  The resumed run would then exclude a
+    # row that was never rejected and forget the one that was -- exactly
+    # the "checkpoint that lies" this check refuses.
+    #
+    # Every ID is therefore parsed, and normalised to its canonical form
+    # before the duplicate check: "6BA7B810-...", "{6ba7b810-...}" and
+    # "urn:uuid:6ba7b810-..." are one UUID written three ways, and a
+    # checkpoint that lists one of them twice is a checkpoint with a
+    # duplicate.
+    canonical_ids: dict[str, str] = {}
+    for index, entry in enumerate(inventory):
+        if not isinstance(entry, str):
+            raise _resume_is_unsafe(
+                path,
+                f"its excluded-row inventory holds a row id that is not a "
+                f"string at position {index} (it is a "
+                f"{type(entry).__name__}), so the excluded-row inventory "
+                f"cannot be established",
+            )
+        try:
+            canonical = str(UUID(entry))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise _resume_is_unsafe(
+                path,
+                f"its excluded-row inventory holds an invalid row id "
+                f"{entry!r} at position {index}, so the excluded-row "
+                f"inventory cannot be established",
+            ) from exc
+        first_seen = canonical_ids.get(canonical)
+        if first_seen is not None:
+            raise _resume_is_unsafe(
+                path,
+                f"its excluded-row inventory holds the duplicate row id "
+                f"{canonical} at position {index} (it was already listed as "
+                f"{first_seen!r}), so the excluded-row inventory cannot be "
+                f"established",
+            )
+        canonical_ids[canonical] = entry
 
     # The legacy truncation flag is still honoured: a checkpoint that
     # says its inventory was truncated is refused even when the newer
@@ -800,9 +918,17 @@ def _load_resume_rejections(
         reason = reasons_by_id.get(row_id, "rejected_by_an_earlier_run")
         try:
             excluded.append((UUID(row_id), reason))
-        except ValueError as exc:
-            raise UsageError(
-                f"the resume report {path} holds an invalid row id {row_id!r}"
+        except (ValueError, TypeError, AttributeError) as exc:
+            # The inventory was already validated above, so this is a
+            # belt-and-braces path.  It must still produce a deliberate
+            # usage error -- a non-string ID makes ``UUID`` raise
+            # ``AttributeError`` or ``TypeError``, and an incidental
+            # traceback is not an acceptable answer to an operator whose
+            # checkpoint is damaged.
+            raise _resume_is_unsafe(
+                path,
+                f"it holds an invalid row id {row_id!r}, so the excluded-row "
+                f"inventory cannot be established",
             ) from exc
     return tuple(excluded)
 
@@ -1160,7 +1286,7 @@ def execute(
         try:
             write_checkpoint("in_progress")
         except Exception as exc:  # noqa: BLE001 - the failure is reported
-            error = f"the report could not be written: {exc}"
+            error = _report_write_error(exc)
             stop_reason = "report_write_failed"
             logger.error("typed_vector_backfill_report_write_failed error=%s", exc)
             break
@@ -1220,7 +1346,7 @@ def execute(
         document = write_checkpoint(outcome, final=True)
     except Exception as exc:  # noqa: BLE001 - the failure is reported
         if error is None:
-            error = f"the report could not be written: {exc}"
+            error = _report_write_error(exc)
             outcome = "failed"
             exit_code = EXIT_INCOMPLETE
         document = current_report(outcome, final=True, finished_at=_utc_now())

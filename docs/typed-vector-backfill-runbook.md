@@ -274,6 +274,29 @@ A checkpoint is refused when
   `resume` block says the inventory is complete — two statements that
   disagree mean the checkpoint cannot be trusted.
 
+### The row ids themselves must be usable
+
+The counters above cannot tell a complete inventory from one in which a
+**duplicate stands in place of a missing id**: both have the same length,
+so a checkpoint that lost one row and repeated another would pass every
+count check. The resumed run would then exclude a row that was never
+rejected and forget the one that was — the same "checkpoint that lies"
+the completeness check refuses.
+
+So the ids are checked as well, and a checkpoint is refused when
+
+* an entry of `rejected_row_ids` is **not a string** — it cannot be a row
+  id at all, and the tool does not skip it and continue with a partial
+  inventory;
+* an entry is **not a valid UUID**;
+* two entries are **the same row id**. Every id is normalised to its
+  canonical form before the comparison, so the upper-case, the braced and
+  the `urn:uuid:` spellings of one UUID are one row — a checkpoint that
+  lists two of them holds a duplicate, even though the two strings differ.
+
+A checkpoint whose inventory holds distinct, valid UUIDs — the normal
+case — is of course accepted.
+
 The refusal names the recovery path:
 
 ```
@@ -336,6 +359,21 @@ everything, the other re-examines nothing that was already rejected.
 The report is a single JSON document. It is written **atomically** (a
 temporary file in the same directory, `fsync`, `os.replace`), so a reader
 never sees a half-written document.
+
+The write has **two** separate durability steps, and the difference
+between them matters:
+
+* the **file's own `fsync`** makes the new *contents* durable — the
+  document that was read back is the document that was written;
+* the **directory's `fsync`** makes the *directory entry* durable — the
+  **name** of the report survives a crash of the machine.
+
+Only the second one makes the replacement survive a power loss. The
+writer does **not** treat it as optional: if the directory cannot be
+opened for the sync, or the sync itself fails, the write is reported as
+failed even though the atomic replacement has already happened. See
+[§11](#11-interruption-and-recovery-the-honest-crash-model) for what
+that failure does and does not mean.
 
 | Key | Meaning |
 |---|---|
@@ -507,6 +545,46 @@ is therefore explicit:
 | **After** the batch's DB commit, **before** the checkpoint write | The conversion — the rows are converted in the database. | The report's knowledge of that batch: its rejections and conflicts. | The next run selects only the rows that are **still** typed-NULL, so the converted rows are never re-examined. The rejections the lost batch found are re-discovered by a **full retry**. |
 | **During** the checkpoint write | The previous checkpoint. The write is atomic (temp file + `fsync` + `os.replace`), so the file on disk is either the old document or the new one — never a partial one. | Nothing. | Continue from the last checkpoint. |
 
+### The two halves of "the report is durable"
+
+The crash model above says the write is atomic. That is true, and it is
+only one of the two guarantees the tool makes. They must not be
+confused with each other:
+
+| Guarantee | What it is established by | What it covers |
+|---|---|---|
+| **Atomic replacement** | The temporary file + `os.replace` | A reader never sees a half-written document. The file on disk is either the old document or the new one. |
+| **Durability of the contents** | The **file's** `fsync` | The bytes that were read back are the bytes that were written. |
+| **Durability of the directory entry** | The **directory's** `fsync` | The **name** of the report survives a crash of the machine, not only a crash of the process. |
+
+The third is what the first two do **not** cover. A file whose contents
+are on disk can still lose its *name* in a power loss if the directory
+entry was never flushed — the file becomes unreachable, and the report
+appears not to exist even though the conversion it describes did happen.
+
+The writer therefore treats the directory sync as part of the guarantee
+rather than as a best-effort extra: **a directory that cannot be opened
+for the sync, or a sync that fails, is reported as a failure.** The run
+records `stop_reason: report_write_failed` and an error that says the
+report was written but its durability could not be confirmed.
+
+Two things that failure does **not** mean, because the implementation
+does not do them:
+
+* it does **not** mean the report is absent — the atomic replacement had
+  already happened, so the report is on disk right now;
+* it does **not** mean the replacement was rolled back — nothing undoes
+  it, and the database batch it describes had already been committed.
+
+The uncertainty is exactly this: *if the machine loses power now, the
+report may or may not still be there.* The operator cannot be told more
+than that, so the tool does not claim more. The committed database batch
+is unaffected either way — a database commit and a filesystem write
+cannot be atomic with each other, and this failure does not change
+that. Recovery is the same as for any other lost checkpoint: the next
+run selects the rows that are **still** typed-NULL, and a **full retry**
+re-discovers the rejections the lost report would have recorded.
+
 ### The rules that follow from it
 
 1. **The database is the source of truth.** "Is this row converted?" is
@@ -532,7 +610,15 @@ is therefore explicit:
    silently inheriting a partial exclusion set — would re-examine rows the
    operator was told had been rejected, and that is exactly the kind of
    "checkpoint that lies" this model refuses. The recovery is a full
-   retry.
+   retry. The same applies to the row ids themselves: an id that is not a
+   string, an id that is not a UUID, and an id that appears twice are all
+   refused, because a duplicate in place of a missing id is a length-
+   counter-blind way of losing a rejection.
+6. **A durability failure is reported, not swallowed.** The directory sync
+   is part of the guarantee, so a failure to perform it fails the write.
+   The error says the report was replaced but that its durability could
+   not be confirmed — it never says the report is absent and never says
+   the replacement was undone, because neither is true.
 
 ---
 
@@ -771,7 +857,7 @@ and migrated to head. The exit code is the exit code of `pytest` itself.
 
 | Command (`cd backend && …`) | Exit | Result |
 |---|---:|---|
-| `pytest -q tests/test_typed_vector_backfill_runner_db.py -rs` | 0 | **55 passed, 0 skipped** |
+| `pytest -q tests/test_typed_vector_backfill_runner_db.py -rs` | 0 | **67 passed, 0 skipped** |
 | `pytest -q tests/test_typed_vector_storage_db.py -rs` (Stage A) | 0 | **46 passed, 0 skipped** — the gate's expected count is unchanged |
 | `pytest -q tests/test_semantic_search_exact_db.py -rs` (Stage B) | 0 | **30 passed, 0 skipped** |
 | `pytest -q tests/test_embedding_reindex_db.py -rs` | 0 | **10 passed, 0 skipped** |
@@ -793,7 +879,22 @@ together with "5 skipped" — two different environments in one line.
 
 | Command | Exit | Result |
 |---|---:|---|
-| `cd backend && pytest -q` with `DATABASE_URL`, `TEST_DATABASE_URL` and `TEST_DATABASE_URL_ASYNC` **unset** | 0 | **377 passed, 304 skipped, 0 failed** |
+| `cd backend && pytest -q` with `DATABASE_URL`, `TEST_DATABASE_URL` and `TEST_DATABASE_URL_ASYNC` **unset** | 0 | **377 passed, 316 skipped, 3 warnings, 0 failed** |
+
+| Item | Value |
+|---|---|
+| Command | `cd backend && env -u DATABASE_URL -u TEST_DATABASE_URL -u TEST_DATABASE_URL_ASYNC APP_ENV=test SECRET_KEY=… pytest -q` |
+| Tree | the commit named in [§15.1](#151-the-environment) — the v3 tree |
+| Python | 3.11.2 |
+| Database environment | **no database** — the three URL variables are unset, so every database-backed suite skips itself |
+| Exit code | 0 |
+| Result | 377 passed, 316 skipped, 3 warnings |
+
+The `passed` count is **377** on every tree — the Stage C module is
+entirely *skipped* without a database URL, so it can only move the
+*skipped* count. The corrected tree's Stage C module collects 67 tests,
+and the module's 67 tests account for the difference between the 249
+skips of the rest of the repository and the 316 skips above.
 
 This is the configuration the CI "Backend tests" step uses
 (`cd backend && pytest -q`, `APP_ENV=test`, no database URL). Every
@@ -801,23 +902,20 @@ database-backed suite of this repository is **skipped** in it — a skip is
 reported as a skip, never as a pass — which is exactly why the database
 suites have their own fail-closed CI gates.
 
-### 15.4 The 283-versus-285 discrepancy, resolved
+### 15.4 The 283-versus-285 discrepancy: what is verified, and what is not
 
 Two documents of the first Stage C pass disagreed about the general
 suite's skip count: the implementation report said `377 passed, 285
 skipped`, and §15 of the runbook said `377 passed, 283 skipped`.
 
-The original test log was not preserved, so the discrepancy was resolved by
-**reproducing both numbers** instead of choosing one by intuition. Both
-were reproduced exactly, and the difference is fully explained:
+The original test log was not preserved. The discrepancy was therefore
+approached by **reproduction**, and this section distinguishes carefully
+between what the reproduction proves and what it merely shows to be
+*possible*. An earlier version of this section stated the explanation of
+the historical `283` as an established fact; that was an overstatement,
+and it is corrected here.
 
-| Stage C module | General suite (no database URL) | Where the number appears |
-|---|---|---|
-| 34 collected tests | `377 passed, 283 skipped` | the runbook's §15 |
-| 36 collected tests | `377 passed, 285 skipped` | the implementation report |
-
-The reproduction (each row is the general suite run against a tree with
-that Stage C module):
+**Verified by reproduction — the pinned original commit.**
 
 ```
 $ git archive 7098ccb | tar -x -C /tmp/discrepancy     # the committed Stage C tree
@@ -825,7 +923,15 @@ $ pytest -q tests/test_typed_vector_backfill_runner_db.py --collect-only
 36 tests collected
 $ cd backend && pytest -q            # no DATABASE_URL / TEST_DATABASE_URL
 377 passed, 285 skipped, 3 warnings in 8.01s
+```
 
+`377 passed, 285 skipped` is a **reproduced result** of the pinned commit
+`7098ccb0e959168fba1b1ced55531c93f91a557a`, with the Stage C module
+collecting 36 tests.
+
+**Verified by reproduction — a deliberately modified tree.**
+
+```
 $ # the same tree with the two tests that were added last removed
 $ pytest -q tests/test_typed_vector_backfill_runner_db.py --collect-only
 34 tests collected
@@ -833,27 +939,45 @@ $ cd backend && pytest -q            # no DATABASE_URL / TEST_DATABASE_URL
 377 passed, 283 skipped, 3 warnings in 6.84s
 ```
 
-**Why the two numbers existed.** The runbook's `283` was measured while the
-Stage C module still collected **34** tests; the implementation report's
-`285` was measured after the last two Stage C tests had been added, when
-the module collected **36**. The `passed` count was `377` in both cases —
-the Stage C module is entirely *skipped* without a database URL, so it can
-only move the *skipped* count. The runbook was simply not updated after
-those two tests were added; **neither number was wrong**, they described
-two different states of the tree.
+`377 passed, 283 skipped` is a **reproduced result of a deliberately
+modified disposable tree** — the pinned commit with two Stage C tests
+removed by hand. It is **not** a reproduction of the runbook's historical
+figure, because that figure was never measured on such a tree: the tree
+it was measured on is not known.
 
-The correction pass added 19 further Stage C tests (36 → 55), so the
-general suite's skip count is now **304** — the same mechanism, the same
-configuration, the same command, and the `passed` count is still exactly
-**377**.
+**What this establishes, and what it does not.**
+
+* It **establishes the mechanism**: two fewer database-dependent tests in
+  the Stage C module move the general suite's skip count down by exactly
+  two, and leave the `passed` count at exactly `377`. The Stage C module
+  is entirely *skipped* without a database URL, so it can only move the
+  *skipped* count.
+* It **does not establish the historical provenance** of the runbook's
+  original `283` figure. The claim that the runbook's `283` was measured
+  on a tree whose Stage C module collected 34 tests is an **inference**,
+  and it is consistent with the mechanism but not proven by it.
+* The original log and the original commit that would prove it **are not
+  available**. The `283` figure therefore remains **historically
+  unverified**. It is not asserted to be wrong either: nothing available
+  contradicts it.
+
+The discrepancy is **not** thereby erased. What is known is stated, what
+is inferred is labelled as an inference, and what cannot be established
+is recorded as unestablished rather than being smoothed over.
+
+**The current tree.** The corrected tree's general-suite result is
+recorded in [§15.3](#153-the-general-backend-suite-no-database-url),
+together with the exact command, the tree identity, the Python version
+and the database environment. The `passed` count stays exactly `377`
+across every tree — the Stage C module moves only the `skipped` count.
 
 ### 15.5 The CI gate of this tool
 
 The Stage C gate is fail-closed and requires an **exact** count, derived
-from the actual collection (`55`), not a lower bound:
+from the actual collection (`67`), not a lower bound:
 
 ```
-collected=55, passed=55, skipped=0, failed=0, xfailed=0, xpassed=0, deselected=0
+collected=67, passed=67, skipped=0, failed=0, xfailed=0, xpassed=0, deselected=0
 ```
 
 The gate was exercised against every failure mode and rejected each one:
@@ -881,10 +1005,12 @@ rows and one malformed row:
 
 | Step | Command | Exit | Observed |
 |---|---|---:|---|
-| dry run | `--tenant <uuid>` | 0 | `readiness (Stage B): legacy_jsonb (total rows 4, active-profile rows 4, active-profile typed-NULL 4)`; nothing written |
-| bounded apply | `--apply --confirm-tenant <uuid> --batch-size 2 --report …` | 1 | 3 converted, 1 rejected, 1 typed-NULL row left; `readiness: legacy_jsonb` |
+| dry run | `--tenant <uuid>` | 0 | `readiness (Stage B): legacy_jsonb (total rows 4, active-profile rows 4, active-profile typed-NULL 4)`; nothing written — 4 typed-NULL rows and 0 converted rows afterwards, and no report file |
+| bounded apply | `--apply --confirm-tenant <uuid> --batch-size 2 --report …` | 1 | 3 converted, 1 rejected, 1 typed-NULL row left; `readiness: legacy_jsonb`; the report is schema 2 with `rejected_row_ids_complete: true`, 1 recorded / 1 total |
 | valid resume | `--apply … --resume-from <report> --report …` | 1 | 0 rows examined — the rejected row is excluded |
 | truncated resume | `--apply … --resume-from <truncated report> --report …` | **2** | refused; nothing written; **no report written** |
+| duplicate row id in the inventory | `--apply … --resume-from <report with a repeated id> --report …` | **2** | refused — *"its excluded-row inventory holds the duplicate row id … at position 1"*; **no report written** |
+| non-string row id in the inventory | `--apply … --resume-from <report with an integer id> --report …` | **2** | refused — *"holds a row id that is not a string at position 0"*; **no Python traceback**; **no report written** |
 | full retry | `--apply … --full-retry --report …` | 1 | 1 row examined again — the rejected row is not excluded |
 | apply without a report | `--apply --confirm-tenant <uuid>` | **2** | refused before a database session is opened |
 
@@ -912,6 +1038,14 @@ has been exercised only against the disposable database of the test suite.
   checkpoint whose file was edited, truncated or produced by a different
   tool is refused rather than used — the refusal is the intended
   behaviour, not a defect, but it means the operator has to fall back to
-  `--full-retry`.
+  `--full-retry`. A checkpoint whose inventory holds an id that is not a
+  string, an id that is not a UUID, or the same id twice is refused the
+  same way: the counters cannot detect a duplicate that stands in place
+  of a missing id, so the ids are checked one by one.
+* **A directory-sync failure leaves the checkpoint in an unknown
+  state.** The atomic replacement has already happened, so the report is
+  on disk — but the machine may lose the *name* of it in a power cut.
+  The run says so and stops; it does not roll the replacement back, and
+  it cannot roll the committed database batch back either.
 * **No ANN index.** The typed column carries no index; the conversion
   changes the *storage* of the vectors, not the *plan* of the search.

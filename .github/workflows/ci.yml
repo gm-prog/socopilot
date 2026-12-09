@@ -831,10 +831,17 @@ jobs:
         # deselected.  The Stage A gate above keeps its own exact
         # expected count; this gate is a SEPARATE one and changes
         # nothing about it.
+        #
+        # The expected count is 67: it is the number of tests the module
+        # actually collects (55 before the checkpoint-validity and
+        # report-durability corrections, plus the 12 tests those
+        # corrections added).  It is an exact count, not a lower bound,
+        # so a test that disappears and a test that is added are both
+        # failures.
         run: |
           cd backend
           set -euo pipefail
-          EXPECTED=55
+          EXPECTED=67
           COLLECT_LOG=/tmp/stage-c-collect.txt
           RUN_LOG=/tmp/stage-c-run.txt
 

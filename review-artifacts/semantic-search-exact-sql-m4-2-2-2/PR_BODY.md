@@ -190,7 +190,11 @@ In short:
   three forms of the inner sub-select are within the noise of each
   other in an *interleaved* measurement — and it is a structural
   guarantee that the planner may not pull the sub-select up.
-* the **hosted CI run of this pull request**: PR_CI_RUN_PLACEHOLDER
+* the **hosted CI run of this pull request**: run **48343184383** (run number
+  92) of the head `a8478ea` is **green** — the job `Backend tests (3.12)`
+  succeeded, and the fail-closed Stage B gate reports
+  **`29 passed; skipped=0; collected=29`**. The gate rejects a skip, so
+  that number means that the suite **ran** on the hosted service.
 
 ## The CI gate
 

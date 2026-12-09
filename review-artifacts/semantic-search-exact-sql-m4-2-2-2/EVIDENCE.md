@@ -502,8 +502,26 @@ The hosted CI run of the **current head** of PR #23 is green, including
 the Stage B gate:
 
 ```
-CI_RUN_PLACEHOLDER
+run                : 48343184383   (run number 92)
+head               : a8478ea3c21f36de9ad00fabdec931f8875684bb
+workflow           : CI
+conclusion         : success
+job "Backend tests (3.12)" : success  (21 steps)
+job "Frontend lint, typecheck, test & build" : success
+
+the annotations of the run:
+  Exact SQL semantic retrieval DB tests executed : 29 passed; skipped=0; collected=29
+  Tenant semantic-search isolation executed      : 7 passed in 0.27s; skipped=0; collected=7
+  Typed vector storage and backfill DB tests executed : 46 passed; skipped=0; collected=46
+  Semantic embedding re-index DB tests executed  : 10 passed; skipped=0; collected=10
+  Analyst alert workflow executed                 : 39 passed in 7.13s; skipped=0; collected=39
+  P0 tenant-isolation executed                   : 26 passed in 2.27s; skipped=0; collected=26
 ```
+
+The Stage B gate of §5.2 is **fail-closed**: it parses the *actual*
+outcome counts of the suite and rejects a skip. A green gate therefore
+means that the 29 tests of the suite **ran** on the hosted service — not
+that they were skipped.
 
 The hosted service is reported as **PostgreSQL 16.16**; the **pgvector
 version of the hosted service was not queried**, and none is claimed

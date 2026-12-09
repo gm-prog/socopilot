@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import threading
+from collections import namedtuple
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
@@ -634,8 +635,21 @@ class _StubResult:
     def all(self):
         return list(self._rows)
 
+    def one(self):
+        assert len(self._rows) == 1, f"expected exactly one row, got {len(self._rows)}"
+        return self._rows[0]
+
+    def scalar(self):
+        return self._rows[0] if self._rows else None
+
     def scalar_one_or_none(self):
         return self._rows[0] if self._rows else None
+
+
+#: The row the tenant-scoped readiness aggregate answers with.
+_StubReadiness = namedtuple(
+    "_StubReadiness", "total_rows profile_rows profile_typed_null_rows"
+)
 
 
 class _StubSession:
@@ -644,6 +658,15 @@ class _StubSession:
     The stub does not evaluate the tenant predicate -- the real tenant
     isolation is proven by the PostgreSQL suite.  The route's own tenant
     scoping is asserted separately by inspecting the compiled statement.
+
+    The stub answers the three statements the search route issues:
+
+    * the tenant-scoped readiness aggregate (Stage B), answered from the
+      canned rows -- the rows of this suite carry no typed vector, so
+      the readiness says "not fully converted" and the route serves the
+      legacy path, which is what these tests are about;
+    * the legacy read of the tenant's embeddings;
+    * the tenant-scoped read of one alert.
     """
 
     def __init__(self, embeddings=(), alerts=()):
@@ -656,6 +679,10 @@ class _StubSession:
         from app.db.models.alert_embedding import AlertEmbedding
         from app.db.models.normalized_alert import NormalizedAlert
 
+        names = [description["name"] for description in statement.column_descriptions]
+        if "total_rows" in names:
+            return _StubResult([self._readiness(statement)])
+
         entity = statement.column_descriptions[0]["entity"]
         if entity is AlertEmbedding:
             return _StubResult(self._embeddings)
@@ -667,6 +694,29 @@ class _StubSession:
                     return _StubResult([alert])
             return _StubResult([])
         raise AssertionError(f"unexpected entity in statement: {entity}")
+
+    def _readiness(self, statement):
+        """The readiness aggregate, answered from the canned rows.
+
+        The profile of the query is the one *string* the statement binds:
+        the tenant is a UUID, and the profile identity is the only other
+        value the readiness aggregate carries.
+        """
+        params = statement.compile().params
+        profile_ids = [value for value in params.values() if isinstance(value, str)]
+        assert profile_ids, "the readiness aggregate must bind the profile"
+        profile_id = profile_ids[0]
+        profile_rows = [
+            row for row in self._embeddings if row.model_name == profile_id
+        ]
+        typed_null_rows = [
+            row for row in profile_rows if row.embedding_v is None
+        ]
+        return _StubReadiness(
+            total_rows=len(self._embeddings),
+            profile_rows=len(profile_rows),
+            profile_typed_null_rows=len(typed_null_rows),
+        )
 
 
 class _StubUser:

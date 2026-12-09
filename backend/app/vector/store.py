@@ -21,6 +21,15 @@ from sqlalchemy.orm import Session
 
 from app.db.models.alert_embedding import AlertEmbedding
 from app.services.embedding import MAX_VECTOR_DIMENSIONS, EmbeddingProfile
+from app.vector.exact import (
+    RetrievalPath,
+    build_exact_rank_statement,
+    build_readiness_statement,
+    rows_to_hits,
+    rows_to_readiness,
+    select_path,
+    validate_query_vector,
+)
 
 
 class VectorSpaceMismatch(ValueError):
@@ -199,13 +208,21 @@ class VectorStore:
         limit: int = 10,
         profile,
     ) -> list[tuple[UUID, float]]:
-        """Brute-force cosine similarity — replace with Qdrant in Phase 3.
+        """Exact cosine similarity, ranked by PostgreSQL.
 
         Only vectors that are compatible with the query vector are scored.
         ``profile`` is the identity of the query's vector space and is
         required: a query without a known profile would have to be
         compared by dimension alone, which is exactly the defect this
         store must not have.
+
+        The ranking itself is the same one the asynchronous route uses
+        (Stage B): the *shared query builder* of ``app.vector.exact``
+        produces the statement, and the database computes the exact
+        cosine distance, orders by it and returns the top K.  A tenant
+        that is not fully converted yet -- a single current-profile row
+        without its typed vector -- is served by the legacy JSONB path
+        instead, so that the result is never a mixture of the two.
         """
         if profile is None:
             raise ValueError(
@@ -213,11 +230,34 @@ class VectorStore:
                 "the stored vectors of another model would be scored"
             )
         query_profile_id = profile.profile_id
-        rows = session.execute(
-            select(AlertEmbedding).where(AlertEmbedding.tenant_id == tenant_id)
-        ).scalars()
-        scored = score_candidates(rows, query_vector, query_profile_id)
-        return scored[:limit]
+        dimensions = validate_query_vector(query_vector, query_profile_id)
+
+        readiness = rows_to_readiness(
+            session.execute(
+                build_readiness_statement(tenant_id, query_profile_id)
+            ).one()
+        )
+        path = select_path(readiness)
+
+        if path in (RetrievalPath.NO_MATCHES, RetrievalPath.INDEX_NOT_READY):
+            # Nothing comparable is stored for this tenant.
+            return []
+
+        if path is RetrievalPath.LEGACY_JSONB:
+            rows = session.execute(
+                select(AlertEmbedding).where(AlertEmbedding.tenant_id == tenant_id)
+            ).scalars()
+            scored = score_candidates(rows, query_vector, query_profile_id)
+            return scored[:limit]
+
+        hits = rows_to_hits(
+            session.execute(
+                build_exact_rank_statement(
+                    tenant_id, query_profile_id, query_vector, dimensions, limit
+                )
+            ).all()
+        )
+        return [(hit.alert_id, hit.score) for hit in hits]
 
 
 def _validate_profile_identity(model_name: str, profile: EmbeddingProfile | None) -> None:

@@ -1,0 +1,395 @@
+{
+  "rows": 120000,
+  "tenant_rows": 108000,
+  "dimensions": 768,
+  "limit": 10,
+  "statement_timeout": "120s",
+  "phases": {
+    "before_analyze": {
+      "statistics": {
+        "alert_embeddings": {
+          "reltuples": -1.0,
+          "relpages": 0
+        },
+        "normalized_alerts": {
+          "reltuples": -1.0,
+          "relpages": 0
+        }
+      },
+      "plan": {
+        "total_cost": 570.03,
+        "nodes": [
+          {
+            "depth": 0,
+            "node_type": "Limit",
+            "plan_rows": 1,
+            "total_cost": 570.03,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 1,
+            "node_type": "Sort",
+            "plan_rows": 1,
+            "total_cost": 570.03,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 2,
+            "node_type": "Subquery Scan",
+            "plan_rows": 1,
+            "total_cost": 570.01,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 3,
+            "node_type": "Nested Loop",
+            "plan_rows": 1,
+            "total_cost": 570.01,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 4,
+            "node_type": "Bitmap Heap Scan",
+            "plan_rows": 47,
+            "total_cost": 176.04,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 5,
+            "node_type": "Bitmap Index Scan",
+            "plan_rows": 47,
+            "total_cost": 4.64,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 4,
+            "node_type": "Memoize",
+            "plan_rows": 1,
+            "total_cost": 8.37,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 5,
+            "node_type": "Index Scan",
+            "plan_rows": 1,
+            "total_cost": 8.36,
+            "rows_removed_by_filter": null
+          }
+        ]
+      },
+      "route": {
+        "outcome": "completed",
+        "elapsed_ms": 2104.792,
+        "rows": 10
+      },
+      "route_with_previous_statement": {
+        "outcome": "completed",
+        "elapsed_ms": 1735.475,
+        "rows": 10
+      },
+      "route_repeated": {
+        "executions": [
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1676.2,
+            "rows": 10,
+            "execution": 1
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1640.406,
+            "rows": 10,
+            "execution": 2
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1605.773,
+            "rows": 10,
+            "execution": 3
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1621.362,
+            "rows": 10,
+            "execution": 4
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1593.107,
+            "rows": 10,
+            "execution": 5
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1634.786,
+            "rows": 10,
+            "execution": 6
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1629.167,
+            "rows": 10,
+            "execution": 7
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1624.242,
+            "rows": 10,
+            "execution": 8
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1694.338,
+            "rows": 10,
+            "execution": 9
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1701.613,
+            "rows": 10,
+            "execution": 10
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 1649.32,
+            "rows": 10,
+            "execution": 11
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 866.865,
+            "rows": 10,
+            "execution": 12
+          }
+        ],
+        "plan_state": {
+          "plan_state": "generic",
+          "generic_plans": 7,
+          "custom_plans": 8,
+          "statements": [
+            {
+              "name": "__asyncpg_stmt_1b__",
+              "generic_plans": 7,
+              "custom_plans": 6,
+              "is_retrieval_statement": true
+            },
+            {
+              "name": "__asyncpg_stmt_1e__",
+              "generic_plans": 0,
+              "custom_plans": 1,
+              "is_retrieval_statement": true
+            },
+            {
+              "name": "__asyncpg_stmt_14__",
+              "generic_plans": 0,
+              "custom_plans": 1,
+              "is_retrieval_statement": true
+            }
+          ]
+        }
+      },
+      "route_with_previous_statement_repeated": {
+        "executions": [
+          {
+            "outcome": "completed",
+            "elapsed_ms": 865.682,
+            "rows": 10,
+            "execution": 1
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 871.43,
+            "rows": 10,
+            "execution": 2
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 878.217,
+            "rows": 10,
+            "execution": 3
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 866.171,
+            "rows": 10,
+            "execution": 4
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 11702.876,
+            "rows": 10,
+            "execution": 5
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 11522.129,
+            "rows": 10,
+            "execution": 6
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 11665.508,
+            "rows": 10,
+            "execution": 7
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 11555.082,
+            "rows": 10,
+            "execution": 8
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 11754.89,
+            "rows": 10,
+            "execution": 9
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 11401.156,
+            "rows": 10,
+            "execution": 10
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 11726.549,
+            "rows": 10,
+            "execution": 11
+          },
+          {
+            "outcome": "completed",
+            "elapsed_ms": 11393.267,
+            "rows": 10,
+            "execution": 12
+          }
+        ],
+        "plan_state": {
+          "plan_state": "generic",
+          "generic_plans": 15,
+          "custom_plans": 12,
+          "statements": [
+            {
+              "name": "__asyncpg_stmt_1b__",
+              "generic_plans": 7,
+              "custom_plans": 6,
+              "is_retrieval_statement": true
+            },
+            {
+              "name": "__asyncpg_stmt_14__",
+              "generic_plans": 0,
+              "custom_plans": 1,
+              "is_retrieval_statement": true
+            },
+            {
+              "name": "__asyncpg_stmt_1e__",
+              "generic_plans": 8,
+              "custom_plans": 5,
+              "is_retrieval_statement": true
+            }
+          ]
+        }
+      }
+    },
+    "after_analyze": {
+      "statistics": {
+        "alert_embeddings": {
+          "reltuples": 120000.0,
+          "relpages": 2791
+        },
+        "normalized_alerts": {
+          "reltuples": 120000.0,
+          "relpages": 3158
+        }
+      },
+      "plan": {
+        "total_cost": 7457.83,
+        "nodes": [
+          {
+            "depth": 0,
+            "node_type": "Limit",
+            "plan_rows": 10,
+            "total_cost": 7457.83,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 1,
+            "node_type": "Sort",
+            "plan_rows": 487,
+            "total_cost": 7459.02,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 2,
+            "node_type": "Subquery Scan",
+            "plan_rows": 487,
+            "total_cost": 7447.28,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 3,
+            "node_type": "Gather",
+            "plan_rows": 487,
+            "total_cost": 7446.06,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 4,
+            "node_type": "Nested Loop",
+            "plan_rows": 286,
+            "total_cost": 6397.36,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 5,
+            "node_type": "Seq Scan",
+            "plan_rows": 318,
+            "total_cost": 4202.76,
+            "rows_removed_by_filter": null
+          },
+          {
+            "depth": 5,
+            "node_type": "Index Scan",
+            "plan_rows": 1,
+            "total_cost": 6.9,
+            "rows_removed_by_filter": null
+          }
+        ]
+      },
+      "route": {
+        "outcome": "completed",
+        "percentiles": {
+          "p50_ms": 1540.413,
+          "p95_ms": 1581.323,
+          "min_ms": 1496.297,
+          "max_ms": 1618.489,
+          "samples": 30
+        },
+        "prepared_plans": {
+          "plan_state": "generic",
+          "generic_plans": 45,
+          "custom_plans": 21,
+          "statements": [
+            {
+              "name": "__asyncpg_stmt_1b__",
+              "generic_plans": 37,
+              "custom_plans": 14,
+              "is_retrieval_statement": true
+            },
+            {
+              "name": "__asyncpg_stmt_14__",
+              "generic_plans": 0,
+              "custom_plans": 2,
+              "is_retrieval_statement": true
+            },
+            {
+              "name": "__asyncpg_stmt_1e__",
+              "generic_plans": 8,
+              "custom_plans": 5,
+              "is_retrieval_statement": true
+            }
+          ]
+        }
+      }
+    }
+  }
+}

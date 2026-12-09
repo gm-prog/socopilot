@@ -1,0 +1,257 @@
+{
+  "rows": 10000,
+  "tenant_rows": null,
+  "dimensions": 768,
+  "limit": 10,
+  "warmup_executions": 8,
+  "measured_executions": 30,
+  "measurement": "interleaved: one execution of each form per round, one connection per form, each form warmed up first so that the measured executions run with the generic plan",
+  "forms": {
+    "both vectors as text parameters (the form of before the correction)": {
+      "p50_ms": 950.022,
+      "p95_ms": 1082.257,
+      "min_ms": 903.355,
+      "max_ms": 1110.934,
+      "samples": 30,
+      "plan_state": "generic",
+      "prepared_plans": {
+        "statements": [
+          {
+            "name": "__asyncpg_stmt_10__",
+            "generic_plans": 0,
+            "custom_plans": 1,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_11__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_12__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_19__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_1e__",
+            "generic_plans": 33,
+            "custom_plans": 5,
+            "is_retrieval_statement": true
+          },
+          {
+            "name": "__asyncpg_stmt_26__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_6__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_7__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_8__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_9__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_a__",
+            "generic_plans": 0,
+            "custom_plans": 4,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_b__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_c__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_d__",
+            "generic_plans": 0,
+            "custom_plans": 1,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_e__",
+            "generic_plans": 0,
+            "custom_plans": 1,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_f__",
+            "generic_plans": 0,
+            "custom_plans": 1,
+            "is_retrieval_statement": false
+          }
+        ]
+      }
+    },
+    "only the query vector as a text parameter": {
+      "p50_ms": 835.008,
+      "p95_ms": 917.894,
+      "min_ms": 781.076,
+      "max_ms": 989.7,
+      "samples": 30,
+      "plan_state": "generic",
+      "prepared_plans": {
+        "statements": [
+          {
+            "name": "__asyncpg_stmt_1a__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_1f__",
+            "generic_plans": 33,
+            "custom_plans": 5,
+            "is_retrieval_statement": true
+          },
+          {
+            "name": "__asyncpg_stmt_27__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          }
+        ]
+      }
+    },
+    "only the zero vector as a text parameter": {
+      "p50_ms": 210.476,
+      "p95_ms": 275.074,
+      "min_ms": 194.894,
+      "max_ms": 279.441,
+      "samples": 30,
+      "plan_state": "generic",
+      "prepared_plans": {
+        "statements": [
+          {
+            "name": "__asyncpg_stmt_1b__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_20__",
+            "generic_plans": 33,
+            "custom_plans": 5,
+            "is_retrieval_statement": true
+          },
+          {
+            "name": "__asyncpg_stmt_28__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          }
+        ]
+      }
+    },
+    "both vectors as literals": {
+      "p50_ms": 85.51,
+      "p95_ms": 111.621,
+      "min_ms": 81.7,
+      "max_ms": 124.772,
+      "samples": 30,
+      "plan_state": "generic",
+      "prepared_plans": {
+        "statements": [
+          {
+            "name": "__asyncpg_stmt_1c__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_21__",
+            "generic_plans": 33,
+            "custom_plans": 5,
+            "is_retrieval_statement": true
+          },
+          {
+            "name": "__asyncpg_stmt_29__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          }
+        ]
+      }
+    },
+    "both vectors as vector parameters (the production form)": {
+      "p50_ms": 87.889,
+      "p95_ms": 115.275,
+      "min_ms": 83.997,
+      "max_ms": 132.979,
+      "samples": 30,
+      "plan_state": "generic",
+      "prepared_plans": {
+        "statements": [
+          {
+            "name": "__asyncpg_stmt_1d__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_22__",
+            "generic_plans": 33,
+            "custom_plans": 5,
+            "is_retrieval_statement": true
+          },
+          {
+            "name": "__asyncpg_stmt_23__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_24__",
+            "generic_plans": 0,
+            "custom_plans": 1,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_25__",
+            "generic_plans": 0,
+            "custom_plans": 1,
+            "is_retrieval_statement": false
+          },
+          {
+            "name": "__asyncpg_stmt_2a__",
+            "generic_plans": 1,
+            "custom_plans": 0,
+            "is_retrieval_statement": false
+          }
+        ]
+      }
+    }
+  }
+}

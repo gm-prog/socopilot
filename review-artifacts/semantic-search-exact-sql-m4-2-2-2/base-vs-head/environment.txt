@@ -1,0 +1,6 @@
+the pinned requirement (backend/requirements.txt):
+19:fastapi>=0.115.0,<0.136.0
+
+the version installed in this sandbox:
+fastapi 0.166.0
+pydantic 2.14.4

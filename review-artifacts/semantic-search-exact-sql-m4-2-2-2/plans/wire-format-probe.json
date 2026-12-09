@@ -1,0 +1,113 @@
+{
+  "question": "did the value that reaches the database change when the two vector parameters stopped travelling as text?",
+  "before": {
+    "query_vector": "\"[\" + \",\".join(repr(float(v)) for v in vector) + \"]\"",
+    "zero_vector": "\"[\" + \",\".join([\"0\"] * dimensions) + \"]\""
+  },
+  "after": {
+    "both": "pgvector.vector.Vector._to_db (the bind processor of the vector type)"
+  },
+  "cases": [
+    {
+      "case": "ordinary",
+      "dimensions": 6,
+      "query_vector": {
+        "old_text": "[0.1,0.3333333333333333,-0.0,1e-08,0.5,0.25]",
+        "new_text": "[0.1,0.3333333333333333,-0.0,1e-08,0.5,0.25]",
+        "text_is_identical": true,
+        "same_vector": true
+      },
+      "zero_vector": {
+        "old_text": "[0,0,0,0,0,0]",
+        "new_text": "[0.0,0.0,0.0,0.0,0.0,0.0]",
+        "text_is_identical": false,
+        "same_vector": true
+      }
+    },
+    {
+      "case": "negative",
+      "dimensions": 3,
+      "query_vector": {
+        "old_text": "[-0.5,-1.25,-3.0]",
+        "new_text": "[-0.5,-1.25,-3.0]",
+        "text_is_identical": true,
+        "same_vector": true
+      },
+      "zero_vector": {
+        "old_text": "[0,0,0]",
+        "new_text": "[0.0,0.0,0.0]",
+        "text_is_identical": false,
+        "same_vector": true
+      }
+    },
+    {
+      "case": "integral",
+      "dimensions": 3,
+      "query_vector": {
+        "old_text": "[1.0,2.0,3.0]",
+        "new_text": "[1.0,2.0,3.0]",
+        "text_is_identical": true,
+        "same_vector": true
+      },
+      "zero_vector": {
+        "old_text": "[0,0,0]",
+        "new_text": "[0.0,0.0,0.0]",
+        "text_is_identical": false,
+        "same_vector": true
+      }
+    },
+    {
+      "case": "tiny",
+      "dimensions": 2,
+      "query_vector": {
+        "old_text": "[1e-30,5e-324]",
+        "new_text": "[1e-30,5e-324]",
+        "text_is_identical": true,
+        "same_vector": true
+      },
+      "zero_vector": {
+        "old_text": "[0,0]",
+        "new_text": "[0.0,0.0]",
+        "text_is_identical": false,
+        "same_vector": true
+      }
+    },
+    {
+      "case": "large",
+      "dimensions": 2,
+      "query_vector": {
+        "old_text": "[1e+30,-1e+30]",
+        "new_text": "[1e+30,-1e+30]",
+        "text_is_identical": true,
+        "same_vector": true
+      },
+      "zero_vector": {
+        "old_text": "[0,0]",
+        "new_text": "[0.0,0.0]",
+        "text_is_identical": false,
+        "same_vector": true
+      }
+    },
+    {
+      "case": "one dimension",
+      "dimensions": 1,
+      "query_vector": {
+        "old_text": "[0.75]",
+        "new_text": "[0.75]",
+        "text_is_identical": true,
+        "same_vector": true
+      },
+      "zero_vector": {
+        "old_text": "[0]",
+        "new_text": "[0.0]",
+        "text_is_identical": false,
+        "same_vector": true
+      }
+    }
+  ],
+  "random_query_vectors": {
+    "samples": 200,
+    "text_identical": 200,
+    "same_vector": 200
+  }
+}

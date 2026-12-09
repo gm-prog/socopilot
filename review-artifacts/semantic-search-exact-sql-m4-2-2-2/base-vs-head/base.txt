@@ -1,0 +1,32 @@
+the base commit: 70f96ed53ea680641152bad76cc86498d5b45db4
+/tmp/stageb-venv/lib/python3.11/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______________ test_health_endpoints_have_one_typed_route_each ________________
+
+    def test_health_endpoints_have_one_typed_route_each():
+        for path in HEALTH_PATHS:
+            routes = [
+                route
+                for route in app.routes
+                if isinstance(route, APIRoute)
+                and route.path == path
+                and "GET" in route.methods
+            ]
+    
+>           assert len(routes) == 1, (
+                f"{path} should have exactly one GET route; "
+                f"found {len(routes)}"
+            )
+E           AssertionError: /api/v1/health should have exactly one GET route; found 0
+E           assert 0 == 1
+E            +  where 0 = len([])
+
+tests/test_openapi_health_contract.py:22: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_openapi_health_contract.py::test_health_endpoints_have_one_typed_route_each
+1 failed in 0.04s
+pytest exit code: 1

@@ -12,6 +12,17 @@ from app.core.logging import get_logger
 from app.services.embedding import EmbeddingContractError, embed_query
 from app.db.models.alert_embedding import AlertEmbedding
 from app.db.models.normalized_alert import NormalizedAlert
+from app.vector.exact import (
+    QueryVectorContractError,
+    RetrievalPath,
+    build_compatible_row_exists_statement,
+    build_exact_rank_statement,
+    build_readiness_statement,
+    rows_to_hits,
+    rows_to_readiness,
+    select_path,
+    validate_query_vector,
+)
 from app.vector.store import score_candidates
 
 logger = get_logger(__name__)
@@ -141,7 +152,177 @@ async def semantic_search(
             status="embedding_unavailable",
         )
 
+    # The vector has to be usable before it is compared with anything:
+    # finite, of the dimension its profile declares, and of a profile
+    # whose identity is known.  The check happens before the first
+    # database statement, so a broken contract cannot read or write
+    # anything.
+    try:
+        dimensions = validate_query_vector(vector, query_profile_id)
+    except QueryVectorContractError as exc:
+        logger.error("semantic_search_query_vector_invalid error=%s", exc)
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return SemanticSearchResponse(
+            results=[],
+            message="Embedding service unavailable",
+            status="embedding_unavailable",
+        )
+
     # Explicit tenant predicate: never scan other tenants' embeddings.
+    #
+    # Stage B: the ranking happens in the database, but only where the
+    # database can see the *whole* answer.  The readiness of the tenant
+    # is checked first (one tenant-scoped aggregate, no vector
+    # materialization); a tenant that is not fully converted is served
+    # by the complete legacy path below, never by a mixture.
+    readiness = rows_to_readiness(
+        (await db.execute(build_readiness_statement(tenant_uuid, query_profile_id))).one()
+    )
+    path = select_path(readiness)
+    logger.info(
+        "semantic_search_path path=%s total_rows=%d profile_rows=%d typed_null_rows=%d",
+        path.value,
+        readiness.total_rows,
+        readiness.profile_rows,
+        readiness.profile_typed_null_rows,
+    )
+
+    if path is RetrievalPath.NO_MATCHES:
+        # Nothing has been indexed for this tenant at all: the search
+        # itself succeeded and there is simply nothing to match.
+        return SemanticSearchResponse(
+            results=[], message="No matching alerts", status="no_matches"
+        )
+
+    if path is RetrievalPath.INDEX_NOT_READY:
+        # The tenant holds vectors, but none of them belongs to the
+        # vector space of this query: the index was written by another
+        # embedding profile and has to be re-indexed.  That is not
+        # "no alert matched".
+        response.status_code = status.HTTP_409_CONFLICT
+        return SemanticSearchResponse(
+            results=[],
+            message="Semantic index is not ready for this tenant",
+            status="index_not_ready",
+        )
+
+    if path is RetrievalPath.LEGACY_JSONB:
+        return await _legacy_search(
+            db=db,
+            tenant_uuid=tenant_uuid,
+            vector=vector,
+            query_profile_id=query_profile_id,
+            limit=body.limit,
+            response=response,
+        )
+
+    return await _exact_sql_search(
+        db=db,
+        tenant_uuid=tenant_uuid,
+        vector=vector,
+        query_profile_id=query_profile_id,
+        dimensions=dimensions,
+        limit=body.limit,
+        response=response,
+    )
+
+
+async def _exact_sql_search(
+    *,
+    db,
+    tenant_uuid: UUID,
+    vector,
+    query_profile_id: str,
+    dimensions: int,
+    limit: int,
+    response: Response,
+) -> SemanticSearchResponse:
+    """The exact SQL path: PostgreSQL ranks, the database decides.
+
+    One statement ranks the tenant's vectors and returns the top K
+    together with the title of the alert -- the alert is joined *before*
+    the limit, so an embedding whose alert belongs to another tenant
+    neither leaks nor consumes one of the K slots.  There is no second
+    statement per result: the metadata travels with the ranking.
+
+    The count of statements therefore depends on the outcome:
+
+    * the ordinary **result-bearing** path issues **one** statement
+      (the ranking); the route adds the readiness aggregate, so the
+      route issues **two**;
+    * the **empty-ranking** branch issues **one more** statement -- the
+      compatibility check that tells "the tenant holds no comparable
+      vector" apart from "comparable vectors, but no alert matched".
+      The two are different answers (``index_not_ready`` and
+      ``no_matches``), so the question needs its own statement.
+
+    The branch changes no response semantics: it does not invent a
+    score, and it does not change the status of the result-bearing
+    path.
+    """
+    hits = rows_to_hits(
+        (
+            await db.execute(
+                build_exact_rank_statement(
+                    tenant_uuid, query_profile_id, vector, dimensions, limit
+                )
+            )
+        ).all()
+    )
+
+    if not hits:
+        # An empty answer has two possible meanings, and the legacy path
+        # tells them apart: the tenant may hold no comparable vector at
+        # all (the index is not ready), or it may hold comparable
+        # vectors whose alerts belong to another tenant (nothing
+        # matched).
+        comparable = (
+            await db.execute(
+                build_compatible_row_exists_statement(
+                    tenant_uuid, query_profile_id, dimensions
+                )
+            )
+        ).scalar()
+        if comparable:
+            return SemanticSearchResponse(
+                results=[], message="No matching alerts", status="no_matches"
+            )
+        response.status_code = status.HTTP_409_CONFLICT
+        return SemanticSearchResponse(
+            results=[],
+            message="Semantic index is not ready for this tenant",
+            status="index_not_ready",
+        )
+
+    return SemanticSearchResponse(
+        results=[
+            SemanticSearchResult(
+                alert_id=hit.alert_id,
+                score=round(hit.score, 4),
+                title=hit.title,
+            )
+            for hit in hits
+        ]
+    )
+
+
+async def _legacy_search(
+    *,
+    db,
+    tenant_uuid: UUID,
+    vector,
+    query_profile_id: str,
+    limit: int,
+    response: Response,
+) -> SemanticSearchResponse:
+    """The legacy path: the JSONB vectors in, Python scoring out.
+
+    It is the reference implementation of the ranking rules and the
+    fallback for every tenant that is not fully converted yet.  It
+    reads the tenant's embeddings and scores them in the process --
+    which is exactly why the exact SQL path replaces it as soon as the
+    typed column is complete for the tenant.
+    """
     res = await db.execute(
         select(AlertEmbedding).where(AlertEmbedding.tenant_id == tenant_uuid)
     )
@@ -166,7 +347,7 @@ async def semantic_search(
             results=[], message="No matching alerts", status="no_matches"
         )
 
-    matches = scored[: body.limit]
+    matches = scored[:limit]
 
     results: list[SemanticSearchResult] = []
     for alert_id, score in matches:

@@ -1,0 +1,11 @@
+the assertion of the base:
+E           AssertionError: /api/v1/health should have exactly one GET route; found 0
+E           assert 0 == 1
+E            +  where 0 = len([])
+
+the assertion of the head:
+E           AssertionError: /api/v1/health should have exactly one GET route; found 0
+E           assert 0 == 1
+E            +  where 0 = len([])
+
+RESULT: the two failures are IDENTICAL -- the failure is not caused by the pull request.

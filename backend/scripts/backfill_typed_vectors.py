@@ -1155,7 +1155,28 @@ def execute(
                 f"the readiness could not be read: {type(exc).__name__}: {exc}"
             ).split("\n")[0][:500]
             stop_reason = "readiness_read_failed"
-        document = write_checkpoint("dry_run", final=True)
+        try:
+            document = write_checkpoint("dry_run", final=True)
+        except Exception as exc:  # noqa: BLE001 - the failure is reported
+            # The checkpoint of a dry run can fail exactly like the
+            # checkpoint of an apply: the report is written, the
+            # replacement happens, and the directory sync can still fail
+            # afterwards.  The failure is reported the same way it is in
+            # apply mode, and it does not escape as a traceback.
+            #
+            # The document is built in memory, so the failure can be
+            # returned without repeating the filesystem operation that
+            # just failed -- a second attempt would fail the same way
+            # and would hide the original failure.
+            report_error = _report_write_error(exc)
+            if error is None:
+                error = report_error
+            else:
+                # An earlier failure -- the readiness read -- is not
+                # lost: both are reported.
+                error = f"{error}; then the report write failed: {report_error}"
+            stop_reason = "report_write_failed"
+            document = current_report("failed", final=True, finished_at=_utc_now())
         return RunResult(
             exit_code=EXIT_INCOMPLETE if error else EXIT_OK,
             outcome="failed" if error else "dry_run",

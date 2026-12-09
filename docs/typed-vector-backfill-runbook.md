@@ -566,7 +566,10 @@ The writer therefore treats the directory sync as part of the guarantee
 rather than as a best-effort extra: **a directory that cannot be opened
 for the sync, or a sync that fails, is reported as a failure.** The run
 records `stop_reason: report_write_failed` and an error that says the
-report was written but its durability could not be confirmed.
+report was written but its durability could not be confirmed. This is the
+same in an apply run and in a dry run that was given an explicit
+`--report`: a dry run writes a checkpoint too, and its checkpoint can
+fail the same way. Neither path raises a traceback at the operator.
 
 Two things that failure does **not** mean, because the implementation
 does not do them:
@@ -857,7 +860,7 @@ and migrated to head. The exit code is the exit code of `pytest` itself.
 
 | Command (`cd backend && …`) | Exit | Result |
 |---|---:|---|
-| `pytest -q tests/test_typed_vector_backfill_runner_db.py -rs` | 0 | **67 passed, 0 skipped** |
+| `pytest -q tests/test_typed_vector_backfill_runner_db.py -rs` | 0 | **70 passed, 0 skipped** |
 | `pytest -q tests/test_typed_vector_storage_db.py -rs` (Stage A) | 0 | **46 passed, 0 skipped** — the gate's expected count is unchanged |
 | `pytest -q tests/test_semantic_search_exact_db.py -rs` (Stage B) | 0 | **30 passed, 0 skipped** |
 | `pytest -q tests/test_embedding_reindex_db.py -rs` | 0 | **10 passed, 0 skipped** |
@@ -879,7 +882,7 @@ together with "5 skipped" — two different environments in one line.
 
 | Command | Exit | Result |
 |---|---:|---|
-| `cd backend && pytest -q` with `DATABASE_URL`, `TEST_DATABASE_URL` and `TEST_DATABASE_URL_ASYNC` **unset** | 0 | **377 passed, 316 skipped, 3 warnings, 0 failed** |
+| `cd backend && pytest -q` with `DATABASE_URL`, `TEST_DATABASE_URL` and `TEST_DATABASE_URL_ASYNC` **unset** | 0 | **377 passed, 319 skipped, 3 warnings, 0 failed** |
 
 | Item | Value |
 |---|---|
@@ -888,13 +891,13 @@ together with "5 skipped" — two different environments in one line.
 | Python | 3.11.2 |
 | Database environment | **no database** — the three URL variables are unset, so every database-backed suite skips itself |
 | Exit code | 0 |
-| Result | 377 passed, 316 skipped, 3 warnings |
+| Result | 377 passed, 319 skipped, 3 warnings |
 
 The `passed` count is **377** on every tree — the Stage C module is
 entirely *skipped* without a database URL, so it can only move the
-*skipped* count. The corrected tree's Stage C module collects 67 tests,
-and the module's 67 tests account for the difference between the 249
-skips of the rest of the repository and the 316 skips above.
+*skipped* count. The corrected tree's Stage C module collects 70 tests,
+and the module's 70 tests account for the difference between the 249
+skips of the rest of the repository and the 319 skips above.
 
 This is the configuration the CI "Backend tests" step uses
 (`cd backend && pytest -q`, `APP_ENV=test`, no database URL). Every
@@ -974,10 +977,10 @@ across every tree — the Stage C module moves only the `skipped` count.
 ### 15.5 The CI gate of this tool
 
 The Stage C gate is fail-closed and requires an **exact** count, derived
-from the actual collection (`67`), not a lower bound:
+from the actual collection (`70`), not a lower bound:
 
 ```
-collected=67, passed=67, skipped=0, failed=0, xfailed=0, xpassed=0, deselected=0
+collected=70, passed=70, skipped=0, failed=0, xfailed=0, xpassed=0, deselected=0
 ```
 
 The gate was exercised against every failure mode and rejected each one:
@@ -1006,6 +1009,8 @@ rows and one malformed row:
 | Step | Command | Exit | Observed |
 |---|---|---:|---|
 | dry run | `--tenant <uuid>` | 0 | `readiness (Stage B): legacy_jsonb (total rows 4, active-profile rows 4, active-profile typed-NULL 4)`; nothing written — 4 typed-NULL rows and 0 converted rows afterwards, and no report file |
+| dry run with a report | `--tenant <uuid> --report …` | 0 | the checkpoint is written; the report carries `outcome: dry_run` |
+| dry run whose directory sync fails | `--tenant <uuid> --report …`, with the directory `fsync` failing | **1** | refused with `outcome: failed (report_write_failed)`; the message says the report was replaced but its durability could not be confirmed; **no traceback**; the report file **is** on disk |
 | bounded apply | `--apply --confirm-tenant <uuid> --batch-size 2 --report …` | 1 | 3 converted, 1 rejected, 1 typed-NULL row left; `readiness: legacy_jsonb`; the report is schema 2 with `rejected_row_ids_complete: true`, 1 recorded / 1 total |
 | valid resume | `--apply … --resume-from <report> --report …` | 1 | 0 rows examined — the rejected row is excluded |
 | truncated resume | `--apply … --resume-from <truncated report> --report …` | **2** | refused; nothing written; **no report written** |

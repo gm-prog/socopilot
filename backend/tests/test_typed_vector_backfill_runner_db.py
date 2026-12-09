@@ -1429,6 +1429,163 @@ def test_a_run_whose_directory_sync_fails_records_the_failure_honestly(
         assert forbidden not in result.report["error"].lower()
 
 
+def test_a_dry_run_whose_directory_sync_fails_does_not_raise(
+    session, tenant, tmp_path, monkeypatch
+):
+    """A dry run handles a failed checkpoint the way an apply run does.
+
+    A dry run may be given an explicit report path, and then it writes
+    a checkpoint like an apply run does -- with the same atomic
+    replacement and the same directory sync.  The directory sync can
+    therefore fail after the replacement, and the failure must be
+    *reported*, not raised: an operator whose checkpoint failed to
+    become durable deserves an error message, not a traceback.
+
+    The report file is **present** when this happens, because the
+    replacement had already happened; the failure says so, and it never
+    claims the file is absent or that anything was rolled back.
+    """
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 2)
+    report_path = tmp_path / "dry-run-report.json"
+
+    real_fsync = os.fsync
+
+    def _fsync(fd):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:  # pragma: no cover - the descriptor is valid
+            mode = 0
+        if stat.S_ISDIR(mode):
+            raise OSError("the device is full")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(tool.os, "fsync", _fsync)
+
+    # The exception must not escape execute().
+    result = tool.execute(
+        _options(tenant_id, profile, report_path=report_path),
+        session_factory=_recording_factory(),
+    )
+
+    # A deliberate, non-zero result -- not a silent success.
+    assert result.exit_code == tool.EXIT_INCOMPLETE
+    assert result.exit_code != 0
+    assert result.outcome == "failed"
+    assert result.report["stop_reason"] == "report_write_failed"
+
+    # The message says the report was replaced and that its durability
+    # could not be confirmed -- not that it is missing.
+    error = result.report["error"]
+    assert "durability" in error
+    assert "the device is full" in error
+    for forbidden in ("rolled back", "is absent", "was not written", "no report"):
+        assert forbidden not in error.lower()
+
+    # The replacement had already happened, so the file is there.
+    assert report_path.exists()
+    assert json.loads(report_path.read_text(encoding="utf-8"))["tool"] == tool.TOOL_NAME
+
+
+def test_the_command_reports_a_dry_run_checkpoint_failure_without_a_traceback(
+    session, tenant, tmp_path, monkeypatch, capsys
+):
+    """The command itself exits non-zero and prints an error, not a traceback."""
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 2)
+    report_path = tmp_path / "dry-run-report.json"
+
+    real_fsync = os.fsync
+
+    def _fsync(fd):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:  # pragma: no cover - the descriptor is valid
+            mode = 0
+        if stat.S_ISDIR(mode):
+            raise OSError("the device is full")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(tool.os, "fsync", _fsync)
+
+    exit_code = tool.main(
+        [
+            "--tenant",
+            str(tenant_id),
+            "--report",
+            str(report_path),
+        ]
+    )
+
+    captured = capsys.readouterr()
+
+    assert exit_code != 0
+    assert exit_code == tool.EXIT_INCOMPLETE
+    assert "Traceback" not in captured.err
+    assert "Traceback" not in captured.out
+    assert "ReportDurabilityError" not in captured.err
+    # The operator gets an actionable message.
+    assert "durability" in captured.err
+    assert "the device is full" in captured.err
+    assert report_path.exists()
+
+
+def test_a_dry_run_that_fails_twice_reports_both_failures(
+    session, tenant, tmp_path, monkeypatch
+):
+    """A failure that precedes the checkpoint failure is not lost.
+
+    The dry run reads the readiness before it writes its checkpoint.  If
+    the readiness cannot be read *and* the checkpoint cannot be made
+    durable, the operator has to be told about **both**: the first
+    failure says what could not be read, the second says that the
+    evidence of the run could not be persisted.
+    """
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 2)
+    report_path = tmp_path / "dry-run-report.json"
+
+    real_fsync = os.fsync
+
+    def _fsync(fd):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:  # pragma: no cover - the descriptor is valid
+            mode = 0
+        if stat.S_ISDIR(mode):
+            raise OSError("the device is full")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(tool.os, "fsync", _fsync)
+
+    def _broken_readiness(*args, **kwargs):
+        raise RuntimeError("the aggregate query exploded")
+
+    monkeypatch.setattr(tool, "_read_readiness", _broken_readiness)
+
+    result = tool.execute(
+        _options(tenant_id, profile, report_path=report_path),
+        session_factory=_recording_factory(),
+    )
+
+    assert result.exit_code == tool.EXIT_INCOMPLETE
+    assert result.outcome == "failed"
+    assert result.report["stop_reason"] == "report_write_failed"
+
+    error = result.report["error"]
+    # The earlier failure is preserved ...
+    assert "the aggregate query exploded" in error
+    assert "the readiness could not be read" in error
+    # ... and so is the later one.
+    assert "the report write failed" in error
+    assert "durability" in error
+    for forbidden in ("rolled back", "is absent", "was not written"):
+        assert forbidden not in error.lower()
+
+
 def test_the_report_carries_the_run_metadata_and_the_totals(session, tenant, tmp_path):
     tenant_id, alert_id = tenant
     profile = _profile()

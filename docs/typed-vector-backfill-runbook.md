@@ -206,13 +206,39 @@ python scripts/backfill_typed_vectors.py \
 Without `--limit` the run keeps going until there is nothing left for it to
 examine. The run is **bounded by the data**, not by a time or a row count.
 
-The exit code of an unbounded run is the authoritative answer:
+The exit code of an unbounded run is the authoritative answer **about the
+run**:
 
 | Exit | Meaning |
 |---|---|
-| `0` | The tenant is fully converted: `remaining_typed_null_rows == 0`. |
-| `1` | The tenant is **not** fully converted, the run stalled, or an unexpected failure occurred. |
+| `0` | The requested run completed successfully: everything it was asked to examine was examined, and nothing failed. |
+| `1` | The run did **not** complete successfully: the tenant is not fully converted, the run stalled, or an unexpected failure occurred — including a checkpoint that could not be written. |
 | `2` | Usage error (unknown flag, missing `--tenant`, missing/mismatched `--confirm-tenant`, unusable `--resume-from` report). Nothing was written. |
+
+Exit code `0` describes the **run**, not the tenant. It does **not** say
+that the tenant is served by the exact SQL path.
+
+`remaining_typed_null_rows == 0` — no typed-NULL row of the active profile
+is left — is **necessary** for the tenant to be served by `sql_exact`, but
+it is **not sufficient**. An empty tenant and a tenant whose embeddings all
+belong to another vector profile have no typed-NULL row of the active
+profile either, and neither of them is served by `sql_exact`. The four
+states Stage B distinguishes are the same ones the dry run reports:
+
+| State | `readiness.retrieval_path` | What it means |
+|---|---|---|
+| the tenant holds no embedding at all | `no_matches` | There is nothing to match. The search succeeds and returns nothing. |
+| the tenant's embeddings all belong to **another** vector profile | `index_not_ready` | The index has to be re-indexed for this profile — not converted. |
+| the tenant still holds one active-profile row without its typed vector | `legacy_jsonb` | Not fully converted: the complete legacy path serves the result. |
+| every active-profile row has its typed vector | `sql_exact` | Fully converted: PostgreSQL ranks the tenant's typed vectors. |
+
+**Only `sql_exact` means the tenant is fully converted for the current
+Stage B retrieval path.** The operator therefore reads the report's
+`readiness.retrieval_path` and `tenant_fully_converted` fields — the exit
+code and the remaining count alone do not tell them which path serves the
+tenant. See [§4](#4-dry-run-writes-nothing),
+[§9](#9-reading-the-report) and
+[§10.2](#102-sql_exact-versus-legacy_jsonb).
 
 ---
 
@@ -456,7 +482,13 @@ SELECT count(*) FILTER (WHERE model_name = :profile_id AND embedding_v IS NULL) 
  WHERE tenant_id = :tenant_id;
 ```
 
-`typed_null_rows = 0` means the tenant is fully converted.
+`typed_null_rows = 0` means that no row of the active profile is left
+unconverted. It does **not** mean that the tenant is served by
+`sql_exact`: an empty tenant and a tenant whose embeddings all belong to
+another vector profile have no typed-NULL row of the active profile
+either. The path that serves the tenant is `readiness.retrieval_path`, and
+the report states it in `tenant_fully_converted` — see
+[§10.2](#102-sql_exact-versus-legacy_jsonb).
 
 ### 10.2 `sql_exact` versus `legacy_jsonb`
 
@@ -860,7 +892,7 @@ and migrated to head. The exit code is the exit code of `pytest` itself.
 
 | Command (`cd backend && …`) | Exit | Result |
 |---|---:|---|
-| `pytest -q tests/test_typed_vector_backfill_runner_db.py -rs` | 0 | **70 passed, 0 skipped** |
+| `pytest -q tests/test_typed_vector_backfill_runner_db.py -rs` | 0 | **72 passed, 0 skipped** |
 | `pytest -q tests/test_typed_vector_storage_db.py -rs` (Stage A) | 0 | **46 passed, 0 skipped** — the gate's expected count is unchanged |
 | `pytest -q tests/test_semantic_search_exact_db.py -rs` (Stage B) | 0 | **30 passed, 0 skipped** |
 | `pytest -q tests/test_embedding_reindex_db.py -rs` | 0 | **10 passed, 0 skipped** |
@@ -882,22 +914,22 @@ together with "5 skipped" — two different environments in one line.
 
 | Command | Exit | Result |
 |---|---:|---|
-| `cd backend && pytest -q` with `DATABASE_URL`, `TEST_DATABASE_URL` and `TEST_DATABASE_URL_ASYNC` **unset** | 0 | **377 passed, 319 skipped, 3 warnings, 0 failed** |
+| `cd backend && pytest -q` with `DATABASE_URL`, `TEST_DATABASE_URL` and `TEST_DATABASE_URL_ASYNC` **unset** | 0 | **377 passed, 321 skipped, 3 warnings, 0 failed** |
 
 | Item | Value |
 |---|---|
 | Command | `cd backend && env -u DATABASE_URL -u TEST_DATABASE_URL -u TEST_DATABASE_URL_ASYNC APP_ENV=test SECRET_KEY=… pytest -q` |
-| Tree | the commit named in [§15.1](#151-the-environment) — the v3 tree |
+| Tree | the commit named in [§15.1](#151-the-environment) |
 | Python | 3.11.2 |
 | Database environment | **no database** — the three URL variables are unset, so every database-backed suite skips itself |
 | Exit code | 0 |
-| Result | 377 passed, 319 skipped, 3 warnings |
+| Result | 377 passed, 321 skipped, 3 warnings |
 
 The `passed` count is **377** on every tree — the Stage C module is
 entirely *skipped* without a database URL, so it can only move the
-*skipped* count. The corrected tree's Stage C module collects 70 tests,
-and the module's 70 tests account for the difference between the 249
-skips of the rest of the repository and the 319 skips above.
+*skipped* count. The corrected tree's Stage C module collects 72 tests,
+and the module's 72 tests account for the difference between the 249
+skips of the rest of the repository and the 321 skips above.
 
 This is the configuration the CI "Backend tests" step uses
 (`cd backend && pytest -q`, `APP_ENV=test`, no database URL). Every
@@ -977,10 +1009,10 @@ across every tree — the Stage C module moves only the `skipped` count.
 ### 15.5 The CI gate of this tool
 
 The Stage C gate is fail-closed and requires an **exact** count, derived
-from the actual collection (`70`), not a lower bound:
+from the actual collection (`72`), not a lower bound:
 
 ```
-collected=70, passed=70, skipped=0, failed=0, xfailed=0, xpassed=0, deselected=0
+collected=72, passed=72, skipped=0, failed=0, xfailed=0, xpassed=0, deselected=0
 ```
 
 The gate was exercised against every failure mode and rejected each one:

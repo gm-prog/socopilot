@@ -1366,10 +1366,30 @@ def execute(
     try:
         document = write_checkpoint(outcome, final=True)
     except Exception as exc:  # noqa: BLE001 - the failure is reported
+        # The final checkpoint can fail exactly like the checkpoint of a
+        # batch and like the checkpoint of a dry run: the report is
+        # written, the replacement happens, and the directory sync can
+        # still fail afterwards.  The failure is reported the same way
+        # it is there, and it does not escape as a traceback.
+        #
+        # The failure is **always** recorded -- an earlier error must
+        # not swallow it -- and an earlier error is not lost either: a
+        # transaction failure, a failed final count and a failed
+        # readiness read all stay in the message.  The checkpoint
+        # failure is the one the run stopped on, so it is the one the
+        # report names in its stop reason.
+        report_error = _report_write_error(exc)
         if error is None:
-            error = _report_write_error(exc)
-            outcome = "failed"
-            exit_code = EXIT_INCOMPLETE
+            error = report_error
+        else:
+            error = f"{error}; then the report write failed: {report_error}"
+        stop_reason = "report_write_failed"
+        outcome = "failed"
+        exit_code = EXIT_INCOMPLETE
+        # The document is built in memory, so the failure can be
+        # returned without repeating the filesystem operation that just
+        # failed -- a second attempt would fail the same way and would
+        # hide the original failure.
         document = current_report(outcome, final=True, finished_at=_utc_now())
     return RunResult(exit_code=exit_code, outcome=outcome, report=document)
 

@@ -1586,6 +1586,139 @@ def test_a_dry_run_that_fails_twice_reports_both_failures(
         assert forbidden not in error.lower()
 
 
+def test_a_final_checkpoint_that_fails_is_reported_even_after_a_successful_run(
+    session, tenant, tmp_path, monkeypatch
+):
+    """The final checkpoint of a successful run is a checkpoint like any other.
+
+    The run examined no convertible row, so it wrote no per-batch
+    checkpoint: the final write is the **only** write the run makes.
+    When that write fails, the failure has to be recorded -- the run may
+    not keep the success it had before the write was attempted, and its
+    stop reason may not name something other than the failed checkpoint.
+
+    The write that fails is the real one: the atomic replacement happens
+    and the directory sync afterwards is what cannot be confirmed.  The
+    report file is therefore **present**, and the message says so -- it
+    never claims the report is absent or that anything was rolled back.
+    """
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    # The tenant holds no embeddings at all: the run has nothing to
+    # examine, so no batch runs and no per-batch checkpoint is written.
+    report_path = tmp_path / "report.json"
+
+    real_fsync = os.fsync
+
+    def _fsync(fd):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:  # pragma: no cover - the descriptor is valid
+            mode = 0
+        if stat.S_ISDIR(mode):
+            raise OSError("the device is full")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(tool.os, "fsync", _fsync)
+
+    try:
+        result = tool.execute(
+            _options(tenant_id, profile, apply=True, report_path=report_path),
+            session_factory=_recording_factory(),
+        )
+    except BaseException as exc:  # pragma: no cover - the failure path
+        pytest.fail(
+            f"the failed final checkpoint escaped as {type(exc).__name__}: {exc}"
+        )
+
+    # A deliberate, non-zero result -- not a silent success.
+    assert result.exit_code == tool.EXIT_INCOMPLETE
+    assert result.exit_code != 0
+    assert result.outcome == "failed"
+
+    # The stop reason names the checkpoint failure, not the reason the
+    # loop happened to end with.
+    assert result.report["stop_reason"] == "report_write_failed"
+
+    # The message explains the report-write / durability failure.
+    error = result.report["error"]
+    assert "the report" in error
+    assert "durability" in error
+    assert "the device is full" in error
+    for forbidden in ("rolled back", "is absent", "was not written", "no report"):
+        assert forbidden not in error.lower()
+
+    # The atomic replacement had already happened, so the file is there.
+    assert report_path.exists()
+
+
+def test_an_earlier_failure_and_a_failed_final_checkpoint_are_both_reported(
+    session, tenant, tmp_path, monkeypatch
+):
+    """Two failures in one run: neither of them may be lost.
+
+    The first batch fails, and the final checkpoint fails as well.  The
+    operator has to be told about **both**: the first failure says what
+    went wrong in the database, the second says that the evidence of the
+    run could not be persisted.  A report that names only one of the two
+    hides a failure, and the hidden one is the one that would have told
+    the operator that the run left nothing behind.
+
+    The failed batch is rolled back and the run stops, so no per-batch
+    checkpoint is written either: the final write is the only write, and
+    it is the one that fails.
+    """
+    tenant_id, alert_id = tenant
+    profile = _profile()
+    _seed(session, tenant_id, alert_id, profile, 4)
+    report_path = tmp_path / "report.json"
+
+    real_fsync = os.fsync
+
+    def _fsync(fd):
+        try:
+            mode = os.fstat(fd).st_mode
+        except OSError:  # pragma: no cover - the descriptor is valid
+            mode = 0
+        if stat.S_ISDIR(mode):
+            raise OSError("the device is full")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(tool.os, "fsync", _fsync)
+
+    def _explode_on_the_first_batch(*args, **kwargs):
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(tool, "backfill_batch", _explode_on_the_first_batch)
+
+    result = tool.execute(
+        _options(tenant_id, profile, apply=True, batch_size=2, report_path=report_path),
+        session_factory=_recording_factory(),
+    )
+
+    # The run did not succeed.
+    assert result.exit_code == tool.EXIT_INCOMPLETE
+    assert result.exit_code != 0
+    assert result.outcome == "failed"
+
+    # The checkpoint failure is the one the run stopped on.
+    assert result.report["stop_reason"] == "report_write_failed"
+
+    error = result.report["error"]
+    # The original transaction failure is preserved ...
+    assert "the database went away" in error
+    assert "RuntimeError" in error
+    # ... and the checkpoint failure is reported as well.
+    assert "the report write failed" in error
+    assert "durability" in error
+    assert "the device is full" in error
+    for forbidden in ("rolled back", "is absent", "was not written", "no report"):
+        assert forbidden not in error.lower()
+
+    # The atomic replacement had already happened, so the file is there.
+    assert report_path.exists()
+
+
 def test_the_report_carries_the_run_metadata_and_the_totals(session, tenant, tmp_path):
     tenant_id, alert_id = tenant
     profile = _profile()

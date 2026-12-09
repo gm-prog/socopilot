@@ -832,17 +832,18 @@ jobs:
         # expected count; this gate is a SEPARATE one and changes
         # nothing about it.
         #
-        # The expected count is 70: it is the number of tests the module
+        # The expected count is 72: it is the number of tests the module
         # actually collects (55 before the checkpoint-validity and
         # report-durability corrections, plus the 12 tests those
         # corrections added, plus the 3 tests of the dry-run checkpoint
+        # correction, plus the 2 tests of the final-checkpoint error
         # correction).  It is an exact count, not a lower bound, so a
         # test that disappears and a test that is added are both
         # failures.
         run: |
           cd backend
           set -euo pipefail
-          EXPECTED=70
+          EXPECTED=72
           COLLECT_LOG=/tmp/stage-c-collect.txt
           RUN_LOG=/tmp/stage-c-run.txt
 

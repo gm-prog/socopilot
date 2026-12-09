@@ -845,11 +845,11 @@ failed batch are still typed-NULL, so the next run picks them up.
 | pgvector | **0.6.2** (`SELECT extversion FROM pg_extension WHERE extname='vector'`) |
 | Schema | migrated to Alembic head `d4e7b1a92c58` before every database-backed suite |
 | Integration base | `f9a8d561e9cec58e8cda5ae4ab87d577bf1bdc9e` |
-| The commit the evidence below belongs to | `d4963f731989ad5bf2c4a4fb03b7241e27ed718c` — *"fix: validate backfill checkpoints and report durability"* |
+| The commit the evidence below belongs to | `455e12d7e10c7d7f952289964985121463eef8a0` — *"fix: handle dry-run report durability failures"* |
 | Production / staging / persistent database | **never contacted** — every command below points at the disposable instance |
 
 Every number in this section was produced by the commands below, on the
-disposable instance, against that commit — the tree that carries the v3
+disposable instance, against that commit — the tree that carries the v4
 corrections. The commit that names it is a documentation-only follow-up.
 
 ### 15.2 The database-backed suites

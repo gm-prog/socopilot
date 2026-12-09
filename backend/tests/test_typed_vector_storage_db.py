@@ -23,6 +23,7 @@ import json
 import os
 import sys
 import threading
+import time
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -118,6 +119,19 @@ def _profile(dimensions: int, model: str = "custom-e5"):
 
 def _vector(dimensions: int, seed: float = 0.5):
     return [seed + index / 1000.0 for index in range(dimensions)]
+
+
+def _vector_of(values, profile):
+    """A vector that carries the identity of the space it belongs to.
+
+    The storage refuses a vector whose space is unknown, so every
+    vector of this suite is an ``EmbeddingVector`` bound to the profile
+    it is written under -- exactly what the embedding service hands to
+    the storage after a provider answer.
+    """
+    from app.services.embedding import EmbeddingVector
+
+    return EmbeddingVector(list(values), profile)
 
 
 def _insert_raw_embedding(session, *, tenant_id, alert_id, model_name, raw_jsonb, row_id=None):
@@ -250,7 +264,7 @@ def test_different_supported_dimensions_coexist_in_the_unconstrained_column(sess
             tenant_id=tenant_id,
             alert_id=setup_alert_id,
             model_name=_profile(dimension).profile_id,
-            vector=_vector(dimension),
+            vector=_vector_of(_vector(dimension), _profile(dimension)),
             profile=_profile(dimension),
         )
         session.commit()
@@ -321,7 +335,7 @@ def test_the_upsert_writes_both_representations(session, tenant):
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=profile.profile_id,
-        vector=vector,
+        vector=_vector_of(vector, profile),
         profile=profile,
     )
     session.commit()
@@ -354,7 +368,7 @@ def test_the_upsert_updates_both_representations_of_an_existing_row(session, ten
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=profile.profile_id,
-        vector=[0.1, 0.2, 0.3],
+        vector=_vector_of([0.1, 0.2, 0.3], profile),
         profile=profile,
     )
     session.commit()
@@ -365,7 +379,7 @@ def test_the_upsert_updates_both_representations_of_an_existing_row(session, ten
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=newer.profile_id,
-        vector=[0.4, 0.5, 0.6],
+        vector=_vector_of([0.4, 0.5, 0.6], newer),
         profile=newer,
     )
     session.commit()
@@ -389,7 +403,7 @@ def test_the_upsert_refuses_a_wrong_dimension(session, tenant):
             tenant_id=tenant_id,
             alert_id=alert_id,
             model_name=profile.profile_id,
-            vector=[0.1, 0.2],
+            vector=_vector_of([0.1, 0.2], profile),
             profile=profile,
         )
     session.rollback()
@@ -408,7 +422,7 @@ def test_the_upsert_refuses_non_finite_values(session, tenant):
                 tenant_id=tenant_id,
                 alert_id=alert_id,
                 model_name=profile.profile_id,
-                vector=[0.1, bad, 0.3],
+                vector=_vector_of([0.1, bad, 0.3], profile),
                 profile=profile,
             )
         session.rollback()
@@ -422,7 +436,12 @@ def test_the_upsert_refuses_an_empty_or_non_numeric_vector(session, tenant):
     profile = _profile(3)
     with pytest.raises(ValueError, match="non-empty"):
         VectorStore().upsert(
-            session, tenant_id=tenant_id, alert_id=alert_id, model_name=profile.profile_id, vector=[]
+            session,
+            tenant_id=tenant_id,
+            alert_id=alert_id,
+            model_name=profile.profile_id,
+            vector=_vector_of([], profile),
+            profile=profile,
         )
     session.rollback()
     with pytest.raises(ValueError, match="only numbers"):
@@ -431,7 +450,8 @@ def test_the_upsert_refuses_an_empty_or_non_numeric_vector(session, tenant):
             tenant_id=tenant_id,
             alert_id=alert_id,
             model_name=profile.profile_id,
-            vector=[0.1, "x", 0.3],
+            vector=_vector_of([0.1, "x", 0.3], profile),
+            profile=profile,
         )
     session.rollback()
     with pytest.raises(ValueError, match="only numbers"):
@@ -440,7 +460,8 @@ def test_the_upsert_refuses_an_empty_or_non_numeric_vector(session, tenant):
             tenant_id=tenant_id,
             alert_id=alert_id,
             model_name=profile.profile_id,
-            vector=[0.1, True, 0.3],
+            vector=_vector_of([0.1, True, 0.3], profile),
+            profile=profile,
         )
     session.rollback()
     assert session.query(_embedding_model()).filter_by(alert_id=alert_id).count() == 0
@@ -460,17 +481,29 @@ def _alert_model():
 
 def test_the_upsert_refuses_a_vector_beyond_the_storage_limit(session, tenant):
     """pgvector refuses more than 16 000 dimensions -- the refusal is ours."""
-    from app.services.embedding import MAX_VECTOR_DIMENSIONS
+    from app.services.embedding import MAX_VECTOR_DIMENSIONS, EmbeddingProfile
     from app.vector.store import VectorStore
 
     tenant_id, alert_id = tenant
+    # A profile of 16 001 dimensions cannot be *resolved* (the contract
+    # refuses it), so the profile of this row is built directly: the
+    # refusal under test is the one of the storage, not the one of the
+    # profile resolution.
+    profile = EmbeddingProfile(
+        provider="ollama",
+        model="custom-e5",
+        dimensions=MAX_VECTOR_DIMENSIONS + 1,
+        prefix_policy="none",
+        max_input_chars=8000,
+    )
     with pytest.raises(ValueError, match="dimensions"):
         VectorStore().upsert(
             session,
             tenant_id=tenant_id,
             alert_id=alert_id,
-            model_name="ollama:custom-e5:16001:none:8000",
-            vector=[0.1] * (MAX_VECTOR_DIMENSIONS + 1),
+            model_name=profile.profile_id,
+            vector=_vector_of([0.1] * (MAX_VECTOR_DIMENSIONS + 1), profile),
+            profile=profile,
         )
     session.rollback()
     assert session.query(_embedding_model()).filter_by(alert_id=alert_id).count() == 0
@@ -516,7 +549,7 @@ def test_a_typed_write_failure_rolls_the_whole_upsert_back(session, tenant):
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=profile.profile_id,
-        vector=[0.1, 0.2, 0.3],
+        vector=_vector_of([0.1, 0.2, 0.3], profile),
         profile=profile,
     )
     session.commit()
@@ -528,7 +561,7 @@ def test_a_typed_write_failure_rolls_the_whole_upsert_back(session, tenant):
             tenant_id=tenant_id,
             alert_id=alert_id,
             model_name=profile.profile_id,
-            vector=[1e300, 0.2, 0.3],
+            vector=_vector_of([1e300, 0.2, 0.3], profile),
             profile=profile,
         )
 
@@ -575,7 +608,7 @@ def test_the_upsert_accepts_a_matching_profile_identity(session, tenant):
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=profile.profile_id,
-        vector=[0.1, 0.2, 0.3],
+        vector=_vector_of([0.1, 0.2, 0.3], profile),
         profile=profile,
     )
     session.commit()
@@ -602,7 +635,7 @@ def test_the_upsert_refuses_a_mismatched_profile_identity(session, tenant):
             tenant_id=tenant_id,
             alert_id=alert_id,
             model_name=other.profile_id,
-            vector=[0.1, 0.2, 0.3],
+            vector=_vector_of([0.1, 0.2, 0.3], other),
             profile=profile,
         )
     session.rollback()
@@ -624,7 +657,7 @@ def test_a_mismatched_identity_does_not_modify_an_existing_row(session, tenant):
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=profile.profile_id,
-        vector=[0.1, 0.2, 0.3],
+        vector=_vector_of([0.1, 0.2, 0.3], profile),
         profile=profile,
     )
     session.commit()
@@ -636,7 +669,7 @@ def test_a_mismatched_identity_does_not_modify_an_existing_row(session, tenant):
             tenant_id=tenant_id,
             alert_id=alert_id,
             model_name=other.profile_id,
-            vector=[0.9, 0.9, 0.9],
+            vector=_vector_of([0.9, 0.9, 0.9], other),
             profile=profile,
         )
     session.rollback()
@@ -661,7 +694,7 @@ def test_the_cross_tenant_guard_is_unchanged_by_the_identity_check(session, tena
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=profile.profile_id,
-        vector=[0.1, 0.2, 0.3],
+        vector=_vector_of([0.1, 0.2, 0.3], profile),
         profile=profile,
     )
     session.commit()
@@ -676,7 +709,7 @@ def test_the_cross_tenant_guard_is_unchanged_by_the_identity_check(session, tena
             # come from the cross-tenant guard, not from the identity
             # check.
             model_name=profile.profile_id,
-            vector=[0.9, 0.9, 0.9],
+            vector=_vector_of([0.9, 0.9, 0.9], profile),
             profile=profile,
         )
     session.rollback()
@@ -699,7 +732,7 @@ def test_the_cross_tenant_guard_is_preserved(session, tenant):
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=profile.profile_id,
-        vector=[0.1, 0.2, 0.3],
+        vector=_vector_of([0.1, 0.2, 0.3], profile),
         profile=profile,
     )
     session.commit()
@@ -711,7 +744,7 @@ def test_the_cross_tenant_guard_is_preserved(session, tenant):
             tenant_id=other_tenant,
             alert_id=alert_id,
             model_name=profile.profile_id,
-            vector=[0.9, 0.9, 0.9],
+            vector=_vector_of([0.9, 0.9, 0.9], profile),
             profile=profile,
         )
     session.rollback()
@@ -720,6 +753,175 @@ def test_the_cross_tenant_guard_is_preserved(session, tenant):
     _model_name, jsonb_text, typed_text, _dims, _legacy = _stored(session, row_id)
     assert json.loads(jsonb_text) == [0.1, 0.2, 0.3]
     assert [round(float(v), 6) for v in json.loads(typed_text)] == [0.1, 0.2, 0.3]
+
+
+# --------------------------------------------------------------------------
+# 2b. The provenance of the vector at the storage boundary
+# --------------------------------------------------------------------------
+
+
+def test_the_upsert_refuses_a_vector_of_another_profile_of_the_same_dimension(
+    session, tenant
+):
+    """The dangerous case: same length, different model.
+
+    Two models of the same dimension produce vectors of the same shape.
+    A dimension-only check cannot see the difference -- the identity of
+    the vector space can, and it has to.
+    """
+    from app.vector.store import VectorStore
+
+    tenant_id, alert_id = tenant
+    profile = _profile(3)
+    other = _profile(3, model="custom-e5-other")
+    assert other.profile_id != profile.profile_id
+    assert other.dimensions == profile.dimensions
+
+    with pytest.raises(ValueError, match="belongs to the vector space"):
+        VectorStore().upsert(
+            session,
+            tenant_id=tenant_id,
+            alert_id=alert_id,
+            model_name=profile.profile_id,
+            vector=_vector_of([0.1, 0.2, 0.3], other),
+            profile=profile,
+        )
+    session.rollback()
+    # Nothing was created: the refusal happens before the first write.
+    assert session.query(_embedding_model()).filter_by(alert_id=alert_id).count() == 0
+
+
+def test_the_upsert_refuses_a_vector_without_a_profile(session, tenant):
+    """A vector that does not name its space is refused.
+
+    A bare list of numbers carries no provenance at all.  Its space is
+    unknown, and an unknown space is not "probably the right one" -- it
+    is a vector that must not be published under any identity.
+    """
+    from app.vector.store import VectorStore
+
+    tenant_id, alert_id = tenant
+    profile = _profile(3)
+
+    with pytest.raises(ValueError, match="does not name the vector space"):
+        VectorStore().upsert(
+            session,
+            tenant_id=tenant_id,
+            alert_id=alert_id,
+            model_name=profile.profile_id,
+            vector=[0.1, 0.2, 0.3],
+            profile=profile,
+        )
+    session.rollback()
+    assert session.query(_embedding_model()).filter_by(alert_id=alert_id).count() == 0
+
+
+def test_the_upsert_refuses_a_vector_whose_profile_is_unknown(session, tenant):
+    """Even an explicit ``None`` is an unknown space, not a wildcard."""
+    from app.services.embedding import EmbeddingVector
+    from app.vector.store import VectorStore
+
+    tenant_id, alert_id = tenant
+    profile = _profile(3)
+
+    with pytest.raises(ValueError, match="does not name the vector space"):
+        VectorStore().upsert(
+            session,
+            tenant_id=tenant_id,
+            alert_id=alert_id,
+            model_name=profile.profile_id,
+            vector=EmbeddingVector([0.1, 0.2, 0.3], None),
+            profile=profile,
+        )
+    session.rollback()
+    assert session.query(_embedding_model()).filter_by(alert_id=alert_id).count() == 0
+
+
+def test_the_upsert_refuses_a_missing_profile(session, tenant):
+    """The profile of the write is required, not optional."""
+    from app.vector.store import VectorStore
+
+    tenant_id, alert_id = tenant
+
+    with pytest.raises(ValueError, match="the embedding profile is required"):
+        VectorStore().upsert(
+            session,
+            tenant_id=tenant_id,
+            alert_id=alert_id,
+            model_name="ollama:custom-e5:3:none:8000",
+            vector=_vector_of([0.1, 0.2, 0.3], _profile(3)),
+            profile=None,
+        )
+    session.rollback()
+    assert session.query(_embedding_model()).filter_by(alert_id=alert_id).count() == 0
+
+
+def test_a_refused_provenance_does_not_modify_an_existing_row(session, tenant):
+    """A refused vector changes nothing -- not the JSONB, not the typed one.
+
+    The refusal happens before the first statement, so the stored row
+    keeps both of its representations and its identity.
+    """
+    from app.vector.store import VectorStore
+
+    tenant_id, alert_id = tenant
+    profile = _profile(3)
+    other = _profile(3, model="custom-e5-other")
+    store = VectorStore()
+
+    store.upsert(
+        session,
+        tenant_id=tenant_id,
+        alert_id=alert_id,
+        model_name=profile.profile_id,
+        vector=_vector_of([0.1, 0.2, 0.3], profile),
+        profile=profile,
+    )
+    session.commit()
+    row_id = _row_id(session, alert_id)
+
+    with pytest.raises(ValueError, match="belongs to the vector space"):
+        store.upsert(
+            session,
+            tenant_id=tenant_id,
+            alert_id=alert_id,
+            model_name=profile.profile_id,
+            vector=_vector_of([0.9, 0.9, 0.9], other),
+            profile=profile,
+        )
+    session.rollback()
+
+    model_name, jsonb_text, typed_text, dims, _legacy = _stored(session, row_id)
+    assert model_name == profile.profile_id
+    assert json.loads(jsonb_text) == [0.1, 0.2, 0.3]
+    assert [round(float(v), 6) for v in json.loads(typed_text)] == [0.1, 0.2, 0.3]
+    assert dims == 3
+
+
+def test_a_matched_vector_is_written_in_both_representations(session, tenant):
+    """The successful case: the vector names the space it is written under."""
+    from app.vector.store import VectorStore
+
+    tenant_id, alert_id = tenant
+    profile = _profile(3)
+
+    VectorStore().upsert(
+        session,
+        tenant_id=tenant_id,
+        alert_id=alert_id,
+        model_name=profile.profile_id,
+        vector=_vector_of([0.1, 0.2, 0.3], profile),
+        profile=profile,
+    )
+    session.commit()
+
+    model_name, jsonb_text, typed_text, dims, _legacy = _stored(
+        session, _row_id(session, alert_id)
+    )
+    assert model_name == profile.profile_id
+    assert json.loads(jsonb_text) == [0.1, 0.2, 0.3]
+    assert [round(float(v), 6) for v in json.loads(typed_text)] == [0.1, 0.2, 0.3]
+    assert dims == 3
 
 
 def test_the_text_source_and_the_timestamp_behaviour_are_preserved(session, tenant):
@@ -732,7 +934,7 @@ def test_the_text_source_and_the_timestamp_behaviour_are_preserved(session, tena
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=profile.profile_id,
-        vector=[0.1, 0.2, 0.3],
+        vector=_vector_of([0.1, 0.2, 0.3], profile),
         text_source="alert_summary",
         profile=profile,
     )
@@ -1326,6 +1528,128 @@ def test_the_backfill_is_tenant_scoped(session, tenant):
     session.commit()
 
 
+def test_the_backfill_conversion_is_fenced_by_the_tenant_of_the_row(session, tenant):
+    """The happy path of the tenant fence: the row of the tenant is written.
+
+    The fence is a condition of the write, so the row that *does* match
+    it is converted exactly as before.
+    """
+    from app.services.vector_backfill import convert_backfill_row, select_backfill_rows
+
+    tenant_id, _alert_id = tenant
+    row_id = _insert_raw_embedding(
+        session,
+        tenant_id=tenant_id,
+        alert_id=_make_alert(session, tenant_id),
+        model_name=_profile(3).profile_id,
+        raw_jsonb=[0.1, 0.2, 0.3],
+    )
+
+    candidates = select_backfill_rows(session, tenant_id=tenant_id, batch_size=10)
+    assert len(candidates) == 1
+    assert candidates[0].tenant_id == tenant_id
+
+    outcome, _verdict = convert_backfill_row(session, candidates[0])
+    session.commit()
+    assert outcome == "converted"
+    assert _stored(session, row_id)[2] is not None
+
+
+def test_the_backfill_conversion_refuses_a_candidate_of_another_tenant(session, tenant):
+    """A candidate whose tenant is not the tenant of the row writes nothing.
+
+    The fence binds the tenant of the *selected candidate*.  A candidate
+    that names another tenant describes a row the conversion was not
+    planned for, and the write must match no row.
+    """
+    from dataclasses import replace
+
+    from app.db.models.tenant import Tenant
+    from app.services.vector_backfill import convert_backfill_row, select_backfill_rows
+
+    tenant_id, _alert_id = tenant
+    row_id = _insert_raw_embedding(
+        session,
+        tenant_id=tenant_id,
+        alert_id=_make_alert(session, tenant_id),
+        model_name=_profile(3).profile_id,
+        raw_jsonb=[0.1, 0.2, 0.3],
+    )
+
+    candidates = select_backfill_rows(session, tenant_id=tenant_id, batch_size=10)
+    assert len(candidates) == 1
+
+    other_tenant = uuid4()
+    session.add(Tenant(id=other_tenant, name=f"typed-fence-{other_tenant.hex[:8]}"))
+    session.flush()
+
+    try:
+        # The candidate now claims a tenant the row does not belong to.
+        outcome, verdict = convert_backfill_row(
+            session, replace(candidates[0], tenant_id=other_tenant)
+        )
+        session.commit()
+        assert outcome == "conflict", outcome
+        assert verdict.reason == "source_changed_concurrently"
+        # The row was not touched: its typed column is still NULL.
+        assert _stored(session, row_id)[2] is None
+    finally:
+        session.query(_embedding_model()).filter(
+            _embedding_model().tenant_id == other_tenant
+        ).delete()
+        session.query(Tenant).filter(Tenant.id == other_tenant).delete()
+        session.commit()
+
+
+def test_a_row_that_changed_its_tenant_after_the_selection_is_not_converted(
+    session, tenant
+):
+    """The tenant of the row is re-checked by the write itself.
+
+    The row is selected for tenant A and moved to tenant B before the
+    conversion runs.  The candidate still names A, so the write matches
+    no row: a conversion never writes a row of another tenant.
+    """
+    from app.db.models.tenant import Tenant
+    from app.services.vector_backfill import convert_backfill_row, select_backfill_rows
+    from sqlalchemy import text
+
+    tenant_id, _alert_id = tenant
+    row_id = _insert_raw_embedding(
+        session,
+        tenant_id=tenant_id,
+        alert_id=_make_alert(session, tenant_id),
+        model_name=_profile(3).profile_id,
+        raw_jsonb=[0.1, 0.2, 0.3],
+    )
+
+    candidates = select_backfill_rows(session, tenant_id=tenant_id, batch_size=10)
+    assert len(candidates) == 1
+
+    other_tenant = uuid4()
+    session.add(Tenant(id=other_tenant, name=f"typed-moved-{other_tenant.hex[:8]}"))
+    session.flush()
+    session.execute(
+        text("UPDATE alert_embeddings SET tenant_id = :tenant WHERE id = :id"),
+        {"tenant": str(other_tenant), "id": str(row_id)},
+    )
+    session.commit()
+
+    try:
+        outcome, verdict = convert_backfill_row(session, candidates[0])
+        session.commit()
+        assert outcome == "conflict", outcome
+        assert verdict.reason == "source_changed_concurrently"
+        # The moved row keeps its NULL typed column.
+        assert _stored(session, row_id)[2] is None
+    finally:
+        session.query(_embedding_model()).filter(
+            _embedding_model().tenant_id == other_tenant
+        ).delete()
+        session.query(Tenant).filter(Tenant.id == other_tenant).delete()
+        session.commit()
+
+
 def test_the_backfill_can_be_scoped_to_one_profile(session, tenant):
     from app.services.vector_backfill import backfill_batch
 
@@ -1413,12 +1737,35 @@ def _two_sessions(engine):
     return Session(), Session()
 
 
+def _backend_pid(session):
+    """The PostgreSQL backend pid of the session's own connection."""
+    from sqlalchemy import text
+
+    return session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+
+
+def _blocking_pids(session, pid):
+    """The backends that block ``pid``, according to PostgreSQL itself."""
+    from sqlalchemy import text
+
+    return list(
+        session.execute(text("SELECT pg_blocking_pids(:pid)"), {"pid": int(pid)}).scalar_one()
+    )
+
+
 def test_race_backfill_first_then_a_concurrent_upsert(engine, session, tenant):
     """A: the backfill takes the row first, a concurrent upsert follows.
 
     The upsert must block on the row lock the backfill holds, and when the
     backfill commits, the upsert must write the newer embedding into
     *both* representations.
+
+    The blocking is **proved, not assumed**.  A test that merely waits
+    for a timeout cannot tell "the writer waits for the row lock" from
+    "the writer never started" or "the writer is slow".  Here the
+    writer's PostgreSQL backend pid is recorded, and the database is
+    asked which sessions block it: the backfill's backend has to be
+    among them.  Only then is the backfill committed.
     """
     from app.services.vector_backfill import select_backfill_rows
 
@@ -1437,53 +1784,94 @@ def test_race_backfill_first_then_a_concurrent_upsert(engine, session, tenant):
     )
 
     backfill_session, writer_session = _two_sessions(engine)
-
-    # The backfill takes the row first: the selection locks it.
-    candidates = select_backfill_rows(backfill_session, tenant_id=tenant_id, batch_size=10)
-    assert len(candidates) == 1
+    observer_session, _ = _two_sessions(engine)
 
     finished = threading.Event()
+    started = threading.Event()
     outcome: dict = {}
+    thread: threading.Thread | None = None
 
-    def _writer():
-        from app.vector.store import VectorStore as Store
+    try:
+        # The backfill takes the row first: the selection locks it.
+        candidates = select_backfill_rows(
+            backfill_session, tenant_id=tenant_id, batch_size=10
+        )
+        assert len(candidates) == 1
+        backfill_pid = _backend_pid(backfill_session)
 
-        try:
-            Store().upsert(
-                writer_session,
-                tenant_id=tenant_id,
-                alert_id=alert_id,
-                model_name=profile.profile_id,
-                vector=[0.7, 0.8, 0.9],
-                profile=profile,
-            )
-            writer_session.commit()
-            outcome["ok"] = True
-        except Exception as exc:  # pragma: no cover - the test asserts below
-            outcome["error"] = exc
-            writer_session.rollback()
-        finally:
-            finished.set()
+        def _writer():
+            from app.vector.store import VectorStore as Store
 
-    thread = threading.Thread(target=_writer)
-    thread.start()
+            try:
+                # The writer's own backend pid, recorded *before* the
+                # write: the proof below is about this backend.
+                outcome["pid"] = _backend_pid(writer_session)
+                started.set()
+                Store().upsert(
+                    writer_session,
+                    tenant_id=tenant_id,
+                    alert_id=alert_id,
+                    model_name=profile.profile_id,
+                    vector=_vector_of([0.7, 0.8, 0.9], profile),
+                    profile=profile,
+                )
+                writer_session.commit()
+                outcome["ok"] = True
+            except Exception as exc:  # pragma: no cover - the test asserts below
+                outcome["error"] = exc
+                writer_session.rollback()
+            finally:
+                finished.set()
 
-    # The writer must be blocked: the backfill holds the row lock.
-    assert not finished.wait(timeout=1.0), "the concurrent upsert did not block on the row lock"
+        thread = threading.Thread(target=_writer)
+        thread.start()
 
-    # The backfill converts the row it holds.
-    from app.services.vector_backfill import convert_backfill_row
+        # The writer has reached the write and reported its pid.
+        assert started.wait(timeout=30), "the concurrent upsert never started"
+        writer_pid = outcome["pid"]
 
-    result, _verdict = convert_backfill_row(backfill_session, candidates[0])
-    assert result == "converted"
-    backfill_session.commit()
+        # The database itself has to name the backfill as the blocker.
+        # The wait is a *deadline*, not a sleep: the loop ends as soon
+        # as PostgreSQL reports the blocking relation, and it fails the
+        # test when the deadline passes without it.
+        deadline = time.monotonic() + 30.0
+        blockers: list[int] = []
+        while time.monotonic() < deadline:
+            blockers = _blocking_pids(observer_session, writer_pid)
+            if backfill_pid in blockers:
+                break
+            time.sleep(0.05)
+        assert backfill_pid in blockers, (
+            "the concurrent upsert was not blocked by the backfill's row lock: "
+            f"writer_pid={writer_pid} backfill_pid={backfill_pid} "
+            f"blockers={blockers}"
+        )
+        # The writer is still waiting: it has not finished yet.
+        assert not finished.is_set(), "the concurrent upsert did not wait for the lock"
 
-    # Now the writer proceeds.
-    thread.join(timeout=30)
-    assert finished.is_set(), "the concurrent upsert never finished"
-    assert outcome.get("ok"), outcome.get("error")
-    writer_session.close()
-    backfill_session.close()
+        # The backfill converts the row it holds and releases the lock.
+        from app.services.vector_backfill import convert_backfill_row
+
+        result, _verdict = convert_backfill_row(backfill_session, candidates[0])
+        assert result == "converted"
+        backfill_session.commit()
+
+        # Now the writer proceeds.
+        thread.join(timeout=30)
+        assert finished.is_set(), "the concurrent upsert never finished"
+        assert outcome.get("ok"), outcome.get("error")
+    finally:
+        # The locks are released on every path: a failed assertion must
+        # not leave a session holding the row lock, or the cleanup of
+        # the fixture would wait for it.  The order matters -- the
+        # backfill's rollback releases the row lock first, so a writer
+        # that is still waiting can finish before its session is closed.
+        backfill_session.rollback()
+        if thread is not None:
+            thread.join(timeout=30)
+        writer_session.close()
+        backfill_session.close()
+        observer_session.close()
 
     check, _ = _two_sessions(engine)
     row_id = _row_id(check, alert_id)
@@ -1510,7 +1898,7 @@ def test_race_upsert_first_then_the_backfill(engine, session, tenant):
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=older.profile_id,
-        vector=[0.1, 0.2, 0.3],
+        vector=_vector_of([0.1, 0.2, 0.3], older),
         profile=older,
     )
     setup.commit()
@@ -1524,7 +1912,7 @@ def test_race_upsert_first_then_the_backfill(engine, session, tenant):
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=newer.profile_id,
-        vector=[0.4, 0.5, 0.6],
+        vector=_vector_of([0.4, 0.5, 0.6], newer),
         profile=newer,
     )
     writer_session.commit()
@@ -1586,7 +1974,7 @@ def test_a_stale_backfill_value_cannot_overwrite_a_concurrent_dual_write(engine,
         tenant_id=tenant_id,
         alert_id=alert_id,
         model_name=newer.profile_id,
-        vector=[0.4, 0.5, 0.6],
+        vector=_vector_of([0.4, 0.5, 0.6], newer),
         profile=newer,
     )
     writer_session.commit()

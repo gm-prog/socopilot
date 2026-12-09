@@ -33,6 +33,9 @@ What this module guarantees
   and no row is ever deleted.
 * **Never re-embeds** -- no embedding provider is contacted; the numbers
   are converted from what is already stored.
+* **Tenant-fenced** -- the conversion writes the row of the tenant the
+  row was selected for, and the tenant of the row is part of the
+  condition of the write.
 * **Isolated per row** -- a malformed row is recorded and skipped.  It
   never aborts the batch: the conversion of every row runs inside its own
   savepoint, so a failing conversion is rolled back on its own and the
@@ -50,6 +53,7 @@ The conversion is written with a **conditional** ``UPDATE``::
     UPDATE alert_embeddings
        SET embedding_v = CAST(:source AS vector)
      WHERE id = :id
+       AND tenant_id = :tenant_id
        AND embedding_v IS NULL
        AND model_name = :model_name
        AND vector = CAST(:source AS jsonb)
@@ -57,6 +61,15 @@ The conversion is written with a **conditional** ``UPDATE``::
 Every clause of the ``WHERE`` is a precondition that must still hold
 when the write happens:
 
+* ``id = :id`` -- the row that was selected is the row that is written.
+* ``tenant_id = :tenant_id`` -- the row still belongs to the tenant it
+  was read for.  The bound tenant is the tenant of the *selected
+  candidate*, never a tenant handed in by the caller: a fence that
+  described the environment instead of the row would not fence
+  anything.  The row id is unique, so this clause does not change
+  which row is written -- it makes the statement refuse a row whose
+  tenant is not the one the conversion was planned for, instead of
+  writing it anyway.
 * ``embedding_v IS NULL`` -- the row was not converted in the meantime.
   If a concurrent dual-write already filled the column, the backfill
   matches **no** row and writes nothing: a fresh embedding is never
@@ -65,31 +78,43 @@ when the write happens:
   was read under.  A row whose profile changed in the meantime belongs
   to another vector space and is converted by *that* profile's pass.
 * ``vector = CAST(:source AS jsonb)`` -- the stored JSONB is still the
-  exact value that was read.  The comparison uses the database's own
-  rendering of the JSONB (``vector::text``), so it is an exact value
-  comparison and not a float round-trip through the process.
+  exact value that was read.  The comparison is a JSONB *value*
+  comparison in the database: the source text is parsed by the database
+  itself, so the comparison never depends on a float round-trip
+  through the process.
 
 A row that matches no clause is reported as a *conflict*, not as a
-failure: something else wrote it first, and that writer's value is the
-newest one.
+failure: the row no longer is the row the conversion was planned for --
+somebody else wrote it first, or its tenant, profile or source changed
+-- and the value that is in the row is the newest one.
 
 Row locks and transactions
 --------------------------
 
-The selection runs with ``FOR UPDATE SKIP LOCKED``, so
+The selection runs with ``FOR UPDATE SKIP LOCKED``.  What that buys is
+precise, and it is **not** the absence of all contention:
 
-* two concurrent backfill runs never process the same row, and
-* a backfill never blocks the write path: a row that a writer holds
-  locked is skipped and processed by the next run.
+* two concurrent backfill runs never select the same row -- the second
+  one skips the row the first one holds locked;
+* a backfill never *waits* for a row that another session already holds
+  locked: it skips the row, and a later run processes it.
 
-The lock is held until the transaction ends.  A concurrent dual-write
-therefore *waits* for the backfill's transaction and then overwrites the
-row with the newer embedding -- both columns together.  The final state
-is always the newest embedding in both representations.
+``SKIP LOCKED`` does **not** remove the contention in the other
+direction.  When the backfill takes the lock first, a concurrent
+dual-write that arrives afterwards *waits* for the backfill's
+transaction to end: the row is locked, and the writer cannot proceed
+until the lock is released.  The lock is held until the transaction
+ends, so a concurrent dual-write waits for the backfill's transaction
+and then overwrites the row with the newer embedding -- both columns
+together.  The final state is always the newest embedding in both
+representations.
 
 The transaction belongs to the caller: the module never commits.  A run
 that is interrupted simply loses the work of the open batch, and the next
-run re-selects the same rows.
+run re-selects the same rows.  Because the locks are held until that
+transaction ends, the caller must **commit the batch promptly**: a
+transaction that stays open holds the locks of every row it converted,
+and every writer of those rows waits for it.
 """
 
 from __future__ import annotations
@@ -144,8 +169,9 @@ REASON_UNKNOWN_PROFILE_DIMENSION = "unknown_profile_dimension"
 #: The conversion itself failed in the database.  The reason is recorded
 #: with the database's message.
 REASON_CONVERSION_FAILED = "conversion_failed"
-#: The row was written by somebody else between the read and the write,
-#: so the backfill did not touch it.
+#: The row no longer matched the conditions of the conversion between
+#: the read and the write -- somebody else wrote it, or its tenant,
+#: profile or source changed -- so the backfill did not touch it.
 REASON_SOURCE_CHANGED = "source_changed_concurrently"
 
 #: Every reason a row can end up unconverted.  The test suite enumerates
@@ -483,6 +509,7 @@ _CONVERT_SQL = text(
     UPDATE alert_embeddings
        SET embedding_v = CAST(:source AS vector)
      WHERE id = :id
+       AND tenant_id = :tenant_id
        AND embedding_v IS NULL
        AND model_name = :model_name
        AND vector = CAST(:source AS jsonb)
@@ -644,7 +671,9 @@ def convert_backfill_row(
     Returns ``("converted", verdict)``, ``("rejected", verdict)`` or
     ``("conflict", verdict)``.  The write is conditional (see the module
     docstring), so a row that somebody else wrote in the meantime is
-    reported as a conflict and is *not* overwritten.
+    reported as a conflict and is *not* overwritten.  The condition
+    includes the tenant of the candidate: the conversion writes the row
+    of the tenant it was planned for, and of no other.
     """
     expected_dims = profile_dimension(candidate.model_name)
     try:
@@ -668,6 +697,12 @@ def convert_backfill_row(
                 _CONVERT_SQL,
                 {
                     "id": str(candidate.id),
+                    # The tenant of the *selected candidate* -- not a
+                    # tenant given by the caller.  The fence has to
+                    # describe the row that was read, otherwise it
+                    # would be a claim about the environment instead of
+                    # a condition on the row.
+                    "tenant_id": str(candidate.tenant_id),
                     "model_name": candidate.model_name,
                     "source": candidate.vector_text,
                 },
@@ -686,7 +721,9 @@ def convert_backfill_row(
     return "conflict", VectorVerdict(
         False,
         REASON_SOURCE_CHANGED,
-        "the row was written by somebody else after it was selected",
+        "the row no longer matches the conditions of the conversion: it was "
+        "written by somebody else, or its tenant, profile or source changed "
+        "after it was selected",
         verdict.observed_dims,
         verdict.expected_dims,
     )

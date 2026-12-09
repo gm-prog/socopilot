@@ -112,25 +112,25 @@ def _profile(model: str = "nomic-embed-text:v1.5", dimensions: int = 3):
     return resolve_profile(model, dimensions)
 
 
-def _embedding_stub(vector, profile=None):
+def _embedding_stub(vector, profile=None, *, result_profile=None, vector_profile=None):
     """An embedding function that returns a fixed vector.
 
     The result models the real one: the vector carries the profile that
     configured the request, so the stored row names the vector space it
     belongs to.
+
+    ``result_profile`` and ``vector_profile`` make the two identities of
+    the answer independent, so a test can produce an answer whose result
+    and vector disagree -- the case the re-index has to refuse.
     """
     from app.services.embedding import EmbeddingResult, EmbeddingVector
 
     def _embed(text):
-        if profile is None:
-            return EmbeddingResult(
-                vector=EmbeddingVector(list(vector), None),
-                profile=None,
-                purpose="document",
-            )
+        named = profile if result_profile is None else result_profile
+        carried = profile if vector_profile is None else vector_profile
         return EmbeddingResult(
-            vector=EmbeddingVector(list(vector), profile),
-            profile=profile,
+            vector=EmbeddingVector(list(vector), carried),
+            profile=named,
             purpose="document",
         )
 
@@ -255,6 +255,110 @@ def test_a_failing_provider_keeps_the_previous_vector(sync_session, tenant_pair)
     for row in rows:
         # The previous vector is still there: a failed re-index destroys
         # nothing, and the next run retries the alert.
+        assert row.model_name == "legacy-profile:all-MiniLM-L6-v2:384:none:8000"
+        assert list(row.vector) == [0.1, 0.2, 0.3]
+
+
+def test_a_result_without_a_profile_is_not_written(sync_session, tenant_pair):
+    """An answer that names no vector space is a failed alert.
+
+    The result of the embedding has to name the space it belongs to.
+    Without that name there is nothing to compare with the profile the
+    run writes, and the previous vector of the alert stays untouched.
+    """
+    from app.db.models.alert_embedding import AlertEmbedding
+    from app.services.reindex import plan_reindex, reindex_batch
+
+    ta, _tb, _alerts = tenant_pair
+    profile = _profile()
+
+    targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+    report = reindex_batch(
+        sync_session, targets, profile=profile, embed=_embedding_stub([1.0, 0.0, 0.0])
+    )
+
+    assert report.planned == 2
+    assert report.embedded == 0
+    assert report.failed == 2
+
+    rows = (
+        sync_session.query(AlertEmbedding)
+        .filter(AlertEmbedding.tenant_id == ta)
+        .all()
+    )
+    for row in rows:
+        assert row.model_name == "legacy-profile:all-MiniLM-L6-v2:384:none:8000"
+        assert list(row.vector) == [0.1, 0.2, 0.3]
+
+
+def test_a_result_of_another_profile_is_not_written(sync_session, tenant_pair):
+    """An answer of another vector space is a failed alert.
+
+    The run writes the active profile.  An answer that belongs to another
+    space must not be published under the active one -- not even when
+    the two spaces have the same number of dimensions.
+    """
+    from app.db.models.alert_embedding import AlertEmbedding
+    from app.services.reindex import plan_reindex, reindex_batch
+
+    ta, _tb, _alerts = tenant_pair
+    profile = _profile()
+    other = _profile("custom-e5", 3)
+    assert other.profile_id != profile.profile_id
+    assert other.dimensions == profile.dimensions
+
+    targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+    report = reindex_batch(
+        sync_session,
+        targets,
+        profile=profile,
+        embed=_embedding_stub([1.0, 0.0, 0.0], result_profile=other, vector_profile=other),
+    )
+
+    assert report.embedded == 0
+    assert report.failed == 2
+
+    rows = (
+        sync_session.query(AlertEmbedding)
+        .filter(AlertEmbedding.tenant_id == ta)
+        .all()
+    )
+    for row in rows:
+        assert row.model_name == "legacy-profile:all-MiniLM-L6-v2:384:none:8000"
+        assert list(row.vector) == [0.1, 0.2, 0.3]
+
+
+def test_a_vector_of_another_profile_is_not_written(sync_session, tenant_pair):
+    """A result and a vector that disagree are a failed alert.
+
+    The result names the active profile, but the vector itself belongs
+    to another space.  The vector is what is stored, so the run has to
+    look at the vector -- not only at the label of the result.
+    """
+    from app.db.models.alert_embedding import AlertEmbedding
+    from app.services.reindex import plan_reindex, reindex_batch
+
+    ta, _tb, _alerts = tenant_pair
+    profile = _profile()
+    other = _profile("custom-e5", 3)
+
+    targets = plan_reindex(sync_session, profile=profile, tenant_id=ta, batch_size=100)
+    report = reindex_batch(
+        sync_session,
+        targets,
+        profile=profile,
+        embed=_embedding_stub([1.0, 0.0, 0.0], result_profile=profile, vector_profile=other),
+    )
+
+    assert report.embedded == 0
+    assert report.failed == 2
+
+    rows = (
+        sync_session.query(AlertEmbedding)
+        .filter(AlertEmbedding.tenant_id == ta)
+        .all()
+    )
+    for row in rows:
         assert row.model_name == "legacy-profile:all-MiniLM-L6-v2:384:none:8000"
         assert list(row.vector) == [0.1, 0.2, 0.3]
 

@@ -20,11 +20,22 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models.alert_embedding import AlertEmbedding
-from app.services.embedding import MAX_VECTOR_DIMENSIONS
+from app.services.embedding import MAX_VECTOR_DIMENSIONS, EmbeddingProfile
 
 
 class VectorSpaceMismatch(ValueError):
     """Two vectors do not belong to the same vector space."""
+
+
+class VectorProvenanceMismatch(ValueError):
+    """A vector cannot be published under the identity it does not carry.
+
+    The vector space of a vector is part of the *data*: a vector of one
+    space published under the identity of another is not a small mistake
+    but a row that reads as comparable and is not.  Every refusal of
+    this kind happens before the first database statement, so a rejected
+    vector can neither create a row nor modify an existing one.
+    """
 
 
 def is_compatible(
@@ -108,7 +119,7 @@ class VectorStore:
         model_name: str,
         vector: list[float],
         text_source: str = "alert_summary",
-        profile=None,
+        profile: EmbeddingProfile,
     ) -> AlertEmbedding:
         """Tenant-safe upsert: an embedding row is only ever created or
         updated when it belongs to ``tenant_id``. If the same alert_id exists
@@ -116,9 +127,12 @@ class VectorStore:
         of corrupting the other tenant's row.
 
         ``profile`` is the identity of the vector space the vector belongs
-        to.  When it is given, the dimension of the vector is validated
-        against it, so a vector of another space can never be stored under
-        the profile of this one.
+        to, and it is **required**: the storage refuses to publish a vector
+        whose space is not known.  The vector itself must carry that same
+        identity, so a vector of another space can never be stored under
+        the profile of this one -- not even when the two spaces have the
+        same number of dimensions, which is exactly the case a
+        dimension-only check cannot see.
 
         The embedding is written **twice**: as JSONB in ``vector`` and as a
         pgvector value in ``embedding_v`` (M4.2.2.2).  Both columns are
@@ -128,16 +142,17 @@ class VectorStore:
         and therefore the whole upsert -- the JSONB column is never left
         updated while the typed representation is stale.
 
-        When ``profile`` is given, ``model_name`` must be exactly
-        ``profile.profile_id``.  The stored ``model_name`` is the identity
-        a reader compares the stored vector against; a mismatch would
-        publish a vector of one vector space under the identity of
-        another, which is the very defect the profile identity exists to
-        prevent.  The check happens before anything is written, so a
-        mismatch cannot modify an existing row.
+        ``model_name`` must be exactly ``profile.profile_id``.  The stored
+        ``model_name`` is the identity a reader compares the stored vector
+        against; a mismatch would publish a vector of one vector space
+        under the identity of another, which is the very defect the profile
+        identity exists to prevent.  Every check happens before anything
+        is read or written, so a mismatch can neither create a row nor
+        modify an existing one.
         """
         _validate_profile_identity(model_name, profile)
         _validate_vector(vector, profile)
+        _validate_vector_provenance(vector, profile)
 
         existing = session.execute(
             select(AlertEmbedding).where(
@@ -205,7 +220,7 @@ class VectorStore:
         return scored[:limit]
 
 
-def _validate_profile_identity(model_name: str, profile=None) -> None:
+def _validate_profile_identity(model_name: str, profile: EmbeddingProfile | None) -> None:
     """Refuse a model name that is not the identity of the profile.
 
     ``model_name`` is what a reader of the stored row compares against
@@ -216,30 +231,90 @@ def _validate_profile_identity(model_name: str, profile=None) -> None:
     vector of one space must never be published under the identity of
     another.
 
-    The check fails closed and happens before the first write, so a
-    mismatch can neither create a row nor modify an existing one.
+    A missing profile is refused as well: without the identity of the
+    space there is nothing to compare ``model_name`` with, and a write
+    without a known space is exactly what this check exists to prevent.
+
+    The check fails closed and happens before the first read and before
+    the first write, so a mismatch can neither create a row nor modify
+    an existing one.
     """
     if profile is None:
-        return
+        raise VectorProvenanceMismatch(
+            "refusing embedding upsert: the embedding profile is required: "
+            "without the identity of the vector space a vector could be "
+            "published under an identity it does not belong to"
+        )
     if model_name != profile.profile_id:
-        raise ValueError(
+        raise VectorProvenanceMismatch(
             "refusing embedding upsert: the model name "
             f"{model_name!r} is not the identity of the profile "
             f"{profile.profile_id!r}"
         )
 
 
-def _validate_vector(vector, profile=None) -> None:
+def _validate_vector_provenance(vector, profile: EmbeddingProfile) -> None:
+    """Refuse a vector that does not name the space it belongs to.
+
+    The vector carries the identity of the space it was produced in --
+    that is what the embedding service attaches to every answer.  The
+    storage publishes a vector under the identity of ``profile``, so the
+    two must be the **same** identity.
+
+    The comparison is by ``profile_id`` -- the stable identity of a
+    vector space -- and never by object identity: the same space is
+    described by equal profiles in different processes, and two equal
+    profiles are still one space.
+
+    A vector without a profile is refused as well.  Its space is
+    unknown, and an unknown space is not "probably the right one": a
+    vector of the same length as the profile is exactly the case a
+    dimension check cannot see, and it is the case that publishes an
+    incomparable vector as a comparable one.
+
+    The check happens before the first read and before the first write,
+    so a rejected vector can neither create a row nor modify an
+    existing one.
+    """
+    vector_profile = getattr(vector, "profile", None)
+    if vector_profile is None:
+        raise VectorProvenanceMismatch(
+            "refusing embedding upsert: the vector does not name the vector "
+            "space it belongs to: a vector of an unknown space cannot be "
+            "published under the identity of another one"
+        )
+    vector_profile_id = getattr(vector_profile, "profile_id", None)
+    if not vector_profile_id:
+        raise VectorProvenanceMismatch(
+            "refusing embedding upsert: the vector does not name the vector "
+            "space it belongs to: the identity of its space is empty"
+        )
+    if vector_profile_id != profile.profile_id:
+        raise VectorProvenanceMismatch(
+            "refusing embedding upsert: the vector belongs to the vector space "
+            f"{vector_profile_id!r} but the upsert would publish it under "
+            f"{profile.profile_id!r}"
+        )
+
+
+def _validate_vector(vector, profile: EmbeddingProfile) -> None:
     """Refuse a vector that is not a finite, non-empty numeric vector.
 
-    The checks are the ones the typed column needs as well: pgvector
-    stores exactly the numbers that are validated here, so a vector that
-    passes this function can always be written to ``embedding_v``.  The
-    dimension is bounded by ``MAX_VECTOR_DIMENSIONS`` because pgvector
-    refuses a vector with more than 16 000 dimensions -- the check is
-    done here, before the write, so that the failure is a clear
-    ``ValueError`` instead of an opaque database error in the middle of a
-    transaction.
+    The dimension is bounded by ``MAX_VECTOR_DIMENSIONS`` because
+    pgvector refuses a vector with more than 16 000 dimensions -- the
+    check is done here, before the write, so that the failure is a
+    clear ``ValueError`` instead of an opaque database error in the
+    middle of a transaction.  The dimension must also be the dimension
+    of the profile the vector is published under.
+
+    What this function does **not** claim: that every finite value it
+    accepts can be written to ``embedding_v``.  pgvector keeps the
+    values in float32, and a finite float64 outside the range of a
+    float32 cannot be stored -- the storage refuses such a value with a
+    database error, and that refusal aborts the whole statement, and
+    with it the whole upsert.  The range belongs to the storage, which
+    is the authority on it; the JSONB column is therefore never left
+    updated while the typed representation is stale.
     """
     if not isinstance(vector, (list, tuple)) or not vector:
         raise ValueError("an embedding vector must be a non-empty list of numbers")
@@ -254,7 +329,7 @@ def _validate_vector(vector, profile=None) -> None:
             f"{len(vector)} dimensions but the vector storage supports at "
             f"most {MAX_VECTOR_DIMENSIONS}"
         )
-    if profile is not None and len(vector) != profile.dimensions:
+    if len(vector) != profile.dimensions:
         raise ValueError(
             "refusing embedding upsert: the vector has "
             f"{len(vector)} dimensions but the profile {profile.profile_id} "

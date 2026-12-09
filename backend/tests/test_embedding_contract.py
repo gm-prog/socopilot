@@ -1196,6 +1196,90 @@ async def test_a_same_dimension_vector_of_another_profile_is_not_ready(
     assert body.get("status") == "index_not_ready"
 
 
+def test_a_provider_answer_of_another_space_is_refused(monkeypatch):
+    """An answer of another vector space is a contract failure.
+
+    The service must not "repair" the answer by binding it to the
+    requested profile: a vector of one space published under the
+    identity of another is exactly the defect the profile identity
+    exists to prevent, and it would be done silently.
+    """
+    svc = _service()
+    profile = _activate_profile(monkeypatch)
+    other = _profile("other-model", profile.dimensions)
+
+    class _ForeignClient:
+        """A client that answers with a vector of another space."""
+
+        def __init__(self):
+            self.profile = profile
+
+        def embed(self, text, purpose):
+            return svc.EmbeddingVector([0.1, 0.0, 0.0, 0.0][: profile.dimensions], other)
+
+    with pytest.raises(svc.EmbeddingContractError, match="model mismatch"):
+        svc.embed_document("a suspicious alert", client=_ForeignClient())
+
+
+def test_a_provider_answer_without_a_space_is_refused(monkeypatch):
+    """An answer whose space is unknown is a contract failure."""
+    svc = _service()
+    profile = _activate_profile(monkeypatch)
+
+    class _UntypedClient:
+        """A client that answers with a vector of an unknown space."""
+
+        def __init__(self):
+            self.profile = profile
+
+        def embed(self, text, purpose):
+            return svc.EmbeddingVector([0.1, 0.0, 0.0, 0.0][: profile.dimensions], None)
+
+    with pytest.raises(svc.EmbeddingContractError, match="unknown"):
+        svc.embed_document("a suspicious alert", client=_UntypedClient())
+
+
+def test_a_bare_provider_answer_is_bound_to_the_configured_profile(monkeypatch):
+    """A plain list of numbers is preserved -- when the client proves it.
+
+    The provider contract of the adapter is what proves the space: the
+    adapter sends the model of its profile and refuses an answer that
+    names another model.  A client that cannot name its profile proves
+    nothing, and its answer is refused.
+    """
+    svc = _service()
+    profile = _activate_profile(monkeypatch)
+
+    class _BareClient:
+        """A client that answers with a bare list, as the contract allows."""
+
+        def __init__(self):
+            self.profile = profile
+
+        def embed(self, text, purpose):
+            return [0.1, 0.0, 0.0, 0.0][: profile.dimensions]
+
+    result = svc.embed_document("a suspicious alert", client=_BareClient())
+    assert isinstance(result.vector, svc.EmbeddingVector)
+    assert result.vector.profile.profile_id == profile.profile_id
+    assert result.profile.profile_id == profile.profile_id
+
+
+def test_a_bare_answer_of_a_client_without_a_profile_is_refused(monkeypatch):
+    """Without a client that names its profile, a bare answer proves nothing."""
+    svc = _service()
+    _activate_profile(monkeypatch)
+
+    class _ProfilelessClient:
+        """A client that answers with a bare list and names no profile."""
+
+        def embed(self, text, purpose):
+            return [0.1, 0.0, 0.0, 0.0]
+
+    with pytest.raises(svc.EmbeddingContractError, match="does not name the profile"):
+        svc.embed_document("a suspicious alert", client=_ProfilelessClient())
+
+
 def test_the_query_helper_carries_the_profile_that_generated_it(monkeypatch):
     """The result of the production query helper names its vector space.
 

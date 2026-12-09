@@ -498,7 +498,13 @@ def test_a_typed_write_failure_rolls_the_whole_upsert_back(session, tenant):
     but it is outside the range of the float32 the vector storage keeps.
     pgvector refuses it -- and the refusal must abort the *whole* upsert,
     so the previously stored JSONB vector survives untouched.
+
+    The refusal is asserted on the *database error contract* -- the
+    exception class and the SQLSTATE -- and never on the error text: the
+    message depends on the pgvector version, the contract does not.
     """
+    from sqlalchemy import exc as sa_exc
+
     from app.vector.store import VectorStore
 
     tenant_id, alert_id = tenant
@@ -516,7 +522,7 @@ def test_a_typed_write_failure_rolls_the_whole_upsert_back(session, tenant):
     session.commit()
     row_id = _row_id(session, alert_id)
 
-    with pytest.raises(Exception) as excinfo:
+    with pytest.raises(sa_exc.DataError) as excinfo:
         store.upsert(
             session,
             tenant_id=tenant_id,
@@ -525,8 +531,32 @@ def test_a_typed_write_failure_rolls_the_whole_upsert_back(session, tenant):
             vector=[1e300, 0.2, 0.3],
             profile=profile,
         )
-    assert "infinite value not allowed in vector" in str(excinfo.value), str(excinfo.value)
+
+    # End the failed transaction BEFORE any assertion runs.  The session
+    # must not keep the row lock while the checks below execute, and a
+    # failing assertion must never leave the transaction open.
     session.rollback()
+
+    # The database refused the value, and it refused it as invalid data.
+    # The exact SQLSTATE inside the data-exception class depends on the
+    # pgvector version, and both spellings are the same rejection of the
+    # same value:
+    #
+    #   * pgvector < 0.7 parses the element and then rejects the
+    #     resulting infinity -- a plain data exception, 22000,
+    #     "infinite value not allowed in vector";
+    #   * pgvector >= 0.7 detects the out-of-range literal while parsing
+    #     and reports a numeric value out of range -- 22003,
+    #     '"1e+300" is out of range for type vector'.
+    #
+    # So the contract is asserted on the exception class and on the
+    # code, never on the message text, which is version-specific.
+    orig = getattr(excinfo.value, "orig", None)
+    assert orig is not None, "the database error must be preserved as the cause"
+    sqlstate = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
+    assert sqlstate in {"22000", "22003"}, (
+        f"expected a data-exception SQLSTATE (22000 or 22003), got {sqlstate!r}: {orig}"
+    )
 
     model_name, jsonb_text, typed_text, _dims, _legacy = _stored(session, row_id)
     assert json.loads(jsonb_text) == [0.1, 0.2, 0.3], "the JSONB vector must be untouched"

@@ -430,7 +430,7 @@ that failure does and does not mean.
 | `remaining_typed_null_rows` | **The authoritative number**: the typed-NULL rows of the tenant and the active profile, re-counted in the database *after* the last commit. |
 | `outcome` | `dry_run`, `complete`, `bounded`, `incomplete` or `failed`. |
 | `stop_reason` | Why the loop ended (`limit_reached`, `no_convertible_rows_remain`, `no_progress_rows_locked`, `transaction_error`, …). |
-| `requested_scope_complete` | Whether the run finished its own scope without an error and without a stall. |
+| `requested_scope_complete` | Whether the requested row-processing scope was completed. This is a work-progress flag, not the overall run outcome: a final checkpoint or post-processing failure can leave this field true while `outcome` is `failed`. Use `outcome` and `error` to determine whether the overall run succeeded. |
 | `tenant_fully_converted` | Whether **Stage B would serve this tenant with the exact SQL path** — that is, `readiness.retrieval_path == "sql_exact"`. It is *not* `remaining_typed_null_rows == 0`: an empty tenant and a tenant whose embeddings all belong to another vector space have no typed-NULL row either, and neither of them is served by `sql_exact`. |
 
 > `outcome` and `tenant_fully_converted` answer different questions.

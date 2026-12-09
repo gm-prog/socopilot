@@ -2,8 +2,8 @@
 
 **Base:** `70f96ed53ea680641152bad76cc86498d5b45db4` (Stage A / PR #22, merged)
 **Target:** `fix/enrichment-outbox-recovery-20261108` (unchanged by this stage)
-**Head of this pull request:** `647a8a25b8d5d6182800b7354505901f39501438`
-**Hosted CI of that head:** run **`48367247385`** (run number **98**) — **success**
+**Head of this pull request:** `a976608c03b95b60aecbc57297ce84c0110e0eed`
+**Hosted CI of that head:** run **`48368377969`** (run number **99**) — **success**
 **The head the measurements were made on:** `c496843006289f77c5b0841d7bb4029d6b03f560`
 **Hosted CI of that head:** run **`48364380905`** (run number **95**) — **success**
 
@@ -280,8 +280,8 @@ In short:
   three forms of the inner sub-select are within the noise of each
   other in an *interleaved* measurement — and it is a structural
   guarantee that the planner may not pull the sub-select up.
-* the **hosted CI run of this pull request**: run **`48367247385`** (run
-  number **98**) of the head **`647a8a2`** is **success**: the job
+* the **hosted CI run of this pull request**: run **`48368377969`** (run
+  number **99**) of the head **`a976608`** is **success**: the job
   `Backend tests (3.12)` succeeded, and the fail-closed Stage B gate
   reports **`30 passed; skipped=0; collected=30`** — the whole suite
   **ran** on the hosted service, and no test was skipped. The head the
@@ -298,7 +298,8 @@ In short:
   | 95 | `48364380905` | `c496843006289f77c5b0841d7bb4029d6b03f560` | success |
   | 96 | `48365811644` | `b1e31f0010c4732e4d5692ab984820ed0b378623` | success |
   | 97 | `48367042915` | `08c6a258d175ed1ed7f239844ff369d60b295f43` | success |
-  | **98** | **`48367247385`** | **`647a8a25b8d5d6182800b7354505901f39501438`** | **success** |
+  | 98 | `48367247385` | `647a8a25b8d5d6182800b7354505901f39501438` | success |
+  | **99** | **`48368377969`** | **`a976608c03b95b60aecbc57297ce84c0110e0eed`** | **success** |
 
   Run #92 carries the implementation correction; runs #93 and #94 are the
   **two documentation-only commits** on top of it; run #95 carries the

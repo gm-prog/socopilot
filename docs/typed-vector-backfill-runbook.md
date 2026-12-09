@@ -420,7 +420,7 @@ that failure does and does not mean.
 | `scope` | Tenant, the complete active profile (id, provider, model, dimensions, prefix policy, input bound), batch size, limit, report path, resume source, full-retry flag. |
 | `estimate.initial_typed_null_rows` | The number of typed-NULL rows of the tenant **and** the active profile when the run started. This is the size of the job. |
 | `estimate.initial_typed_null_rows_excluding_prior_rejections` | The same number without the rows a resumed run excludes. |
-| `batches[]` | One entry per batch: `planned`, `converted`, `rejected`, `conflicts`, `reason_counts`, timings, and the number of excluded rows at that point. |
+| `batches[]` | One entry per committed batch: `planned`, `converted`, `rejected`, `conflicts`, `reason_counts`, timings, and the number of excluded rows at that point. |
 | `totals` | `batches`, `rows_examined`, `rows_converted`, `rows_rejected`, `rows_conflicted`, `excluded_row_ids`. |
 | `rejections[]` | The rows that were **not** converted because their stored value is malformed, with the reason code, the observed/expected dimensions and a safe detail. Capped at `--max-report-entries`. |
 | `conflicts[]` | The rows whose conditional update matched nothing — somebody else wrote them, or their tenant/profile/source changed after they were selected. The backfill did not touch them. Capped at `--max-report-entries`. |

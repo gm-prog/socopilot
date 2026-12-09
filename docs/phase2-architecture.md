@@ -32,7 +32,34 @@ extraction, session lifecycle and commit) and
 |-------|------|
 | PostgreSQL | System of record (alerts, IOCs, enrichment, DLQ) |
 | OpenSearch | Optional search index (graceful fallback) |
-| alert_embeddings | Semantic foundation (PG JSONB vectors) |
+| alert_embeddings | Semantic foundation: the JSONB `vector` column is the **canonical** stored representation; the nullable typed `embedding_v` column (pgvector) is a **second representation of the same numbers**, written in the same statement as the JSONB one |
+
+## Semantic search
+
+`alert_embeddings` stores every embedding twice: the JSONB `vector` column
+and the typed `embedding_v` column. The typed column is **additive** — it
+was added by the migration `d4e7b1a92c58` without touching a single row,
+and it is nullable, so a row that has not been converted yet is simply not
+visible to a typed reader.
+
+The retrieval path is decided per tenant by the readiness of the tenant
+(`backend/app/vector/exact.py`, `backend/app/api/v1/search.py`):
+
+| State of the tenant | Path |
+|---|---|
+| holds no embedding at all | `no_matches` |
+| holds embeddings of another vector space | `index_not_ready` (HTTP 409) |
+| holds a current-profile row without its typed vector | `legacy_jsonb` — the complete legacy path serves the result |
+| fully converted | `sql_exact` — PostgreSQL ranks the tenant's typed vectors |
+
+A tenant is never served by a mixture of the two paths.
+
+The conversion of the existing rows is an **operator step**, not a
+migration and not an API request:
+`backend/scripts/backfill_typed_vectors.py`, described in
+[typed-vector-backfill-runbook.md](typed-vector-backfill-runbook.md). It
+converts the numbers that are already stored — it never calls an embedding
+provider and never re-embeds.
 
 ## Replay
 

@@ -127,7 +127,16 @@ class VectorStore:
         or neither is.  A failure of the typed write aborts the statement
         and therefore the whole upsert -- the JSONB column is never left
         updated while the typed representation is stale.
+
+        When ``profile`` is given, ``model_name`` must be exactly
+        ``profile.profile_id``.  The stored ``model_name`` is the identity
+        a reader compares the stored vector against; a mismatch would
+        publish a vector of one vector space under the identity of
+        another, which is the very defect the profile identity exists to
+        prevent.  The check happens before anything is written, so a
+        mismatch cannot modify an existing row.
         """
+        _validate_profile_identity(model_name, profile)
         _validate_vector(vector, profile)
 
         existing = session.execute(
@@ -194,6 +203,30 @@ class VectorStore:
         ).scalars()
         scored = score_candidates(rows, query_vector, query_profile_id)
         return scored[:limit]
+
+
+def _validate_profile_identity(model_name: str, profile=None) -> None:
+    """Refuse a model name that is not the identity of the profile.
+
+    ``model_name`` is what a reader of the stored row compares against
+    the identity of the query it wants to score.  It therefore has to be
+    the *exact* identity of the vector space the vector belongs to -- a
+    different provider, a different model tag, a different dimension or
+    a different preprocessing all describe a different space, and a
+    vector of one space must never be published under the identity of
+    another.
+
+    The check fails closed and happens before the first write, so a
+    mismatch can neither create a row nor modify an existing one.
+    """
+    if profile is None:
+        return
+    if model_name != profile.profile_id:
+        raise ValueError(
+            "refusing embedding upsert: the model name "
+            f"{model_name!r} is not the identity of the profile "
+            f"{profile.profile_id!r}"
+        )
 
 
 def _validate_vector(vector, profile=None) -> None:

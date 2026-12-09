@@ -37,6 +37,10 @@ What this module guarantees
   never aborts the batch: the conversion of every row runs inside its own
   savepoint, so a failing conversion is rolled back on its own and the
   rest of the batch continues.
+* **No starvation** -- a row a previous run rejected is excluded from the
+  *selection* of a continuation run, before ``LIMIT`` and before the row
+  lock.  A permanently malformed row therefore cannot occupy a batch
+  slot on every run and cannot starve the valid rows behind it.
 
 The conditional update
 -----------------------
@@ -99,7 +103,8 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import ARRAY, TEXT
 from sqlalchemy.orm import Session
 
 from app.services.embedding import (
@@ -219,10 +224,6 @@ class BackfillRejection:
     detail: str
     observed_dims: int | None = None
     expected_dims: int | None = None
-    #: True when an earlier run already reported this row with this
-    #: reason.  The row is still unconverted -- it is simply not a *new*
-    #: rejection, so it is not counted again.
-    previously_reported: bool = False
 
     @property
     def is_malformed(self) -> bool:
@@ -238,7 +239,6 @@ class BackfillRejection:
             "detail": self.detail,
             "observed_dims": self.observed_dims,
             "expected_dims": self.expected_dims,
-            "previously_reported": self.previously_reported,
         }
 
 
@@ -262,23 +262,20 @@ class BackfillReport:
         return tuple(r for r in self.rejections if r.is_malformed)
 
     @property
-    def new_rejections(self) -> tuple[BackfillRejection, ...]:
-        """The rejections an earlier run did not report yet."""
-        return tuple(r for r in self.rejections if not r.previously_reported)
-
-    @property
     def source_conflicts(self) -> tuple[BackfillRejection, ...]:
         return tuple(r for r in self.rejections if r.reason == REASON_SOURCE_CHANGED)
 
     def reason_counts(self) -> dict[str, int]:
-        """How many *new* rejections there were, per reason.
+        """How many rejections there were, per reason.
 
-        A row an earlier run already reported is not counted again: a
-        resumed run must not look like a run that keeps finding new
-        defects.
+        Every rejection in the report is a row *this* run examined: a row
+        the caller excluded is not selected at all, so it is neither
+        counted nor reported here.  The durable inventory of every known
+        defect is therefore the accumulated set of the reports of all
+        runs, not the report of one run.
         """
         counts: dict[str, int] = {}
-        for rejection in self.new_rejections:
+        for rejection in self.rejections:
             counts[rejection.reason] = counts.get(rejection.reason, 0) + 1
         return counts
 
@@ -352,6 +349,22 @@ class VectorVerdict:
     expected_dims: int | None = None
 
 
+def _as_float(value: float) -> float | None:
+    """The value as a float, or ``None`` when it does not fit into one.
+
+    An ``int`` is accepted as well (the numeric tower of PEP 484), and a
+    JSON integer is unbounded: ``float(10 ** 400)`` raises
+    ``OverflowError``.  The classification must never raise -- a single
+    absurd component would otherwise abort the whole batch -- so the
+    overflow is reported as "this value has no float representation"
+    and the caller turns it into a rejection with a reason.
+    """
+    try:
+        return float(value)
+    except (OverflowError, ValueError):
+        return None
+
+
 def classify_vector(raw: Any, expected_dims: int | None) -> VectorVerdict:
     """Validate one stored JSONB value against the expected dimension.
 
@@ -400,7 +413,21 @@ def classify_vector(raw: Any, expected_dims: int | None) -> VectorVerdict:
                 observed,
                 expected_dims,
             )
-        number = float(item)
+        number = _as_float(item)
+        if number is None:
+            # A JSON integer can be arbitrarily large: ``float()`` raises
+            # ``OverflowError`` for one that does not fit into a float64.
+            # The value is finite -- it is simply far outside the range
+            # of the float32 the vector storage keeps -- so it belongs to
+            # the float32 overflow taxonomy and not to the non-finite
+            # one.  It is rejected, never clamped and never truncated.
+            return VectorVerdict(
+                False,
+                REASON_FLOAT32_OVERFLOW,
+                f"component {index} is outside the range of the stored float32",
+                observed,
+                expected_dims,
+            )
         if not math.isfinite(number):
             return VectorVerdict(
                 False,
@@ -479,8 +506,34 @@ _SELECT_SQL_TEMPLATE = """
      LIMIT :batch_size
 """
 
+#: The exclusion is part of the ``WHERE`` clause, so it is applied
+#: **before** ``LIMIT`` and before the row lock.  A rejected row that a
+#: previous run already reported therefore never consumes a batch slot
+#: and can never starve a valid row that sits behind it.
+#:
+#: The ids are passed as one array parameter and cast in SQL, so the
+#: statement stays the same size however many rows are excluded and the
+#: exclusion works with a synchronous and an asynchronous driver alike.
+_EXCLUDE_CLAUSE = "AND NOT (e.id = ANY(CAST(:exclude_ids AS uuid[])))"
 
-def _filters(profile_id: str | None, tenant_id: UUID | None) -> tuple[str, dict[str, Any]]:
+
+def _statement(sql_text: str, params: dict[str, Any]):
+    """The statement, with the exclusion parameter typed.
+
+    The parameter only exists when the exclusion clause is part of the
+    statement, so it is only bound then.
+    """
+    sql = text(sql_text)
+    if "exclude_ids" in params:
+        sql = sql.bindparams(bindparam("exclude_ids", type_=ARRAY(TEXT), value=[]))
+    return sql
+
+
+def _filters(
+    profile_id: str | None,
+    tenant_id: UUID | None,
+    exclude_ids: Iterable[UUID] = (),
+) -> tuple[str, dict[str, Any]]:
     clauses: list[str] = []
     params: dict[str, Any] = {}
     if profile_id is not None:
@@ -489,6 +542,10 @@ def _filters(profile_id: str | None, tenant_id: UUID | None) -> tuple[str, dict[
     if tenant_id is not None:
         clauses.append("AND e.tenant_id = :tenant_id")
         params["tenant_id"] = str(tenant_id)
+    excluded = [str(row_id) for row_id in exclude_ids]
+    if excluded:
+        clauses.append(_EXCLUDE_CLAUSE)
+        params["exclude_ids"] = excluded
     return ("\n".join(clauses), params)
 
 
@@ -497,15 +554,19 @@ def count_backfill_targets(
     *,
     profile_id: str | None = None,
     tenant_id: UUID | None = None,
+    exclude_ids: Iterable[UUID] = (),
 ) -> int:
     """The number of rows the backfill would select.
 
     A ``count(*)`` in the database, not a materialization of every row:
     the estimate of a dry run must not load the whole population into the
     memory of the process.
+
+    ``exclude_ids`` are the rows the run would not examine; the estimate
+    therefore describes exactly the set the run itself works on.
     """
-    extra, params = _filters(profile_id, tenant_id)
-    sql = text(_COUNT_SQL_TEMPLATE.format(extra=extra))
+    extra, params = _filters(profile_id, tenant_id, exclude_ids)
+    sql = _statement(_COUNT_SQL_TEMPLATE.format(extra=extra), params)
     return int(session.execute(sql, params).scalar_one())
 
 
@@ -516,6 +577,7 @@ def select_backfill_rows(
     tenant_id: UUID | None = None,
     batch_size: int = 100,
     for_update: bool = True,
+    exclude_ids: Iterable[UUID] = (),
 ) -> list[BackfillCandidate]:
     """Select the rows whose typed column is still NULL.
 
@@ -524,16 +586,23 @@ def select_backfill_rows(
     rows are locked with ``FOR UPDATE SKIP LOCKED``: two concurrent runs
     never process the same row, and a row that a writer holds locked is
     skipped rather than waited for.
+
+    ``exclude_ids`` are rows the caller does not want examined in this
+    run (typically the rows a previous run already rejected).  They are
+    excluded **in the selection** -- before ``LIMIT`` and before the row
+    lock -- so they do not consume a batch slot, they are not locked, and
+    they cannot starve the rows behind them.
     """
     if batch_size <= 0:
         raise ValueError("the batch size must be positive")
-    extra, params = _filters(profile_id, tenant_id)
+    extra, params = _filters(profile_id, tenant_id, exclude_ids)
     params["batch_size"] = batch_size
-    sql = text(
+    sql = _statement(
         _SELECT_SQL_TEMPLATE.format(
             extra=extra,
             lock="FOR UPDATE SKIP LOCKED" if for_update else "",
-        )
+        ),
+        params,
     )
     rows = session.execute(sql, params).all()
     return [
@@ -546,6 +615,24 @@ def select_backfill_rows(
         )
         for row in rows
     ]
+
+
+def _classify(raw: Any, expected_dims: int | None) -> VectorVerdict:
+    """Classify one stored value, never raising.
+
+    The classification of a row must not be able to abort the batch: an
+    unexpected error inside it is turned into a rejection with the
+    ``conversion_failed`` reason, so the remaining rows of the batch are
+    still processed.
+    """
+    try:
+        return classify_vector(raw, expected_dims)
+    except Exception as exc:  # noqa: BLE001 - one row must never abort a batch
+        return VectorVerdict(
+            False,
+            REASON_CONVERSION_FAILED,
+            f"{type(exc).__name__}: {exc}".split("\n")[0][:500],
+        )
 
 
 def convert_backfill_row(
@@ -568,7 +655,7 @@ def convert_backfill_row(
         )
         return "rejected", verdict
 
-    verdict = classify_vector(raw, expected_dims)
+    verdict = _classify(raw, expected_dims)
     if not verdict.ok:
         return "rejected", verdict
 
@@ -585,7 +672,7 @@ def convert_backfill_row(
                     "source": candidate.vector_text,
                 },
             )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - one row must never abort a batch
         return "rejected", VectorVerdict(
             False,
             REASON_CONVERSION_FAILED,
@@ -616,20 +703,50 @@ def backfill_batch(
     """Convert one bounded batch of rows.
 
     ``exclude`` holds ``(alert_embeddings_id, reason)`` pairs of rows that
-    a previous run already reported: a rejected row stays NULL, so it
-    would be selected again on the next run.  Excluding the pairs a
-    previous run reported lets a caller resume "until nothing new is
-    reported" instead of re-reporting the same rows forever.
+    a previous run already reported and that this continuation run must
+    not examine again.
+
+    The exclusion happens **in the selection**, before ``LIMIT`` and
+    before the row lock.  That is the whole point of it: a rejected row
+    stays NULL, so without the exclusion it would be selected again on
+    every run, consume a batch slot every time, and starve the valid
+    rows that sit behind it in the deterministic order.  Excluded rows
+    are therefore not selected, not locked, not counted and not reported
+    again -- they simply are not part of this run.
+
+    The pair carries the reason as well as the id so that a caller can
+    build the exclusion list straight from a previous report::
+
+        exclude = [(r.alert_embeddings_id, r.reason) for r in previous.rejections]
+
+    How a later full retry reconsiders a repaired row
+    ---------------------------------------------------
+    The exclusion is **run-scoped**, not a property of the row.  Nothing
+    is written to the database about a rejection: a rejected row keeps
+    ``embedding_v IS NULL`` and its original source, so the backfill can
+    always look at it again.  A later run that passes **no** exclusions
+    -- a full retry -- therefore selects every typed-NULL row again, the
+    previously rejected ones included:
+
+    * if the source data was repaired, the row validates now and is
+      converted;
+    * if it was not, the row is rejected again with the *same* reason, so
+      a caller that compares the reason with the one it recorded can see
+      that nothing changed.
+
+    The same holds inside a continuation run: the moment the caller stops
+    excluding a row, the row is selected again.
 
     The transaction belongs to the caller: the module never commits.
     """
+    excluded_ids = [row_id for row_id, _reason in exclude]
     candidates = select_backfill_rows(
         session,
         profile_id=profile_id,
         tenant_id=tenant_id,
         batch_size=batch_size,
+        exclude_ids=excluded_ids,
     )
-    excluded = {(str(row_id), reason) for row_id, reason in exclude}
 
     converted = 0
     rejected = 0
@@ -641,7 +758,6 @@ def backfill_batch(
         if outcome == "converted":
             converted += 1
             continue
-        already_reported = (str(candidate.id), verdict.reason or "") in excluded
         rejection = BackfillRejection(
             alert_embeddings_id=candidate.id,
             tenant_id=candidate.tenant_id,
@@ -651,7 +767,6 @@ def backfill_batch(
             detail=verdict.detail,
             observed_dims=verdict.observed_dims,
             expected_dims=verdict.expected_dims,
-            previously_reported=already_reported,
         )
         if outcome == "conflict":
             conflicts += 1

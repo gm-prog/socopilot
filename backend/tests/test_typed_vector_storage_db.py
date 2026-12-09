@@ -24,7 +24,7 @@ import os
 import sys
 import threading
 from datetime import UTC, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -120,17 +120,20 @@ def _vector(dimensions: int, seed: float = 0.5):
     return [seed + index / 1000.0 for index in range(dimensions)]
 
 
-def _insert_raw_embedding(session, *, tenant_id, alert_id, model_name, raw_jsonb):
+def _insert_raw_embedding(session, *, tenant_id, alert_id, model_name, raw_jsonb, row_id=None):
     """Insert an embedding row directly, bypassing every validation.
 
     This is how a malformed row is created: the JSONB column accepts
     anything, and the point of the backfill is to cope with what is
     actually stored.  The value is serialised as JSON, so a Python string
     becomes a JSON *string* -- a stored value that is not an array.
+
+    ``row_id`` may be given to control the row's position in the
+    deterministic ``(tenant_id, id)`` order of the selection.
     """
     from sqlalchemy import text
 
-    row_id = uuid4()
+    row_id = row_id or uuid4()
     session.execute(
         text(
             """
@@ -149,6 +152,17 @@ def _insert_raw_embedding(session, *, tenant_id, alert_id, model_name, raw_jsonb
     )
     session.commit()
     return row_id
+
+
+def _ordered_ids(count: int, start: int = 1):
+    """Row ids whose ``(tenant_id, id)`` order is exactly the given order.
+
+    The selection is ordered by ``(tenant_id, id)`` and the id is a UUID,
+    so a random id would land at a random position.  These ids are
+    ``UUID(int=n)``: their sort order is their numeric order, which lets
+    a test put a row at a known position in the selection.
+    """
+    return [UUID(int=start + offset) for offset in range(count)]
 
 
 def _stored(session, row_id):
@@ -520,6 +534,130 @@ def test_a_typed_write_failure_rolls_the_whole_upsert_back(session, tenant):
     assert model_name == profile.profile_id
 
 
+def test_the_upsert_accepts_a_matching_profile_identity(session, tenant):
+    """The stored identity and the profile are the same identity."""
+    from app.vector.store import VectorStore
+
+    tenant_id, alert_id = tenant
+    profile = _profile(3)
+    VectorStore().upsert(
+        session,
+        tenant_id=tenant_id,
+        alert_id=alert_id,
+        model_name=profile.profile_id,
+        vector=[0.1, 0.2, 0.3],
+        profile=profile,
+    )
+    session.commit()
+
+    model_name, jsonb_text, typed_text, dims, _legacy = _stored(session, _row_id(session, alert_id))
+    assert model_name == profile.profile_id
+    assert json.loads(jsonb_text) == [0.1, 0.2, 0.3]
+    assert [round(float(v), 6) for v in json.loads(typed_text)] == [0.1, 0.2, 0.3]
+    assert dims == 3
+
+
+def test_the_upsert_refuses_a_mismatched_profile_identity(session, tenant):
+    """A vector must not be published under the identity of another space."""
+    from app.vector.store import VectorStore
+
+    tenant_id, alert_id = tenant
+    profile = _profile(3)
+    other = _profile(3, model="custom-e5-other")
+    assert other.profile_id != profile.profile_id
+
+    with pytest.raises(ValueError, match="not the identity of the profile"):
+        VectorStore().upsert(
+            session,
+            tenant_id=tenant_id,
+            alert_id=alert_id,
+            model_name=other.profile_id,
+            vector=[0.1, 0.2, 0.3],
+            profile=profile,
+        )
+    session.rollback()
+    # Nothing was created.
+    assert session.query(_embedding_model()).filter_by(alert_id=alert_id).count() == 0
+
+
+def test_a_mismatched_identity_does_not_modify_an_existing_row(session, tenant):
+    """The identity is checked before the first write."""
+    from app.vector.store import VectorStore
+
+    tenant_id, alert_id = tenant
+    profile = _profile(3)
+    other = _profile(3, model="custom-e5-other")
+    store = VectorStore()
+
+    store.upsert(
+        session,
+        tenant_id=tenant_id,
+        alert_id=alert_id,
+        model_name=profile.profile_id,
+        vector=[0.1, 0.2, 0.3],
+        profile=profile,
+    )
+    session.commit()
+    row_id = _row_id(session, alert_id)
+
+    with pytest.raises(ValueError, match="not the identity of the profile"):
+        store.upsert(
+            session,
+            tenant_id=tenant_id,
+            alert_id=alert_id,
+            model_name=other.profile_id,
+            vector=[0.9, 0.9, 0.9],
+            profile=profile,
+        )
+    session.rollback()
+
+    # Neither the JSONB vector nor the typed vector changed.
+    model_name, jsonb_text, typed_text, dims, _legacy = _stored(session, row_id)
+    assert model_name == profile.profile_id
+    assert json.loads(jsonb_text) == [0.1, 0.2, 0.3]
+    assert [round(float(v), 6) for v in json.loads(typed_text)] == [0.1, 0.2, 0.3]
+    assert dims == 3
+
+
+def test_the_cross_tenant_guard_is_unchanged_by_the_identity_check(session, tenant):
+    """A cross-tenant upsert still fails with the cross-tenant error."""
+    from app.vector.store import VectorStore
+
+    tenant_id, alert_id = tenant
+    profile = _profile(3)
+    store = VectorStore()
+    store.upsert(
+        session,
+        tenant_id=tenant_id,
+        alert_id=alert_id,
+        model_name=profile.profile_id,
+        vector=[0.1, 0.2, 0.3],
+        profile=profile,
+    )
+    session.commit()
+
+    other_tenant = uuid4()
+    with pytest.raises(ValueError, match="another tenant"):
+        store.upsert(
+            session,
+            tenant_id=other_tenant,
+            alert_id=alert_id,
+            # The identity MATCHES the profile here: the refusal must
+            # come from the cross-tenant guard, not from the identity
+            # check.
+            model_name=profile.profile_id,
+            vector=[0.9, 0.9, 0.9],
+            profile=profile,
+        )
+    session.rollback()
+
+    row_id = _row_id(session, alert_id)
+    model_name, jsonb_text, typed_text, _dims, _legacy = _stored(session, row_id)
+    assert model_name == profile.profile_id
+    assert json.loads(jsonb_text) == [0.1, 0.2, 0.3]
+    assert [round(float(v), 6) for v in json.loads(typed_text)] == [0.1, 0.2, 0.3]
+
+
 def test_the_cross_tenant_guard_is_preserved(session, tenant):
     from app.vector.store import VectorStore
 
@@ -785,7 +923,9 @@ def test_the_backfill_is_bounded_and_deterministic(session, tenant):
 
     # The order is deterministic: (tenant_id, id).
     again = select_backfill_rows(session, tenant_id=tenant_id, batch_size=10)
-    assert [c.id for c in again] == sorted(c.id for c in again) or True
+    assert [(c.tenant_id, c.id) for c in again] == sorted(
+        (c.tenant_id, c.id) for c in again
+    )
     ordered = select_backfill_rows(session, tenant_id=tenant_id, batch_size=10)
     assert [c.id for c in ordered] == [c.id for c in again]
 
@@ -796,6 +936,150 @@ def test_the_backfill_is_bounded_and_deterministic(session, tenant):
 
     remaining = select_backfill_rows(session, tenant_id=tenant_id, batch_size=10)
     assert len(remaining) == 3
+
+
+def test_excluded_rejected_rows_do_not_consume_batch_slots(session, tenant):
+    """A continuation run must not re-select the rows it already rejected.
+
+    Without the exclusion in the *selection*, a permanently malformed row
+    is picked up by every run, occupies a batch slot every time and
+    starves the valid rows behind it in the deterministic order.  The
+    batch limit would then be spent on rows that can never be
+    converted.
+    """
+    from app.services.vector_backfill import backfill_batch, select_backfill_rows
+
+    tenant_id, _alert_id = tenant
+    profile = _profile(3)
+
+    # Five malformed rows first, four valid rows after them -- more
+    # malformed rows than the batch size.
+    ids = _ordered_ids(9)
+    malformed_ids = ids[:5]
+    valid_ids = ids[5:]
+    for row_id in malformed_ids:
+        alert_id = _make_alert(session, tenant_id)
+        _insert_raw_embedding(
+            session,
+            tenant_id=tenant_id,
+            alert_id=alert_id,
+            model_name=profile.profile_id,
+            raw_jsonb={"not": "an array"},
+            row_id=row_id,
+        )
+    for row_id in valid_ids:
+        alert_id = _make_alert(session, tenant_id)
+        _insert_raw_embedding(
+            session,
+            tenant_id=tenant_id,
+            alert_id=alert_id,
+            model_name=profile.profile_id,
+            raw_jsonb=[0.1, 0.2, 0.3],
+            row_id=row_id,
+        )
+
+    # The selection really is in the intended order.
+    selected = select_backfill_rows(session, tenant_id=tenant_id, batch_size=100)
+    assert [c.id for c in selected] == ids, [c.id for c in selected]
+
+    # Run 1: the batch is filled with malformed rows only.
+    first = backfill_batch(session, tenant_id=tenant_id, batch_size=3)
+    session.commit()
+    assert first.planned == 3
+    assert first.converted == 0
+    assert first.rejected == 3
+    first_rejections = [(r.alert_embeddings_id, r.reason) for r in first.rejections]
+    assert {row_id for row_id, _reason in first_rejections} == set(malformed_ids[:3])
+    assert {reason for _row_id, reason in first_rejections} == {"not_a_json_array"}
+
+    # Run 2: the same rows are excluded.  They must NOT be selected
+    # again -- the batch slots must go to rows that have not been
+    # examined yet, so the valid rows behind them become reachable.
+    second = backfill_batch(
+        session,
+        tenant_id=tenant_id,
+        batch_size=3,
+        exclude=first_rejections,
+    )
+    session.commit()
+    assert second.planned == 3, "the excluded rows consumed the batch slots"
+    assert second.converted == 1, "the valid row behind the rejected ones was starved"
+    assert second.rejected == 2
+    second_rejections = [(r.alert_embeddings_id, r.reason) for r in second.rejections]
+    assert not ({row_id for row_id, _r in second_rejections} & set(malformed_ids[:3])), (
+        "a previously rejected row was selected again"
+    )
+
+    # The first valid row is converted.
+    assert _stored(session, valid_ids[0])[2] is not None
+    # The excluded rows are still NULL and untouched.
+    for row_id in malformed_ids[:3]:
+        assert _stored(session, row_id)[2] is None
+
+    # Repeated continuation makes progress and terminates.
+    known = list(first_rejections) + list(second_rejections)
+    converted = second.converted
+    for _ in range(10):
+        report = backfill_batch(
+            session, tenant_id=tenant_id, batch_size=3, exclude=known
+        )
+        session.commit()
+        converted += report.converted
+        known.extend((r.alert_embeddings_id, r.reason) for r in report.rejections)
+        if report.planned == 0:
+            break
+    assert converted == 4, converted
+    assert report.planned == 0, "the continuation did not terminate"
+    # Every valid row was converted, every malformed row stayed NULL.
+    for row_id in valid_ids:
+        assert _stored(session, row_id)[2] is not None
+    for row_id in malformed_ids:
+        assert _stored(session, row_id)[2] is None
+
+
+def test_a_full_retry_reconsiders_a_repaired_row(session, tenant):
+    """A later run without exclusions looks at a repaired row again.
+
+    The exclusion is run-scoped, not a property of the row: a rejected
+    row keeps its NULL typed column and its original source, so a run
+    that excludes nothing selects it again -- and converts it once the
+    source has been repaired.
+    """
+    from sqlalchemy import text
+
+    from app.services.vector_backfill import backfill_batch
+
+    tenant_id, _alert_id = tenant
+    profile = _profile(3)
+    alert_id = _make_alert(session, tenant_id)
+    row_id = _insert_raw_embedding(
+        session,
+        tenant_id=tenant_id,
+        alert_id=alert_id,
+        model_name=profile.profile_id,
+        raw_jsonb={"not": "an array"},
+    )
+
+    first = backfill_batch(session, tenant_id=tenant_id, batch_size=10)
+    session.commit()
+    assert first.rejected == 1
+    assert first.rejections[0].reason == "not_a_json_array"
+    assert _stored(session, row_id)[2] is None
+
+    # The source is repaired.
+    session.execute(
+        text("UPDATE alert_embeddings SET vector = CAST(:v AS jsonb) WHERE id = :id"),
+        {"v": json.dumps([0.1, 0.2, 0.3]), "id": str(row_id)},
+    )
+    session.commit()
+
+    # A full retry -- no exclusions -- converts the repaired row.
+    retry = backfill_batch(session, tenant_id=tenant_id, batch_size=10)
+    session.commit()
+    assert retry.planned == 1
+    assert retry.converted == 1
+    assert retry.rejected == 0
+    assert _stored(session, row_id)[2] is not None
 
 
 def test_the_backfill_resumes_after_an_interruption_and_is_idempotent(session, tenant):
@@ -828,6 +1112,52 @@ def test_the_backfill_resumes_after_an_interruption_and_is_idempotent(session, t
     assert again.planned == 0
     assert again.converted == 0
     assert again.rejected == 0
+
+
+def test_a_huge_json_integer_is_rejected_and_does_not_abort_the_batch(session, tenant):
+    """A JSON integer that no float can hold must not abort the batch.
+
+    A JSON integer is unbounded: ``float(10 ** 400)`` raises
+    ``OverflowError``.  Before the fix that exception escaped the
+    classification, so it aborted the whole batch -- every valid row
+    behind it stayed unconverted.
+    """
+    from app.services.vector_backfill import backfill_batch
+
+    tenant_id, _alert_id = tenant
+    profile = _profile(3)
+
+    huge_alert = _make_alert(session, tenant_id)
+    huge_id = _insert_raw_embedding(
+        session,
+        tenant_id=tenant_id,
+        alert_id=huge_alert,
+        model_name=profile.profile_id,
+        raw_jsonb=[10**400, 0.2, 0.3],
+    )
+    valid_alert = _make_alert(session, tenant_id)
+    valid_id = _insert_raw_embedding(
+        session,
+        tenant_id=tenant_id,
+        alert_id=valid_alert,
+        model_name=profile.profile_id,
+        raw_jsonb=[0.1, 0.2, 0.3],
+    )
+
+    report = backfill_batch(session, tenant_id=tenant_id, batch_size=100)
+    session.commit()
+
+    # The absurd component is recorded with a reason, not with a crash.
+    assert report.rejected == 1
+    assert report.rejections[0].alert_embeddings_id == huge_id
+    assert report.rejections[0].reason == "float32_overflow"
+    # The valid row of the same batch was still converted.
+    assert report.converted == 1
+    assert report.planned == 2
+    assert _stored(session, valid_id)[2] is not None
+    # The malformed row stays NULL and is not clamped or truncated.
+    assert _stored(session, huge_id)[2] is None
+    assert json.loads(_stored(session, huge_id)[1])[0] == 10**400
 
 
 def test_malformed_rows_are_recorded_and_not_converted(session, tenant):
@@ -993,7 +1323,12 @@ def test_the_backfill_can_be_scoped_to_one_profile(session, tenant):
 
 
 def test_a_rejected_row_can_be_excluded_from_the_next_run(session, tenant):
-    from app.services.vector_backfill import backfill_batch
+    """An excluded row is not selected at all -- it is not just hidden.
+
+    The exclusion happens in the selection, before ``LIMIT`` and before
+    the row lock, so the row consumes no batch slot and is not locked.
+    """
+    from app.services.vector_backfill import backfill_batch, select_backfill_rows
 
     tenant_id, _alert_id = tenant
     profile = _profile(3)
@@ -1010,9 +1345,15 @@ def test_a_rejected_row_can_be_excluded_from_the_next_run(session, tenant):
     first = backfill_batch(session, tenant_id=tenant_id, batch_size=100)
     session.commit()
     assert first.rejected == 1
+    assert first.rejections[0].alert_embeddings_id == malformed_id
 
-    # The malformed row is selected again (it is still NULL), but it is
-    # not reported as a new rejection.
+    # The malformed row is still NULL, so without the exclusion it would
+    # be selected again.
+    assert [c.id for c in select_backfill_rows(session, tenant_id=tenant_id, batch_size=100)] == [
+        malformed_id
+    ]
+
+    # With the exclusion it is not selected at all.
     second = backfill_batch(
         session,
         tenant_id=tenant_id,
@@ -1020,9 +1361,14 @@ def test_a_rejected_row_can_be_excluded_from_the_next_run(session, tenant):
         exclude=[(malformed_id, "not_a_json_array")],
     )
     session.commit()
+    assert second.planned == 0
     assert second.converted == 0
-    assert second.rejected == 1
+    assert second.rejected == 0
     assert second.reason_counts().get("not_a_json_array", 0) == 0
+    assert second.rejections == ()
+
+    # The row itself was not touched.
+    assert _stored(session, malformed_id)[2] is None
 
 
 # --------------------------------------------------------------------------

@@ -488,6 +488,68 @@ def test_an_unknown_model_without_explicit_dimensions_is_rejected():
 # ---------------------------------------------------------------------------
 
 
+def test_every_resolvable_profile_round_trips_through_profile_dimension():
+    """The dimension a stored identity declares is read back exactly.
+
+    The backfill (M4.2.2.2) reads the dimension out of the stored
+    ``model_name`` and refuses to convert a vector whose length does not
+    match it.  A profile whose identity cannot be read back would make
+    every one of its rows unconvertible -- so the round trip is locked
+    here for every documented family and a spread of dimensions.
+    """
+    from app.services.embedding import (
+        _KNOWN_MODEL_SPECS,
+        MAX_VECTOR_DIMENSIONS,
+        profile_dimension,
+        resolve_profile,
+    )
+
+    models = list(_KNOWN_MODEL_SPECS) + [
+        "custom-e5",
+        "nomic-embed-text:v1.5",
+        "bge-m3",
+    ]
+    dimensions = [1, 3, 8, 64, 384, 512, 768, 1024, 1536, 4096, MAX_VECTOR_DIMENSIONS]
+    for model in models:
+        for dimension in dimensions:
+            profile = resolve_profile(model, dimension)
+            assert profile_dimension(profile.profile_id) == dimension, profile.profile_id
+
+
+def test_a_stored_identity_that_is_not_ours_declares_no_dimension():
+    """A foreign identity fails closed -- it never guesses a dimension."""
+    from app.services.embedding import profile_dimension
+
+    for foreign in [
+        "",
+        "legacy-unknown-format",
+        "sentence-transformers/all-MiniLM-L6-v2",
+        "ollama:custom-e5:768",
+        "ollama:custom-e5:768:none",
+        "ollama:custom-e5:abc:none:8000",
+        "ollama:custom-e5:768:unknown-policy:8000",
+        "ollama:custom-e5:0:none:8000",
+        "ollama:custom-e5:768:none:0",
+        "ollama:custom-e5:768:none:abc",
+    ]:
+        assert profile_dimension(foreign) is None, foreign
+
+
+def test_a_profile_above_the_storage_limit_is_refused():
+    """The profile contract fails closed above pgvector's 16 000 limit."""
+    from app.services.embedding import (
+        MAX_VECTOR_DIMENSIONS,
+        EmbeddingContractError,
+        resolve_profile,
+    )
+
+    with pytest.raises(EmbeddingContractError, match="exceeds the maximum"):
+        resolve_profile("custom-e5", MAX_VECTOR_DIMENSIONS + 1)
+    assert resolve_profile("custom-e5", MAX_VECTOR_DIMENSIONS).dimensions == (
+        MAX_VECTOR_DIMENSIONS
+    )
+
+
 def test_cosine_similarity_rejects_a_dimension_mismatch():
     """A vector-space incompatibility is not a score of zero."""
     from app.vector.store import _cosine_similarity

@@ -184,6 +184,29 @@ DEFAULT_MAX_INPUT_CHARS = 8000
 #: bounded column ``alert_embeddings.model_name`` (``String(100)``).
 MAX_PROFILE_ID_LENGTH = 100
 
+#: The maximum number of dimensions a stored vector may have (M4.2.2.2).
+#:
+#: The vectors are stored twice: as JSONB in ``alert_embeddings.vector``
+#: and as a pgvector value in ``alert_embeddings.embedding_v``.  The
+#: pgvector type refuses a value with more than 16 000 dimensions
+#: (``vector cannot have more than 16000 dimensions``), so a profile
+#: above that limit could be embedded and written to JSONB but could
+#: never be stored as a typed vector.
+#:
+#: The policy is **fail closed**: such a profile is refused at
+#: resolution time, before a single vector is produced.  The alternative
+#: -- accepting the profile and silently skipping the typed write -- would
+#: leave a row that the JSONB reader can serve and the exact SQL reader
+#: cannot, which is exactly the "looks ready but is not" state this
+#: limit exists to prevent.
+#:
+#: The compatibility change is deliberate and narrow: a deployment
+#: configured with ``EMBEDDING_DIMENSIONS`` above 16 000 used to resolve
+#: a profile and write JSONB-only embeddings.  It now fails closed with
+#: an explicit error instead of producing vectors that cannot be stored
+#: in the typed column.
+MAX_VECTOR_DIMENSIONS = 16000
+
 
 def resolve_profile(
     model: str | None = None,
@@ -222,6 +245,15 @@ def resolve_profile(
         raise EmbeddingContractError(
             f"embedding dimension must be positive, got {resolved_dimensions}"
         )
+    if resolved_dimensions > MAX_VECTOR_DIMENSIONS:
+        # Fail closed (see MAX_VECTOR_DIMENSIONS): a vector of more
+        # dimensions than the storage can hold is not a vector this
+        # deployment may produce, so the profile is refused here rather
+        # than failing later at the database.
+        raise EmbeddingContractError(
+            f"embedding dimension {resolved_dimensions} exceeds the maximum of "
+            f"{MAX_VECTOR_DIMENSIONS} dimensions the vector storage supports"
+        )
 
     profile = EmbeddingProfile(
         provider="ollama",
@@ -246,6 +278,38 @@ def resolve_profile(
 def active_profile() -> EmbeddingProfile:
     """The profile the deployment is configured to use."""
     return resolve_profile()
+
+
+def profile_dimension(profile_id: str) -> int | None:
+    """The dimension a stored profile identity declares, or ``None``.
+
+    The identity is ``provider:model:dimensions:prefix_policy:max_input_chars``
+    and the *model* may itself contain colons (``nomic-embed-text:v1.5``),
+    so the fields are read from the **right**: the last field is the input
+    bound, the one before it the prefix policy (a closed set), and the one
+    before that the dimension.  Reading from the left would be wrong --
+    ``ollama:nomic-embed-text:v1.5:768:...`` has six fields, not five.
+
+    ``None`` means "this identity does not declare a usable dimension",
+    which is the fail-closed answer for a row that was written by
+    something other than this module.
+    """
+    parts = profile_id.split(":")
+    if len(parts) < 5:
+        return None
+    try:
+        max_input_chars = int(parts[-1])
+    except (TypeError, ValueError):
+        return None
+    if parts[-2] not in _PREFIX_POLICIES:
+        return None
+    try:
+        dimensions = int(parts[-3])
+    except (TypeError, ValueError):
+        return None
+    if max_input_chars <= 0 or dimensions <= 0:
+        return None
+    return dimensions
 
 
 def build_embedding_input(

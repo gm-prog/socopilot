@@ -75,6 +75,65 @@ def test_alert_embeddings_single_unique_constraint_without_redundant_index():
     assert "alert_embeddings_alert_id_key" in unique_constraints
 
 
+def test_alert_embeddings_declares_the_unconstrained_typed_vector_column():
+    """M4.2.2.2: the typed column is additive, nullable and unconstrained.
+
+    Three properties are locked here, because each of them is a decision
+    that a later change could silently undo:
+
+    * the column exists and is ``nullable`` -- a row that has not been
+      converted yet stays NULL and is invisible to a typed reader;
+    * it is an *unconstrained* pgvector column -- the embedding dimension
+      is configurable, so a fixed ``vector(768)`` would reject the vectors
+      of a 384- or 1024-dimensional profile;
+    * the JSONB column is untouched -- still JSONB, still NOT NULL, still
+      named ``vector``.
+    """
+    from pgvector.sqlalchemy import Vector
+    from sqlalchemy import String
+
+    table = _metadata().tables["alert_embeddings"]
+    columns = table.columns
+
+    assert "embedding_v" in columns, columns.keys()
+
+    typed = columns["embedding_v"]
+    assert isinstance(typed.type, Vector), type(typed.type)
+    # ``Vector()`` without a dimension: ``dim is None``.  A fixed
+    # dimension would be ``Vector(768)`` and would reject the vectors of
+    # the other supported profiles.
+    assert typed.type.dim is None, typed.type.dim
+    assert typed.nullable is True
+
+    # The canonical JSONB column is unchanged.
+    legacy = columns["vector"]
+    assert legacy.type.__class__.__name__ == "JSONB", legacy.type
+    assert legacy.nullable is False
+    assert isinstance(columns["model_name"].type, String), columns["model_name"].type
+
+
+def test_alert_embeddings_typed_column_carries_no_index():
+    """M4.2.2.2: no index is built on the typed column.
+
+    A composite B-tree and an ANN index are explicitly out of scope for
+    this stage, and pgvector cannot build an ANN index on a column
+    without a fixed dimension anyway.  The test locks the decision so
+    that an index cannot appear unnoticed.
+    """
+    table = _metadata().tables["alert_embeddings"]
+
+    for index in table.indexes:
+        indexed = {column.name for column in index.columns}
+        assert "embedding_v" not in indexed, index.name
+        for column in index.columns:
+            assert column.name != "embedding_v", index.name
+
+
+def test_alert_embeddings_keeps_its_tenant_index():
+    table = _metadata().tables["alert_embeddings"]
+    assert "ix_alert_embeddings_tenant_id" in {i.name for i in table.indexes}
+
+
 def test_tenant_index_names_declared_on_all_drift_affected_tables():
     metadata = _metadata()
     expected = {
@@ -106,9 +165,10 @@ def test_single_migration_head_and_forward_only_link():
     cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["e7c2a91b4d30"], heads
-    rev = script.get_revision("e7c2a91b4d30")
-    assert rev.down_revision == "c3e8b7d40a71"
+    assert heads == ["d4e7b1a92c58"], heads
+    rev = script.get_revision("d4e7b1a92c58")
+    assert rev.down_revision == "e7c2a91b4d30"
+    assert script.get_revision("e7c2a91b4d30").down_revision == "c3e8b7d40a71"
     assert script.get_revision("c3e8b7d40a71").down_revision == "b7e2d4a91c60"
 
 
@@ -169,6 +229,30 @@ def _subprocess_env(database_url: str) -> dict:
     return env
 
 
+def _async_database_url(url: str) -> str:
+    """The same database, addressed through an async driver.
+
+    ``alembic/env.py`` builds an **async** engine
+    (``async_engine_from_config``), so the URL it is given has to name an
+    async driver.  The disposable URL of the test suite is often a
+    synchronous one (the synchronous fixtures use psycopg2), and handing
+    that to Alembic fails with "The asyncio extension requires an async
+    driver to be used".  The conversion only touches the driver name --
+    host, port, credentials and database stay exactly the same.
+    """
+    from sqlalchemy.engine import make_url
+
+    parsed = make_url(url)
+    if parsed.drivername in {
+        "postgresql",
+        "postgres",
+        "postgresql+psycopg2",
+        "postgres+psycopg2",
+    }:
+        parsed = parsed.set(drivername="postgresql+asyncpg")
+    return parsed.render_as_string(hide_password=False)
+
+
 def test_alembic_chain_upgrades_and_check_passes_on_disposable_database():
     database_url = os.environ.get("TEST_DATABASE_URL")
     if not database_url:
@@ -178,11 +262,12 @@ def test_alembic_chain_upgrades_and_check_passes_on_disposable_database():
             "TEST_DATABASE_URL not set; live alembic parity requires a "
             "disposable PostgreSQL (with pgvector) and is not run in CI"
         )
+    async_url = _async_database_url(database_url)
     for args in (["upgrade", "head"], ["check"]):
         result = subprocess.run(
             [sys.executable, "-m", "alembic", *args],
             cwd=BACKEND_DIR,
-            env=_subprocess_env(database_url),
+            env=_subprocess_env(async_url),
             capture_output=True,
             text=True,
             timeout=600,

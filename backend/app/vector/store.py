@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models.alert_embedding import AlertEmbedding
+from app.services.embedding import MAX_VECTOR_DIMENSIONS
 
 
 class VectorSpaceMismatch(ValueError):
@@ -118,6 +119,14 @@ class VectorStore:
         to.  When it is given, the dimension of the vector is validated
         against it, so a vector of another space can never be stored under
         the profile of this one.
+
+        The embedding is written **twice**: as JSONB in ``vector`` and as a
+        pgvector value in ``embedding_v`` (M4.2.2.2).  Both columns are
+        written by the same statement inside the caller's transaction, so
+        the two representations can never disagree: either both are updated
+        or neither is.  A failure of the typed write aborts the statement
+        and therefore the whole upsert -- the JSONB column is never left
+        updated while the typed representation is stale.
         """
         _validate_vector(vector, profile)
 
@@ -131,6 +140,10 @@ class VectorStore:
             existing.vector = vector
             existing.model_name = model_name
             existing.text_source = text_source
+            existing.embedding_v = list(vector)
+            # One flush, one statement: the JSONB and the typed vector are
+            # written together or not at all.
+            session.flush()
             return existing
 
         cross_tenant = session.execute(
@@ -147,6 +160,7 @@ class VectorStore:
             model_name=model_name,
             vector=vector,
             text_source=text_source,
+            embedding_v=list(vector),
         )
         session.add(emb)
         session.flush()
@@ -183,7 +197,17 @@ class VectorStore:
 
 
 def _validate_vector(vector, profile=None) -> None:
-    """Refuse a vector that is not a finite, non-empty numeric vector."""
+    """Refuse a vector that is not a finite, non-empty numeric vector.
+
+    The checks are the ones the typed column needs as well: pgvector
+    stores exactly the numbers that are validated here, so a vector that
+    passes this function can always be written to ``embedding_v``.  The
+    dimension is bounded by ``MAX_VECTOR_DIMENSIONS`` because pgvector
+    refuses a vector with more than 16 000 dimensions -- the check is
+    done here, before the write, so that the failure is a clear
+    ``ValueError`` instead of an opaque database error in the middle of a
+    transaction.
+    """
     if not isinstance(vector, (list, tuple)) or not vector:
         raise ValueError("an embedding vector must be a non-empty list of numbers")
     for value in vector:
@@ -191,6 +215,12 @@ def _validate_vector(vector, profile=None) -> None:
             raise ValueError("an embedding vector must contain only numbers")
         if not math.isfinite(float(value)):
             raise ValueError("an embedding vector must contain only finite numbers")
+    if len(vector) > MAX_VECTOR_DIMENSIONS:
+        raise ValueError(
+            "refusing embedding upsert: the vector has "
+            f"{len(vector)} dimensions but the vector storage supports at "
+            f"most {MAX_VECTOR_DIMENSIONS}"
+        )
     if profile is not None and len(vector) != profile.dimensions:
         raise ValueError(
             "refusing embedding upsert: the vector has "

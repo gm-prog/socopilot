@@ -2,11 +2,15 @@
 
 **Base:** `70f96ed53ea680641152bad76cc86498d5b45db4` (Stage A / PR #22, merged)
 **Target:** `fix/enrichment-outbox-recovery-20261108` (unchanged by this stage)
-**Head the measurements were made on:** `c496843006289f77c5b0841d7bb4029d6b03f560`
+**The head the measurements were made on:** `c496843006289f77c5b0841d7bb4029d6b03f560`
 **Hosted CI of that head:** run **`48364380905`** (run number **95**) — **success**
-(The head of the pull request is the documentation-only commit that carries this
-file, on top of `c496843`; it changes no executable file and has its own hosted
-run, named in the live description of this pull request.)
+
+> The head of the pull request is the **documentation-only commit that
+> carries this file**, on top of `c496843`; it changes no executable
+> file, and it has its own hosted run. The **live description** of this
+> pull request names that head and that run — a pull request's run is
+> created *after* the commit it runs, so a file in the tree cannot
+> quote its own run.
 
 > **This pull request was corrected by an independent review on
 > 2026-12-09, and corrected again by a second independent review on
@@ -279,7 +283,9 @@ In short:
   number **95**) of the head **`c496843`** — the head the measurements
   were made on — is **success**: the job `Backend tests (3.12)`
   succeeded, and the fail-closed Stage B gate
-  reports **`30 passed; skipped=0; collected=30`**. The gate rejects a
+  reports **`30 passed; skipped=0; collected=30`**. The run of the
+  documentation commit on top of it (run #96, `48365811644`) is green
+  with the same gate result. The gate rejects a
   skip, so that number means that the suite **ran** on the hosted
   service. The runs of the pull request are:
 
@@ -288,7 +294,8 @@ In short:
   | 92 | `48343184383` | `a8478ea3c21f36de9ad00fabdec931f8875684bb` | success |
   | 93 | `48344497526` | `636493263e3a59cc031575670f7ca6362b82f7ba` | success |
   | 94 | `48345826051` | `0820c67ddbe43f893d3091613766c7cf97547169` | success |
-  | **95** | **`48364380905`** | **`c496843006289f77c5b0841d7bb4029d6b03f560`** | **success** |
+  | 95 | `48364380905` | `c496843006289f77c5b0841d7bb4029d6b03f560` | success |
+  | 96 | `48365811644` | `b1e31f0010c4732e4d5692ab984820ed0b378623` | success |
 
   Run #92 carries the implementation correction; runs #93 and #94 are the
   **two documentation-only commits** on top of it; run #95 carries the

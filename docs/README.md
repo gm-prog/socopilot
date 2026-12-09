@@ -34,7 +34,7 @@ CI workflows, package manifests) take precedence over any prose document.
 | Document | Status |
 |---|---|
 | [architecture.md](architecture.md) | Pointers and claims corrected in DOC-02a; full rewrite planned (DOC-02b) |
-| [phase2-architecture.md](phase2-architecture.md) | Current, with the pipeline-stage correction applied in DOC-02a |
+| [phase2-architecture.md](phase2-architecture.md) | Current, with the pipeline-stage correction applied in DOC-02a and the semantic-search storage correction applied in Stage C (the `alert_embeddings` row no longer describes a JSONB-only storage) |
 | [../backend/app/workers/PIPELINE_ARCHITECTURE.md](../backend/app/workers/PIPELINE_ARCHITECTURE.md) | Historical — documents the dormant legacy 3-stage chain; `capture_raw_event` is dispatched by no runtime path. Planned move to a history location (DOC-02b) |
 
 ## Frontend
@@ -54,6 +54,13 @@ CI workflows, package manifests) take precedence over any prose document.
 | [../.github/ISSUE_TEMPLATE/feature_request.md](../.github/ISSUE_TEMPLATE/feature_request.md) | Current (generic) |
 | [../backend/app/workers/tasks/INGEST_RULES.md](../backend/app/workers/tasks/INGEST_RULES.md) | Aspirational — currently not matched by `POST /api/v1/ingest/document`; policy decision pending |
 | [../backend/app/workers/tasks/INGEST_GUARDRAILS.md](../backend/app/workers/tasks/INGEST_GUARDRAILS.md) | Empty file — retirement pending |
+
+## Operations
+
+| Document | Status |
+|---|---|
+| [typed-vector-backfill-runbook.md](typed-vector-backfill-runbook.md) | Current — the operator procedure for converting the stored JSONB embeddings of one tenant into the typed `alert_embeddings.embedding_v` column (`backend/scripts/backfill_typed_vectors.py`). Covers the dry run, the canary, the bounded apply, the resume, the full retry, the report (including the readiness the command reports and the completeness metadata a resume depends on), the locking and transaction discipline, the interruption and recovery model, and the design review. **No production, staging or persistent database has been converted by it**; it does not establish production readiness. |
+| [../review-artifacts/semantic-search-contract-m4-2-1/REINDEX_RUNBOOK.md](../review-artifacts/semantic-search-contract-m4-2-1/REINDEX_RUNBOOK.md) | Current — the operator procedure for re-embedding the alerts of a tenant under a new embedding profile (`backend/scripts/reindex_embeddings.py`). A different job from the typed-vector backfill: it produces new embeddings instead of converting stored ones. |
 
 ## Historical evidence (retain; do not treat as current guidance)
 

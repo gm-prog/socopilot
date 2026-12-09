@@ -70,9 +70,8 @@ async def main() -> None:
     parser.add_argument("--executions", type=int, default=10)
     args = parser.parse_args()
 
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
     from benchmark import _reset, seed
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     url = os.environ["BENCH_DATABASE_URL"].replace("+asyncpg", "")
     connection = await asyncpg.connect(url)

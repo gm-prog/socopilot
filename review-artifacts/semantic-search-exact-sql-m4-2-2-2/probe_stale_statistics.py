@@ -39,9 +39,6 @@ import time
 sys.path.insert(0, "/home/user/socopilot/backend")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
 from benchmark import (
     _percentiles,
     _prepared_plan_state,
@@ -49,6 +46,8 @@ from benchmark import (
     _route_call,
     seed,
 )
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 
 def _previous_statement(tenant_id, profile_id, query_vector, dimensions, limit):

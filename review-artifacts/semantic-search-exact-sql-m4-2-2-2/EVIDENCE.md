@@ -518,6 +518,12 @@ the annotations of the run:
   P0 tenant-isolation executed                   : 26 passed in 2.27s; skipped=0; collected=26
 ```
 
+The head of the pull request carries **one documentation-only commit**
+on top of `a8478ea` — the commit that records this run in this document
+and in the pull-request body. It changes no executable file, and its
+own run **48344497526** is green with the same gate result
+(`29 passed; skipped=0; collected=29`).
+
 The Stage B gate of §5.2 is **fail-closed**: it parses the *actual*
 outcome counts of the suite and rejects a skip. A green gate therefore
 means that the 29 tests of the suite **ran** on the hosted service — not

@@ -194,7 +194,9 @@ In short:
   92) of the head `a8478ea` is **green** — the job `Backend tests (3.12)`
   succeeded, and the fail-closed Stage B gate reports
   **`29 passed; skipped=0; collected=29`**. The gate rejects a skip, so
-  that number means that the suite **ran** on the hosted service.
+  that number means that the suite **ran** on the hosted service. The
+  documentation-only commit on top of that head has its own green run
+  (**48344497526**) with the same gate result.
 
 ## The CI gate
 

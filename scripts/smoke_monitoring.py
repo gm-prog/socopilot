@@ -94,6 +94,11 @@ API_PROBE_ROUTES = (API_HEALTH_ROUTE, API_READY_ROUTE)
 BOUNDED_BODY_CHARS = 800
 BOUNDED_LOG_LINES = 40
 
+# The largest response body the smoke test reads. A health document, a
+# Prometheus exposition and a dashboard are kilobytes; anything beyond this
+# limit is a runaway server, not an answer this test needs.
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
 # The Compose model uses `env_file` with `required: false`, which only the
 # long env_file syntax supports. That syntax arrived with Docker Compose
 # v2.24.0 (compose-go v2.0.0-beta.3); v2.23.x only knows a plain string.
@@ -262,6 +267,179 @@ def run(
     return CommandResult(argv, completed.returncode, completed.stdout or "", completed.stderr or "")
 
 
+# The environment keys whose VALUES are credentials. Compose renders them
+# into the resolved model, and a failing `docker compose` can echo the
+# environment file it could not parse.
+#
+# The redaction below is the SECOND line of defence and it does not need to
+# know the value, only the key: it therefore also covers a credential that
+# was never registered - for example one that leaked BEFORE the resolved
+# model was parsed, which is exactly what the Compose preflight does.
+SENSITIVE_ASSIGNMENT = re.compile(
+    r"(?i)"
+    r"(?P<key>\b(?:GF_[A-Z0-9_]+|[A-Z0-9_.-]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY|CREDENTIALS?)\b))"
+    r"(?P<separator>[\"']?\s*[=:]\s*)"
+    r"(?P<value>\"[^\"\n]*\"|'[^'\n]*'|[^\s,;)\]}]+)"
+)
+
+
+def redact_sensitive_assignments(text: str) -> str:
+    """Mask the VALUE of every sensitive environment key in `text`.
+
+    The key is kept, because the key NAME is the useful part of a
+    diagnostic; the value is replaced. Both the `KEY=value` form of an
+    environment file and the `"KEY": "value"` form of a rendered Compose
+    model are covered.
+    """
+    if not text:
+        return ""
+
+    def _mask(match: re.Match[str]) -> str:
+        value = match.group("value")
+        if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+            replacement = '"***REDACTED***"'
+        elif len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+            replacement = "'***REDACTED***'"
+        else:
+            replacement = "***REDACTED***"
+        return f"{match.group('key')}{match.group('separator')}{replacement}"
+
+    return SENSITIVE_ASSIGNMENT.sub(_mask, text)
+
+
+class DeadlineExpired(Exception):
+    """The absolute deadline of an HTTP operation has passed.
+
+    It is deliberately NOT an `OSError`: `http.client` catches `OSError`
+    while it parses the status line and the headers, and it would replace
+    the real cause with a generic "Bad Status Line". The real cause has to
+    survive, because it is the difference between "the server is slow" and
+    "the stage ran out of time".
+    """
+
+
+class _DeadlineSocket(socket.socket):
+    """A socket whose every read and write obeys ONE absolute deadline.
+
+    A socket timeout is a PER-OPERATION limit: a server that sends its
+    answer one byte at a time keeps every single read inside the socket
+    timeout, so the total time of the operation is not bounded at all.
+    Here the timeout of every operation is recomputed from the time that
+    is LEFT in the stage, which shrinks with every operation, and the
+    operation is refused once the deadline has passed. The sum of all
+    operations is therefore bounded by the deadline itself and not by the
+    number of operations.
+    """
+
+    def __init__(self, deadline: Deadline | None, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._deadline = deadline
+
+    def _budget(self) -> float:
+        """The seconds this operation may still take."""
+        if self._deadline is None:
+            timeout = self.gettimeout()
+            return float(timeout) if timeout is not None else 0.0
+        return self._deadline.remaining()
+
+    def recv_into(self, buffer, nbytes=0, flags=0):  # type: ignore[override]
+        budget = self._budget()
+        if budget <= 0:
+            raise DeadlineExpired(
+                "the stage deadline expired while the response was read (the read timed out)"
+            )
+        self.settimeout(budget)
+        try:
+            return super().recv_into(buffer, nbytes, flags)
+        except TimeoutError as exc:
+            raise DeadlineExpired(
+                "the stage deadline expired while the response was read (the read timed out)"
+            ) from exc
+
+    def sendall(self, data, flags=0):  # type: ignore[override]
+        budget = self._budget()
+        if budget <= 0:
+            raise DeadlineExpired(
+                "the stage deadline expired while the request was sent (the write timed out)"
+            )
+        self.settimeout(budget)
+        try:
+            return super().sendall(data, flags)
+        except TimeoutError as exc:
+            raise DeadlineExpired(
+                "the stage deadline expired while the request was sent (the write timed out)"
+            ) from exc
+
+
+class _DeadlineConnection(http.client.HTTPConnection):
+    """An HTTP connection whose every read and write obeys one deadline.
+
+    The protocol handling stays with `http.client`: the response framing
+    (chunked transfer encoding, `Content-Length`, a body that ends with
+    the connection) and the status-line parsing are exactly what this
+    script has to understand, and they are not re-implemented here. Only
+    the socket underneath is replaced, so that the deadline covers the
+    connection, the request, the status line, the headers and the body.
+    """
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        *,
+        deadline: Deadline | None,
+        timeout: float,
+    ) -> None:
+        super().__init__(host, port=port, timeout=timeout)
+        self._deadline = deadline
+
+    def _budget(self) -> float:
+        if self._deadline is None:
+            return float(self.timeout or 0.0)
+        return self._deadline.remaining()
+
+    def connect(self) -> None:
+        """Connect with the deadline in force.
+
+        `socket.create_connection` is mirrored here because it always
+        creates a plain socket, and the deadline has to live in the socket
+        itself.
+        """
+        last_error: OSError | None = None
+        for family, socktype, proto, _canonname, address in socket.getaddrinfo(
+            self.host, self.port, 0, socket.SOCK_STREAM
+        ):
+            sock = _DeadlineSocket(self._deadline, family, socktype, proto)
+            try:
+                sock.settimeout(self._budget())
+                sock.connect(address)
+            except TimeoutError as exc:
+                sock.close()
+                raise DeadlineExpired(
+                    "the stage deadline expired while the connection was established "
+                    "(the connection timed out)"
+                ) from exc
+            except OSError as error:
+                last_error = error
+                sock.close()
+                continue
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            if self._deadline is not None and self._deadline.expired():
+                sock.close()
+                raise DeadlineExpired(
+                    "the stage deadline expired while the connection was established "
+                    "(the connection timed out)"
+                )
+            self.sock = sock
+            return
+        if last_error is not None:
+            raise last_error
+        raise OSError("getaddrinfo returned an empty list")
+
+
 def http_get(
     url: str,
     *,
@@ -277,11 +455,10 @@ def http_get(
     * an ambient `HTTP_PROXY`/`HTTPS_PROXY` environment variable can never
       intercept the request - the Grafana credentials would travel through
       that proxy;
-    * one socket timeout covers the WHOLE operation (connect, request,
-      headers and body) instead of each phase separately, and the body is
-      read in chunks so an expired deadline interrupts a pending read; the
-      socket timeout is refreshed against the deadline before every read,
-      so neither a stalled header nor a stalled body can outlive the stage;
+    * ONE absolute deadline covers the WHOLE operation (connect, request,
+      status line, headers and body). A socket timeout alone would only
+      bound every single read, and a server that answers one byte at a
+      time would keep the operation alive far beyond the deadline;
     * a redirect is never followed, so the `Authorization` header can not
       be forwarded to another origin.
 
@@ -303,36 +480,41 @@ def http_get(
 
     connection = None
     try:
-        connection = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=budget)
+        connection = _DeadlineConnection(
+            parsed.hostname,
+            parsed.port or 80,
+            deadline=deadline,
+            timeout=budget,
+        )
         headers = {"Accept": "*/*", "Connection": "close"}
         if basic_auth is not None:
             token = base64.b64encode(f"{basic_auth[0]}:{basic_auth[1]}".encode()).decode("ascii")
             headers["Authorization"] = f"Basic {token}"
         connection.request("GET", path, headers=headers)
-        if deadline is not None and connection.sock is not None:
-            # The header read is bounded by the time that is left in the
-            # stage too: a server that accepts the connection and then
-            # stays silent must not be able to hold the stage beyond its
-            # deadline with the socket timeout of the connection.
-            connection.sock.settimeout(max(deadline.remaining(), 0.001))
+        # Every read of the response - the status line, the headers and
+        # the body - is bounded by the time that is left in the stage: the
+        # socket underneath recomputes its timeout from the deadline
+        # before every single operation, so a server that answers one
+        # byte at a time can not outlive the deadline either.
         response = connection.getresponse()
 
         chunks: list[bytes] = []
+        received = 0
         while True:
-            if deadline is not None:
-                if deadline.expired():
-                    return 0, "the stage deadline expired while the body was read"
-                # The socket timeout is refreshed before EVERY read, so a
-                # pending read can never outlive the stage deadline - not
-                # even when the server sends the headers and then stalls in
-                # the middle of the body.
-                if connection.sock is not None:
-                    connection.sock.settimeout(deadline.remaining())
             chunk = response.read1(65536)
             if not chunk:
                 break
+            received += len(chunk)
+            if received > MAX_RESPONSE_BYTES:
+                return 0, (
+                    f"the response is larger than the {MAX_RESPONSE_BYTES} byte limit of this test"
+                )
             chunks.append(chunk)
         return int(response.status), b"".join(chunks).decode("utf-8", "replace")
+    except DeadlineExpired as exc:
+        # The stage ran out of time. The message says so, and the result is
+        # NOT a response: a late answer is never accepted.
+        return 0, str(exc)
     except Exception as exc:  # noqa: BLE001 - the smoke test must report, never crash
         return 0, f"{type(exc).__name__}: {exc}"
     finally:
@@ -458,18 +640,28 @@ class MonitoringSmokeTest:
             self.secrets.append(value)
 
     def redact(self, text: str) -> str:
-        """Remove every known credential value from a piece of text.
+        """Remove every credential value from a piece of text.
 
         A Compose failure that resolves an environment file can echo the
         offending content. Nothing this script prints may ever carry a
         credential value.
+
+        Two layers of defence:
+
+        * every credential value this run knows about is replaced
+          literally;
+        * every ASSIGNMENT of a sensitive environment key is masked, even
+          when the value was never registered. The Compose preflight can
+          fail BEFORE the resolved model was parsed, and at that moment
+          no credential is known yet - the key-based redaction is what
+          keeps the diagnostics of that failure free of credentials.
         """
         if not text:
             return ""
         for secret in self.secrets:
             if secret and secret in text:
                 text = text.replace(secret, "***REDACTED***")
-        return text
+        return redact_sensitive_assignments(text)
 
     # -- compose plumbing --------------------------------------------------
 
@@ -500,11 +692,18 @@ class MonitoringSmokeTest:
         argv = self.compose_cmd(*args, profiles=profiles)
         result = run(argv, timeout=timeout, cwd=self.repo_root)
         if check and result.returncode != 0:
+            # The diagnostic carries the stage, the CATEGORY of the command
+            # and its exit code, and the output of the command - but the
+            # output only AFTER it was redacted. The Compose preflight
+            # fails before any credential is known, so the redaction can
+            # not rely on the registry of secrets here.
             raise SmokeFailure(
                 stage or "compose",
-                f"`{' '.join(argv)}` exited {result.returncode}",
+                self.redact(f"`{' '.join(argv)}` exited {result.returncode}"),
                 {
                     "command": result.redacted(),
+                    "command_category": args[0] if args else "compose",
+                    "exit_code": result.returncode,
                     "output": bounded(self.redact(result.output), 2000),
                 },
             )
@@ -1713,8 +1912,8 @@ class MonitoringSmokeTest:
         except SmokeFailure as failure:
             inventory_available = False
             print(
-                f"note: the volume inventory is unavailable ({failure.message}); the "
-                "teardown result is unaffected.",
+                f"note: the volume inventory is unavailable ({self.redact(failure.message)}); "
+                "the teardown result is unaffected.",
                 flush=True,
             )
         if not inventory_available:

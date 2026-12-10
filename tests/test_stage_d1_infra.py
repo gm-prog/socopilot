@@ -43,6 +43,7 @@ DASHBOARD_JSON_DIR = REPO_ROOT / "infra" / "grafana" / "provisioning" / "dashboa
 DEV_SCRIPT = REPO_ROOT / "scripts" / "dev.ps1"
 VERIFY_SCRIPT = REPO_ROOT / "scripts" / "verify.ps1"
 SMOKE_SCRIPT = REPO_ROOT / "scripts" / "smoke_monitoring.py"
+VERIFY_CONTRACT_TESTS = REPO_ROOT / "scripts" / "tests" / "verify_contract.tests.ps1"
 README = REPO_ROOT / "README.md"
 
 MONITORING_PROFILE = "monitoring"
@@ -722,7 +723,7 @@ def _strip_powershell(source: str) -> str:
     return "".join(out)
 
 
-@pytest.mark.parametrize("script", ["dev.ps1", "verify.ps1"])
+@pytest.mark.parametrize("script", ["dev.ps1", "verify.ps1", "tests/verify_contract.tests.ps1"])
 def test_the_powershell_scripts_are_structurally_balanced(script: str) -> None:
     """Neither CI nor this environment can run PowerShell, so the delimiters
     are checked statically instead."""
@@ -1288,6 +1289,18 @@ def _powershell_section(text: str, heading: str) -> str:
     rest = text[text.index(marker) + len(marker) :]
     end = rest.find('Write-Section "')
     return rest if end == -1 else rest[:end]
+
+
+def _smoke_class(smoke_module, name: str) -> str:
+    """The source of a class of the smoke script."""
+    import ast
+
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == name:
+            return ast.get_source_segment(source, node) or ""
+    raise AssertionError(f"the smoke script has no class '{name}'")
 
 
 def _smoke_functions(smoke_module) -> dict:
@@ -2104,15 +2117,34 @@ def test_the_smoke_script_makes_direct_http_connections(smoke_module) -> None:
 
 
 def test_the_http_read_is_bounded_by_the_deadline(smoke_module) -> None:
-    """A pending read has to be interruptible by the stage deadline."""
+    """Every read of the response has to be bounded by the stage deadline.
+
+    The deadline is enforced by the socket underneath the HTTP connection:
+    it recomputes the timeout of every single operation from the time that
+    is left in the stage, so the SUM of all operations is bounded by the
+    deadline and not by the number of operations.
+    """
     body = _smoke_functions(smoke_module)["http_get"]
-    assert "deadline.expired()" in body, "the body read must be interruptible by the stage deadline"
+    assert "_DeadlineConnection" in body, (
+        "the request must use the connection that enforces the absolute deadline"
+    )
     assert "read1" in body, (
-        "the body must be read in chunks, so the deadline can be checked between the reads"
+        "the body must be read in chunks, so an oversized response is bounded too"
     )
-    assert "deadline.remaining()" in body, (
-        "the socket timeout must never exceed the time that is left in the stage"
+    assert "MAX_RESPONSE_BYTES" in body, "the size of a response must be bounded"
+
+    socket_body = _smoke_class(smoke_module, "_DeadlineSocket")
+    assert "recv_into" in socket_body, (
+        "the socket has to guard the reads: that is where the status line, the "
+        "headers and the body are read"
     )
+    assert "deadline.remaining()" in socket_body, (
+        "the timeout of every operation must be recomputed from the time that is left in the stage"
+    )
+    assert "DeadlineExpired" in socket_body, (
+        "an operation that starts after the deadline must be refused, not attempted"
+    )
+    assert "sendall" in socket_body, "the request itself is part of the deadline"
 
 
 def test_the_deadline_budget_never_extends_the_stage(smoke_module, monkeypatch) -> None:
@@ -2558,6 +2590,52 @@ def _stalling_server(*, send_headers: bool):
     return port, stop
 
 
+def _drip_server(*, interval: float = 0.1):
+    """A local socket server that answers ONE BYTE at a time.
+
+    Every single byte arrives well inside any socket timeout, so a
+    per-operation timeout is never reached - but the whole answer takes
+    far longer than the stage deadline. This is the case a socket timeout
+    can not bound and an absolute deadline has to.
+    """
+    import socket
+    import threading
+    import time
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    held: list[socket.socket] = []
+
+    response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+    def drip():
+        try:
+            connection, _ = listener.accept()
+            held.append(connection)
+            connection.recv(4096)
+            for index in range(len(response)):
+                connection.sendall(response[index : index + 1])
+                time.sleep(interval)
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=drip, daemon=True)
+    thread.start()
+
+    def stop():
+        listener.close()
+        for connection in held:
+            try:
+                connection.close()
+            except OSError:
+                pass
+
+    return port, stop
+
+
 def test_the_http_call_returns_when_the_deadline_expires(smoke_module) -> None:
     """A stalled server must not make the HTTP call hang.
 
@@ -2590,33 +2668,22 @@ def test_the_http_call_returns_when_the_deadline_expires(smoke_module) -> None:
     )
 
 
-def test_the_header_read_is_bounded_by_the_stage_deadline(smoke_module, monkeypatch) -> None:
-    """The socket timeout has to be refreshed before the HEADERS are read.
+def test_a_slow_drip_answer_cannot_outlive_the_stage_deadline(smoke_module) -> None:
+    """The deadline has to be ABSOLUTE, not a limit per read.
 
-    The body reads already refresh the socket timeout against the stage
-    deadline. The header read has to do the same: a connection that was
-    created with a long timeout - a slow connect leaves one behind - must
-    not be able to hold the stage beyond its deadline while the server
-    stays silent.
+    The server answers one byte at a time. Every single read returns well
+    inside the socket timeout, so a per-operation timeout is never
+    reached - and yet the answer takes far longer than the stage
+    deadline. Only a deadline that is checked before EVERY operation
+    bounds the sum of all operations.
+
+    Against the previous implementation this test fails: the header
+    parsing was only bounded by the socket timeout of the connection, so
+    the call returned after the whole answer had been dripped in.
     """
-    import http.client
     import time
 
-    observed: list[float] = []
-
-    class _SlowConnectConnection(http.client.HTTPConnection):
-        def connect(self) -> None:
-            super().connect()
-            # A slow connect leaves a long socket timeout behind.
-            self.sock.settimeout(30.0)
-
-        def getresponse(self, *args, **kwargs):
-            observed.append(self.sock.gettimeout())
-            return super().getresponse(*args, **kwargs)
-
-    monkeypatch.setattr(smoke_module.http.client, "HTTPConnection", _SlowConnectConnection)
-
-    port, stop = _stalling_server(send_headers=False)
+    port, stop = _drip_server(interval=0.1)
     try:
         deadline = smoke_module.Deadline(1.0, "api")
         started = time.monotonic()
@@ -2627,17 +2694,78 @@ def test_the_header_read_is_bounded_by_the_stage_deadline(smoke_module, monkeypa
     finally:
         stop()
 
-    assert status == 0, "a stalled server cannot produce a response"
+    assert status == 0, "an answer that arrives after the deadline is not accepted"
     assert body
-    assert observed, "the header read was never reached"
-    assert observed[0] <= 1.0, (
-        "the header read must be bounded by the time that is left in the stage, "
-        f"not by the socket timeout of the connection ({observed[0]}s)"
+    assert elapsed <= 2.0, (
+        "the call must return with the deadline and not with the answer: it took "
+        f"{elapsed:.2f}s for a 1s deadline"
     )
-    assert elapsed < 10.0, (
-        "the call must return on its own when the deadline expires, not wait for "
-        "the socket timeout of 30 seconds"
-    )
+
+
+def test_a_connection_that_is_never_established_respects_the_deadline(smoke_module) -> None:
+    """The CONNECTION is part of the deadline.
+
+    The listening socket has a backlog of one and the queue is filled
+    before the call, so the connection of the client is never accepted
+    and can only end in a timeout. The call has to give up with the
+    deadline instead of waiting for the socket timeout of 30 seconds.
+    """
+    import socket
+    import time
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+
+    fillers = []
+    try:
+        # The accept queue of a listener with a backlog of one holds two
+        # connections, so two fillers are enough to fill it and make the
+        # kernel drop the connection of the client below. A filler that
+        # can not connect any more is not a problem: the queue is full
+        # then, which is exactly what this test needs.
+        for _ in range(2):
+            filler = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            filler.settimeout(1.0)
+            try:
+                filler.connect(("127.0.0.1", port))
+            except OSError:
+                pass
+            fillers.append(filler)
+        time.sleep(0.3)
+
+        deadline = smoke_module.Deadline(1.0, "api")
+        started = time.monotonic()
+        status, body = smoke_module.http_get(
+            f"http://127.0.0.1:{port}/", timeout=30.0, deadline=deadline
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        for filler in fillers:
+            try:
+                filler.close()
+            except OSError:
+                pass
+        listener.close()
+
+    assert status == 0, "a connection that was never established has no response"
+    assert body
+    assert elapsed <= 5.0, f"the connect must respect the stage deadline, it took {elapsed:.2f}s"
+
+
+def test_a_request_is_refused_when_the_deadline_has_already_expired(smoke_module) -> None:
+    """A request that starts after the deadline is never sent."""
+    import time
+
+    deadline = smoke_module.Deadline(0.05, "api")
+    time.sleep(0.15)
+
+    status, body = smoke_module.http_get("http://127.0.0.1:9/", timeout=30.0, deadline=deadline)
+
+    assert status == 0, "an expired deadline can not produce a response"
+    assert "expired" in body.lower(), f"the failure has to name the deadline: {body!r}"
 
 
 def test_the_http_call_returns_when_the_body_stalls(smoke_module) -> None:
@@ -2799,3 +2927,404 @@ def test_the_prometheus_configuration_may_not_scrape_the_api_twice(smoke_module,
         instance.prometheus_api_job()
     assert excinfo.value.stage == "prometheus"
     assert "several jobs" in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
+# Stage D1 fifth pass: the credential diagnostics have to fail CLOSED
+# ---------------------------------------------------------------------------
+
+# The sentinel is not a real credential: it only has to be recognisable in
+# an output. A test that used a real credential would put that credential
+# into the CI log the moment the assertion failed.
+SENTINEL = "PR25_SENTINEL_PASSWORD_NEVER_PRINT"
+
+
+def _cli_repository(tmp_path):
+    """A repository root with the environment files the preflight needs."""
+    repo = tmp_path / "repo"
+    (repo / "docker").mkdir(parents=True, exist_ok=True)
+    (repo / ".env").write_text("SECRET_KEY=not-a-real-secret\n", encoding="utf-8")
+    (repo / "docker" / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    (repo / "docker" / "grafana.env").write_text(
+        "GF_SECURITY_ADMIN_USER=admin\nGF_SECURITY_ADMIN_PASSWORD=not-a-real-secret\n",
+        encoding="utf-8",
+    )
+    return repo
+
+
+def _stub_run(smoke_module, *, config=None, logs="", error=None):
+    """A `run` that answers the commands of the preflight.
+
+    `config` is the CommandResult of `docker compose config`, `logs` is
+    the output of `docker compose logs` and `error` is an exception that
+    every command raises instead of answering.
+    """
+
+    def fake_run(argv, **kwargs):
+        if error is not None:
+            raise error
+        if "version" in argv:
+            return smoke_module.CommandResult(argv, 0, "2.29.0", "")
+        if "config" in argv:
+            if config is None:
+                return smoke_module.CommandResult(argv, 0, "{}", "")
+            return config
+        if "logs" in argv:
+            return smoke_module.CommandResult(argv, 0, logs, "")
+        return smoke_module.CommandResult(argv, 0, "", "")
+
+    return fake_run
+
+
+def _run_cli(smoke_module, tmp_path, monkeypatch, **stub):
+    """Drive the real `main()` against a stubbed Docker."""
+    repo = _cli_repository(tmp_path)
+    monkeypatch.setattr(smoke_module, "run", _stub_run(smoke_module, **stub))
+    monkeypatch.setattr(smoke_module.shutil, "which", lambda name: "/usr/bin/docker")
+    return smoke_module.main(
+        [
+            "--repo-root",
+            str(repo),
+            "--compose-file",
+            str(repo / "docker" / "docker-compose.yml"),
+            "--env-file",
+            str(repo / ".env"),
+        ]
+    )
+
+
+def test_a_compose_failure_never_prints_a_credential(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """The preflight fails BEFORE any credential is known.
+
+    The credentials are read from the resolved Compose model, so a failure
+    of the preflight happens while the registry of secrets is still empty.
+    The output of the failed command can therefore not be printed raw: it
+    can carry the content of an environment file.
+    """
+    failure = smoke_module.CommandResult(
+        ["docker", "compose", "config"],
+        1,
+        "",
+        f"error while loading the environment file:\nGF_SECURITY_ADMIN_PASSWORD={SENTINEL}\n",
+    )
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, config=failure)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert SENTINEL not in output, "the credential must never reach the output"
+    assert "REDACTED" in output, "the value has to be masked, not silently dropped"
+    assert "FAILED at stage 'preflight'" in output, (
+        "the failure has to name the stage it happened in"
+    )
+    assert "command_category: config" in output, "the failure has to name the command category"
+    assert "exit_code: 1" in output, "the failure has to name the exit code"
+
+
+def test_a_compose_stdout_never_prints_a_credential(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """The same holds for the stdout of a Compose command.
+
+    The rendered model carries the credentials, and a model that does not
+    parse is reported with its raw output.
+    """
+    failure = smoke_module.CommandResult(
+        ["docker", "compose", "config"],
+        0,
+        f"GF_SECURITY_ADMIN_PASSWORD={SENTINEL}\n",
+        "",
+    )
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, config=failure)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert SENTINEL not in output, "the credential must never reach the output"
+    assert "REDACTED" in output
+    assert "did not return a JSON model" in output
+
+
+def test_an_unexpected_exception_never_prints_a_credential(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """An unexpected exception is reported with the same policy."""
+    error = RuntimeError(f"the compose plugin failed: GF_SECURITY_ADMIN_PASSWORD={SENTINEL}")
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, error=error)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert SENTINEL not in output, "the credential must never reach the output"
+    assert "REDACTED" in output
+    assert "FAILED with an unexpected RuntimeError" in output
+
+
+def test_a_malformed_grafana_env_file_never_prints_a_credential(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """A malformed Grafana environment file fails the preflight.
+
+    The environment of the grafana service is not a mapping, so the
+    credentials are never read and never registered - and the diagnostics
+    of the failure still have to be free of credentials.
+    """
+    import json
+
+    model = {
+        "services": {
+            "grafana": {"environment": f"GF_SECURITY_ADMIN_PASSWORD={SENTINEL}"},
+        }
+    }
+    config = smoke_module.CommandResult(["docker", "compose", "config"], 0, json.dumps(model), "")
+    logs = f"grafana: GF_SECURITY_ADMIN_PASSWORD={SENTINEL}\n"
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, config=config, logs=logs)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert SENTINEL not in output, "the credential must never reach the output"
+    assert "REDACTED" in output
+    assert "the resolved Grafana service has no environment" in output
+
+
+def test_the_diagnostics_of_a_credential_bearing_model_never_print_the_credential(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """A model that DOES carry the credentials is still never printed.
+
+    The credentials are registered here, so the literal value is removed
+    as well - and the key based redaction covers the rest.
+    """
+    import json
+
+    model = {
+        "services": {
+            "grafana": {
+                "environment": {
+                    "GF_SECURITY_ADMIN_USER": "admin",
+                    "GF_SECURITY_ADMIN_PASSWORD": SENTINEL,
+                }
+            }
+        }
+    }
+    config = smoke_module.CommandResult(["docker", "compose", "config"], 0, json.dumps(model), "")
+    logs = f"grafana: GF_SECURITY_ADMIN_PASSWORD={SENTINEL}\n"
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, config=config, logs=logs)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert SENTINEL not in output, "the credential must never reach the output"
+    assert "REDACTED" in output
+    assert "the Compose file does not define the service" in output, (
+        "the run has to fail on the incomplete topology, not on the credentials"
+    )
+
+
+def test_an_ordinary_error_still_reports_the_stage_the_command_and_the_exit_code(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """The redaction must not swallow an ordinary diagnostic."""
+    failure = smoke_module.CommandResult(
+        ["docker", "compose", "config"],
+        1,
+        "",
+        "the compose file could not be parsed",
+    )
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, config=failure)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert "FAILED at stage 'preflight'" in output
+    assert "command_category: config" in output
+    assert "exit_code: 1" in output
+    assert "the compose file could not be parsed" in output, (
+        "an ordinary diagnostic has to survive the redaction unchanged"
+    )
+
+
+def test_a_failing_run_never_modifies_the_environment_files(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """The environment files of the user are read, never written."""
+    repo = _cli_repository(tmp_path)
+    env_file = repo / ".env"
+    grafana_env = repo / "docker" / "grafana.env"
+    before = (env_file.read_bytes(), grafana_env.read_bytes())
+
+    failure = smoke_module.CommandResult(
+        ["docker", "compose", "config"],
+        1,
+        "",
+        f"GF_SECURITY_ADMIN_PASSWORD={SENTINEL}\n",
+    )
+    monkeypatch.setattr(smoke_module, "run", _stub_run(smoke_module, config=failure))
+    monkeypatch.setattr(smoke_module.shutil, "which", lambda name: "/usr/bin/docker")
+
+    exit_code = smoke_module.main(
+        [
+            "--repo-root",
+            str(repo),
+            "--compose-file",
+            str(repo / "docker" / "docker-compose.yml"),
+            "--env-file",
+            str(env_file),
+        ]
+    )
+    capsys.readouterr()
+
+    assert exit_code == 1
+    assert (env_file.read_bytes(), grafana_env.read_bytes()) == before, (
+        "the smoke test must never write to the environment files of the user"
+    )
+
+
+# ---------------------------------------------------------------------------
+# scripts/tests/verify_contract.tests.ps1: the executable contract of
+# scripts/verify.ps1
+# ---------------------------------------------------------------------------
+
+
+def test_the_powershell_contract_harness_exists() -> None:
+    """The contract tests are part of the repository, not a local scratch file."""
+    assert VERIFY_CONTRACT_TESTS.exists(), (
+        "the executable contract tests of verify.ps1 have to be part of the repository"
+    )
+    text = VERIFY_CONTRACT_TESTS.read_text(encoding="utf-8")
+    assert "Invoke-SocPilotVerification" not in text, (
+        "the harness must run the REAL script, not a copy of its logic"
+    )
+    assert "scripts/verify.ps1" in text or "verify.ps1" in text, (
+        "the harness has to point at the script under test"
+    )
+    assert "ExitCode" in text, (
+        "the harness has to assert the real exit code of the script under test"
+    )
+    assert "Start-Process" in text and "RedirectStandardOutput" in text, (
+        "the harness has to run the script in a child process and read its exit code and its output"
+    )
+
+
+def test_the_contract_harness_covers_the_core_and_the_full_contract() -> None:
+    """Every required scenario of the verification contract is covered."""
+    text = VERIFY_CONTRACT_TESTS.read_text(encoding="utf-8")
+    scenarios = {
+        "core mode: healthy datastores without a worker is a core-only pass",
+        "core mode: an unhealthy database fails",
+        "core mode: an unhealthy Redis fails",
+        "full mode: healthy datastores and responsive workers pass",
+        "full mode: missing workers fail",
+        "full mode: unresponsive workers fail",
+        "full mode: an unhealthy database fails",
+        "full mode: an unhealthy Redis fails",
+    }
+    missing = sorted(name for name in scenarios if name not in text)
+    assert not missing, f"the contract harness does not cover: {missing}"
+
+
+def test_the_ci_workflow_runs_the_powershell_contract_tests() -> None:
+    """The contract tests have to run in CI, in a real PowerShell runtime."""
+    text = CI_WORKFLOW.read_text(encoding="utf-8")
+    assert "powershell-contract:" in text, (
+        "the workflow needs a job that runs the PowerShell contract tests"
+    )
+    assert "scripts/tests/verify_contract.tests.ps1" in text, (
+        "the job has to run the contract harness"
+    )
+    assert "pwsh -NoProfile -File" in text, (
+        "the job has to run the harness with the PowerShell runtime of the runner"
+    )
+    # The job must not need a Docker daemon: it drives a stub.
+    job = text[text.index("powershell-contract:") :]
+    for forbidden in ("docker compose", "docker run", "docker build"):
+        assert forbidden not in job, (
+            f"the contract job must not run '{forbidden}': it drives a stub of `docker`"
+        )
+
+
+def test_the_verify_script_separates_the_core_and_the_full_contract() -> None:
+    """A missing worker is a warning in core mode and a failure otherwise."""
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+    assert "Invoke-SocPilotVerification" in text, (
+        "the checks have to live in a function, so a harness can call them"
+    )
+    assert "$Core -and $runningWorkers.Count -eq 0" in text, (
+        "the HTTP 503 of a core-only stack may only be accepted in core mode"
+    )
+    assert (
+        "no Celery worker container is running - the full stack requires the workers profile"
+        in text
+    ), "a missing worker has to fail the full verification"
+    assert "Core checks passed" in text, (
+        "the core-only summary has to say that the core checks passed"
+    )
+    assert "The application is NOT fully ready" in text, (
+        "the core-only summary has to say that the application is not ready"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The syntax of the PowerShell files
+# ---------------------------------------------------------------------------
+
+
+def _powershell_syntax_errors(path: Path) -> list[str] | None:
+    """Parses a PowerShell file with the real PowerShell grammar.
+
+    Returns None when no grammar is installed, so the caller can SKIP
+    instead of pretending that the file was checked.
+    """
+    try:
+        import tree_sitter
+        import tree_sitter_powershell
+    except ImportError:
+        return None
+
+    try:
+        language = tree_sitter.Language(tree_sitter_powershell.language())
+        try:
+            parser = tree_sitter.Parser(language)
+        except TypeError:  # tree-sitter < 0.23
+            parser = tree_sitter.Parser()
+            parser.set_language(language)
+    except (AttributeError, TypeError, ValueError):  # pragma: no cover
+        # The installed build does not expose a usable grammar.
+        return None
+
+    source = path.read_bytes()
+    tree = parser.parse(source)
+    errors: list[str] = []
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "ERROR" or node.is_missing:
+            excerpt = source[node.start_byte : node.end_byte][:120]
+            errors.append(f"line {node.start_point.row + 1}: {excerpt!r}")
+        stack.extend(node.children)
+    return sorted(errors)
+
+
+@pytest.mark.parametrize(
+    "script", ["scripts/verify.ps1", "scripts/tests/verify_contract.tests.ps1"]
+)
+def test_the_powershell_files_parse(script: str) -> None:
+    """The PowerShell files must be syntactically valid.
+
+    A delimiter check is not enough: a backtick inside a double-quoted
+    string escapes the closing quote and silently turns the rest of the
+    file into a string. The real PowerShell grammar catches that.
+    """
+    errors = _powershell_syntax_errors(REPO_ROOT / script)
+    if errors is None:
+        pytest.skip("no PowerShell grammar is installed in this environment")
+    assert not errors, f"{script} does not parse:\n" + "\n".join(errors)

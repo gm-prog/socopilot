@@ -23,13 +23,20 @@ param(
 $ErrorActionPreference = "Continue"
 
 $Root = Split-Path -Parent $PSScriptRoot
-Set-Location -LiteralPath $Root
 
 $EnvPath = Join-Path $Root ".env"
 $ComposeFile = Join-Path $Root "docker/docker-compose.yml"
 
 $script:Failures = 0
 $script:Warnings = 0
+# True when this run describes a CORE-ONLY stack: the datastores are
+# healthy, but no Celery worker runs, so the application is NOT ready. It
+# decides which summary the run prints.
+$script:CoreOnly = $false
+# The Compose project every probe of this run is scoped to. It is
+# script-scoped because the helper functions are called from several
+# places and must never disagree about which project they talk to.
+$script:ProjectName = $ProjectName
 
 function Write-Section {
     param([string]$Message)
@@ -66,7 +73,7 @@ function Invoke-Compose {
     # argument element-wise, which is what the call sites rely on.
     param([Parameter(Mandatory = $true)][string[]]$ComposeArgs)
 
-    $output = & docker compose --project-name $ProjectName --env-file $EnvPath -f $ComposeFile @ComposeArgs 2>&1
+    $output = & docker compose --project-name $script:ProjectName --env-file $EnvPath -f $ComposeFile @ComposeArgs 2>&1
     return @{ ExitCode = $LASTEXITCODE; Output = ($output | Out-String) }
 }
 
@@ -124,12 +131,32 @@ function Invoke-Probe {
     }
 }
 
+# The whole verification lives in ONE function, and the command-line entry
+# point at the end of this file calls it. Two reasons:
+#
+#   * the exit code is the contract of this script, and a function can
+#     RETURN it, so a test harness can exercise the real checks without
+#     terminating the harness itself;
+#   * dot-sourcing the script defines the functions without running them,
+#     which is what the contract tests in scripts/tests use.
+function Invoke-SocPilotVerification {
+    param(
+        [switch]$Monitoring,
+        [switch]$Core,
+        [string]$ProjectName = "socopilot"
+    )
+
+    $script:Failures = 0
+    $script:Warnings = 0
+    $script:CoreOnly = $false
+    $script:ProjectName = $ProjectName
+
 Write-Host "=== SOCoPilot verification (project: $ProjectName) ===" -ForegroundColor Cyan
 
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     Write-Host "ERROR: 'docker' is not on PATH. Install Docker Desktop (or Docker Engine" -ForegroundColor Red
     Write-Host "with the Compose plugin) before running this script." -ForegroundColor Red
-    exit 1
+    return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -224,7 +251,11 @@ if ($runningWorkers.Count -eq 0) {
     if ($Core) {
         Write-Warn "no Celery worker container is running (expected in core-only mode)"
     } else {
-        Write-Warn "no Celery worker container is running (the workers profile was not started)"
+        # The FULL stack requires the workers profile. A missing worker is
+        # not a warning here: it is the reason the application is not
+        # ready, and a full verification that reports success without a
+        # worker is exactly the false success this check exists to stop.
+        Write-Fail "no Celery worker container is running - the full stack requires the workers profile"
     }
 } else {
     $probeService = $runningWorkers | Select-Object -First 1
@@ -279,16 +310,23 @@ if ($null -eq $ApiBase) {
             } else {
                 Write-Pass "$endpoint : celery check = ok, status='$overall', HTTP 200 - the application is fully ready"
             }
-        } elseif ($runningWorkers.Count -eq 0) {
+        } elseif ($Core -and $runningWorkers.Count -eq 0) {
+            # CORE-ONLY MODE. The worker profile is not part of the core
+            # stack, so the HTTP 503 with status='down' is the EXPECTED
+            # answer and it is accepted - but only with the documented
+            # shape. A different answer is a broken contract and fails.
             if ($overall -ne "down") {
                 Write-Fail "$endpoint : the celery check failed but status='$overall' (expected 'down')"
             } elseif ($probe.StatusCode -ne 503) {
                 Write-Fail "$endpoint : the celery check failed but the HTTP status is $($probe.StatusCode) (expected 503)"
             } else {
                 Write-Warn "$endpoint : celery check = $celery - expected: no worker is running, so the API answers HTTP 503 with status='down'. The application is NOT fully ready; the database and redis checks are the ones that describe the core path."
+                $script:CoreOnly = $true
             }
         } else {
-            Write-Fail "$endpoint : celery check = $celery (workers are running, so this is a real failure)"
+            # FULL MODE (or workers that are running but not answering):
+            # a Celery readiness error is a failure, never a warning.
+            Write-Fail "$endpoint : celery check = $celery (the full stack requires healthy workers, so this is a real failure)"
         }
 
         Write-Info "$endpoint reported HTTP $($probe.StatusCode), status='$overall', version='$($parsed.version)'"
@@ -334,12 +372,45 @@ if (-not $Monitoring) {
 # ---------------------------------------------------------------------------
 Write-Host ""
 if ($script:Failures -eq 0) {
-    Write-Host "All required checks passed." -ForegroundColor Green
+    if ($script:CoreOnly) {
+        # The core path is healthy, but the application is NOT ready. The
+        # summary has to say both: a core-only pass must never be read as
+        # a ready stack.
+        Write-Host "Core checks passed: PostgreSQL and Redis are healthy." -ForegroundColor Green
+        Write-Host "The application is NOT fully ready: no Celery worker is running, so the API answers HTTP 503 with status='down'." -ForegroundColor Yellow
+    } else {
+        Write-Host "All required checks passed." -ForegroundColor Green
+    }
     if ($script:Warnings -gt 0) {
         Write-Host ("$script:Warnings warning(s) - see above.") -ForegroundColor Yellow
     }
-    exit 0
+    return 0
 } else {
     Write-Host "$($script:Failures) check(s) failed, $script:Warnings warning(s)." -ForegroundColor Red
-    exit 1
+    return 1
+}
+}
+
+# ---------------------------------------------------------------------------
+# Command-line entry point
+# ---------------------------------------------------------------------------
+# Dot-sourcing this script (`. ./verify.ps1`) only DEFINES the functions:
+# the checks run when the script is executed, so a test harness can
+# exercise the real functions without terminating itself. The marker
+# variable is a second, explicit way to say the same thing, for a caller
+# that dot-sources the script from a scope where the invocation name is
+# not observable.
+$dotSourced = $MyInvocation.InvocationName -eq '.'
+if (-not $dotSourced) {
+    $marker = Get-Variable -Name 'SocPilotVerifyDotSourced' -Scope Global -ErrorAction SilentlyContinue
+    if ($null -ne $marker) { $dotSourced = $true }
+}
+
+if (-not $dotSourced) {
+    Set-Location -LiteralPath $Root
+    $exitCode = Invoke-SocPilotVerification -Monitoring:$Monitoring -Core:$Core -ProjectName $ProjectName
+    if ($exitCode -ne 0) {
+        exit 1
+    }
+    exit 0
 }

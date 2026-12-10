@@ -1094,3 +1094,44 @@ jobs:
             git status --porcelain
             exit 1
           fi
+
+  powershell-contract:
+    name: PowerShell verification contract
+    # scripts/verify.ps1 is the tool a developer runs after scripts/dev.ps1,
+    # and its EXIT CODE is its contract: a stack that is not fully ready
+    # must never exit 0. The contract tests execute the REAL script in a
+    # real PowerShell runtime, with a stub `docker` and a stub HTTP
+    # endpoint, so the asserted exit codes are the ones a user really
+    # gets. No Docker daemon is needed and no container is started.
+    #
+    # The runner image ships PowerShell 7 (`pwsh`), so the job needs no
+    # installation step and no module from the PowerShell gallery.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show the PowerShell runtime
+        run: pwsh -NoProfile -Command '"PowerShell $($PSVersionTable.PSVersion) on $($PSVersionTable.Platform)"'
+      - name: The PowerShell files parse
+        # The real parser of the runtime, not a delimiter count: a backtick
+        # inside a double-quoted string escapes the closing quote and turns
+        # the rest of the file into a string.
+        run: |
+          pwsh -NoProfile -Command '
+            $failed = $false
+            foreach ($file in @("scripts/verify.ps1", "scripts/tests/verify_contract.tests.ps1")) {
+              $tokens = $null
+              $errors = $null
+              $null = [System.Management.Automation.Language.Parser]::ParseFile(
+                  (Resolve-Path -LiteralPath $file).Path, [ref]$tokens, [ref]$errors)
+              if (@($errors).Count -gt 0) {
+                $failed = $true
+                foreach ($problem in $errors) {
+                  Write-Host "::error file=$file,line=$($problem.Extent.StartLineNumber)::$($problem.Message)"
+                }
+              }
+            }
+            if ($failed) { exit 1 }
+            Write-Host "The PowerShell files parse without a syntax error."
+          '
+      - name: Run the verification contract tests
+        run: pwsh -NoProfile -File scripts/tests/verify_contract.tests.ps1

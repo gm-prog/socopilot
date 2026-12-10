@@ -271,6 +271,37 @@ endpoints:
 Any deviation from that contract is a **failure**, so the script exits
 non-zero; a core-only stack is never reported as ready.
 
+### The exit code of `verify.ps1` is a contract
+
+The verification has two modes, and they do not accept the same stack:
+
+| | `-Core` | full (default) |
+|---|---|---|
+| PostgreSQL and Redis healthy | required | required |
+| a Celery worker is running | optional | **required** |
+| a worker answers `celery inspect ping` | optional | **required** |
+| the API answers HTTP 503 / `status=down` | accepted (core-only) | **a failure** |
+| a Celery readiness error | accepted (core-only) | **a failure** |
+| exit code | `0` when the core path is healthy | `0` only when the whole stack is ready |
+
+In `-Core` mode a missing worker is a warning and the HTTP 503 of the
+core-only contract is accepted, because the `workers` profile is not part of
+the core stack. The summary then says so explicitly: it reports that the
+**core checks passed** and that **the application is NOT fully ready**. In
+the full mode the same situation is a **failure**, and the script exits
+non-zero — a stack without a worker is not a ready stack, and the exit code
+is what a script or a CI job reads.
+
+The contract is executable: `scripts/tests/verify_contract.tests.ps1` runs the
+real `verify.ps1` in a real PowerShell runtime with a stub `docker` and a stub
+HTTP endpoint, and asserts the exit code and the output of eight scenarios
+(core and full mode, healthy and broken datastores, missing and unresponsive
+workers). CI runs it in the `PowerShell verification contract` job:
+
+```powershell
+pwsh -NoProfile -File scripts/tests/verify_contract.tests.ps1
+```
+
 ### 4. Smoke-test the monitoring path
 
 `scripts/smoke_monitoring.py` starts the core API plus monitoring in an
@@ -331,6 +362,22 @@ Every HTTP call it makes is a **direct** connection: an ambient
 Grafana credentials, and a redirect is never followed, so the `Authorization`
 header can not be forwarded to another origin.
 
+Every HTTP call is bounded by **one absolute deadline**, not by a socket
+timeout: the timeout of the connection, of the request and of every single
+read of the status line, the headers and the body is recomputed from the time
+that is left in the stage. A socket timeout alone would only bound one read,
+and a server that answers one byte at a time would keep the request alive far
+beyond the deadline. A result that arrives after the deadline is never
+accepted.
+
+Every diagnostic, Compose output, HTTP body and exception message is
+redacted twice: every credential value this run knows about is removed
+literally, and every assignment of a sensitive environment key (`GF_*`,
+`*PASSWORD`, `*SECRET`, `*TOKEN`, `*API_KEY`, …) is masked even when the
+value was never registered. The second layer matters for the Compose
+preflight, which fails **before** the resolved model — and with it the
+credentials — is known.
+
 ### 5. Run frontend locally
 
 ```powershell
@@ -371,6 +418,13 @@ These are static checks: they read the Compose model, the tracked environment
 examples, the Grafana provisioning, the Prometheus configuration and the two
 startup scripts. They start no container and touch no database.
 
+The **exit code** of `scripts/verify.ps1` is verified in a real PowerShell
+runtime, not with a mirror of its logic:
+
+```powershell
+pwsh -NoProfile -File scripts/tests/verify_contract.tests.ps1
+```
+
 The Compose *schema* is checked separately, with the Docker CLI, because CI
 deliberately does not run Docker at all:
 
@@ -401,6 +455,12 @@ CI is configured in `.github/workflows/ci.yml` with the following jobs:
   model and touches no database. Its checkout disables credential
   persistence (`persist-credentials: false`), because the job only reads
   tracked files; the other jobs are unchanged.
+- `powershell-contract`: runs `scripts/tests/verify_contract.tests.ps1` with
+  the PowerShell runtime of the runner (`pwsh`). The harness executes the
+  real `scripts/verify.ps1` with a stub `docker` and a stub HTTP endpoint and
+  asserts the exit code and the output of the eight scenarios of the
+  verification contract. The job starts **no container** and needs no Docker
+  daemon.
 
 This is a strong starting point; keep the workflow updated if the package manager or test commands change.
 

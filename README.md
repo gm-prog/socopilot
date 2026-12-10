@@ -308,11 +308,18 @@ It requires a free set of host ports (5432, 6379, 8000, 9090, 3001); if one is
 occupied it fails safely and never stops the process that owns it.
 
 It only ever creates and removes a Compose project of its own. The project
-name is claimed before anything is started: if the chosen project already
-exists — including a development stack such as `socopilot-core` — the run
-stops without touching it. The teardown runs `down` **without** `--volumes`,
-so the named volumes survive, and a failed teardown is reported as a failed
-run rather than as success.
+name is always unique: `--project` is a **prefix** and a per-invocation
+suffix is appended (`socopilot-d1-smoke-<pid>-<suffix>` by default), so two
+concurrent runs never share a project and a user-supplied prefix can never
+collide with a development stack such as `socopilot-core`. The teardown is
+armed only once the startup is actually attempted, and it runs `down`
+**without** `--volumes`, so the named volumes survive. A failed teardown is
+reported as a failed run rather than as success.
+
+Every HTTP call it makes is a **direct** connection: an ambient
+`HTTP_PROXY`/`HTTPS_PROXY` environment variable can never intercept the
+Grafana credentials, and a redirect is never followed, so the `Authorization`
+header can not be forwarded to another origin.
 
 ### 5. Run frontend locally
 

@@ -909,17 +909,52 @@ def test_smoke_script_uses_the_same_project_and_env_for_every_call() -> None:
     assert "--project-name" in helper
     assert "--env-file" in helper
 
-    # No other function may assemble a Compose command line itself. A printed
-    # recovery hint is not a command, so string literals are ignored.
-    for name, node in functions.items():
-        if name == "compose_cmd":
+    # No other function may assemble a Compose command line itself. The
+    # check runs on the EXECUTABLE argument lists: the string literals are
+    # part of the command and have to be inspected. A printed recovery hint
+    # is not a command, so the print() calls are exempt - but nothing else
+    # is.
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
             continue
-        segment = ast.get_source_segment(source, node) or ""
-        without_literals = re.sub(r'"(?:[^"\\]|\\.)*"', '""', segment)
-        assert "--project-name" not in without_literals, (
-            f"'{name}' builds its own Compose command; the project name must come from "
-            "the single helper so every call agrees"
+        if not isinstance(node.func, ast.Name) or node.func.id != "run":
+            continue
+        arguments = [
+            argument.value
+            for argument in node.args
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str)
+        ]
+        arguments += [
+            keyword.value.value
+            for keyword in node.keywords
+            if isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, str)
+        ]
+        flattened = " ".join(arguments)
+        assert "--project-name" not in flattened, (
+            "a command builds its own Compose command line; the project name must "
+            "come from the single helper so every call agrees"
         )
+
+    # The recovery hint is a printed command, not an executed one: it may
+    # name the project, but it must carry the same arguments as the
+    # automatic teardown.
+    hints = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "print"
+    ]
+    hint_sources = [ast.get_source_segment(source, hint) or "" for hint in hints]
+    recovery = [text for text in hint_sources if "--project-name" in text]
+    assert recovery, "the teardown must print a recovery command"
+    assert "--profile" in recovery[0] and "MONITORING_PROFILE" in recovery[0], (
+        "the recovery command must carry the monitoring profile, exactly like the "
+        "automatic teardown"
+    )
+    assert "--volumes" not in recovery[0], (
+        "the recovery command must never delete the project's volumes"
+    )
 
 
 def test_smoke_script_never_prints_grafana_credentials() -> None:
@@ -1090,22 +1125,49 @@ def test_smoke_script_reports_a_failed_teardown(smoke_module, monkeypatch) -> No
 def test_smoke_script_tears_the_project_down_after_an_unexpected_error(
     smoke_module, monkeypatch
 ) -> None:
-    """An unexpected exception must not leave the project running."""
-    calls = _fake_docker(monkeypatch, smoke_module)
-    instance = _smoke_instance(smoke_module, {"services": {}})
-    instance.owns_project = True
+    """The CLI itself must tear the project down after an unexpected error.
 
-    def boom() -> None:
+    The test drives `main()`, not the internals: it would still pass if
+    `main()` stopped cleaning up after an unexpected error.
+    """
+    calls = _fake_docker(monkeypatch, smoke_module)
+    # The CLI refuses to run without a Docker CLI; the fake runner stands in
+    # for it.
+    monkeypatch.setattr(smoke_module.shutil, "which", lambda name: "/usr/bin/docker")
+
+    def boom(self) -> None:
+        # The startup was attempted, so the teardown has to be armed.
+        self.owns_project = True
         raise IndexError("unexpected")
 
-    instance.run_all = boom  # type: ignore[method-assign]
-    with pytest.raises(IndexError):
-        instance.run_all()
+    monkeypatch.setattr(smoke_module.MonitoringSmokeTest, "run_all", boom)
 
-    instance.cleanup()
+    exit_code = smoke_module.main([])
+    assert exit_code != 0, "an unexpected error must be a failed run"
     assert [c for c in calls if "down" in c], (
         "the teardown must still run after an unexpected error"
     )
+
+
+def test_smoke_script_reports_a_failed_teardown_through_the_cli(smoke_module, monkeypatch) -> None:
+    """A failed `down` after successful checks must make the CLI exit 1."""
+    calls = _fake_docker(monkeypatch, smoke_module, down_fails=True)
+    # The CLI refuses to run without a Docker CLI; the fake runner stands in
+    # for it.
+    monkeypatch.setattr(smoke_module.shutil, "which", lambda name: "/usr/bin/docker")
+
+    def fake_run_all(self) -> None:
+        # The checks passed and the startup was attempted, so the teardown
+        # has to be armed.
+        self.owns_project = True
+
+    monkeypatch.setattr(smoke_module.MonitoringSmokeTest, "run_all", fake_run_all)
+
+    exit_code = smoke_module.main([])
+    assert exit_code == 1, (
+        "a failed teardown after successful checks must be reported as a failed run"
+    )
+    assert [c for c in calls if "down" in c]
 
 
 def test_smoke_script_accepts_the_real_topology(smoke_module, compose_model: dict) -> None:
@@ -1427,7 +1489,7 @@ def test_smoke_script_rejects_a_success_that_arrives_after_the_deadline(
     instance = _smoke_instance(smoke_module, {"services": {}})
     deadline = smoke_module.Deadline(30.0, "grafana")
 
-    def fake_http_get(url, *, timeout=15.0, basic_auth=None):
+    def fake_http_get(url, *, timeout=15.0, basic_auth=None, **kwargs):
         # The request consumed the whole remaining budget.
         deadline.started -= deadline.seconds + 1.0
         return 200, '{"database":"ok"}'
@@ -1450,7 +1512,7 @@ def test_smoke_script_keeps_the_last_response_for_diagnostics(smoke_module, monk
     instance = _smoke_instance(smoke_module, {"services": {}})
     deadline = smoke_module.Deadline(5.0, "grafana")
 
-    def fake_http_get(url, *, timeout=15.0, basic_auth=None):
+    def fake_http_get(url, *, timeout=15.0, basic_auth=None, **kwargs):
         return 502, "grafana is not ready yet"
 
     def fake_sleep(seconds):
@@ -1643,7 +1705,7 @@ def test_smoke_script_proves_the_counter_grows_after_a_traffic_burst(
         queries.append(query)
         return counter["value"]
 
-    def fake_http_get(url, *, timeout=15.0, basic_auth=None):
+    def fake_http_get(url, *, timeout=15.0, basic_auth=None, **kwargs):
         counter["value"] += 1.0
         return 200, "{}"
 
@@ -1699,7 +1761,7 @@ def test_smoke_script_reads_the_counter_name_from_the_exposition(smoke_module) -
 
     original = smoke_module.http_get
 
-    def fake_http_get(url, *, timeout=15.0, basic_auth=None):
+    def fake_http_get(url, *, timeout=15.0, basic_auth=None, **kwargs):
         return 200, body
 
     smoke_module.http_get = fake_http_get
@@ -1991,3 +2053,235 @@ def test_the_infra_static_job_stays_docker_free() -> None:
         assert "docker " not in run and "docker compose" not in run, (
             "the infra-static job must not shell out to docker"
         )
+
+
+# ---------------------------------------------------------------------------
+# Stage D1 third pass: the regressions the CodeRabbit re-review of
+# 76e2183 pointed at
+# ---------------------------------------------------------------------------
+
+
+def test_the_smoke_script_uses_the_provisioned_dashboard_uids(smoke_module) -> None:
+    """A wrong dashboard UID makes the smoke test fail at runtime.
+
+    The UID of a provisioned dashboard is the `uid` field of its JSON
+    document. A hard-coded typo is invisible to every static check, so the
+    constant is compared with the tracked files.
+    """
+    provisioned = set()
+    for path in sorted(DASHBOARD_JSON_DIR.glob("*.json")):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        provisioned.add(str(document.get("uid")))
+
+    assert set(smoke_module.DASHBOARD_UIDS) == provisioned, (
+        "the smoke test must address the dashboards by their provisioned UID"
+    )
+    assert "socopilot-phase2" in smoke_module.DASHBOARD_UIDS
+
+
+def test_the_smoke_script_makes_direct_http_connections(smoke_module) -> None:
+    """No ambient proxy and no cross-origin redirect for the credentials."""
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    assert "http.client" in source, "the HTTP calls must go through a direct connection"
+    assert "urllib.request" not in source, (
+        "urllib.request honours the ambient proxy environment variables; the "
+        "Grafana credentials would travel through that proxy"
+    )
+    assert "urlopen" not in source
+
+
+def test_the_http_read_is_bounded_by_the_deadline(smoke_module) -> None:
+    """A pending read has to be interruptible by the stage deadline."""
+    body = _smoke_functions(smoke_module)["http_get"]
+    assert "deadline.expired()" in body, "the body read must be interruptible by the stage deadline"
+    assert "read1" in body, (
+        "the body must be read in chunks, so the deadline can be checked between the reads"
+    )
+    assert "deadline.remaining()" in body, (
+        "the socket timeout must never exceed the time that is left in the stage"
+    )
+
+
+def test_the_deadline_budget_never_extends_the_stage(smoke_module) -> None:
+    deadline = smoke_module.Deadline(10.0, "api")
+    deadline.started -= 9.999
+    remaining = deadline.remaining()
+    assert deadline.budget(60.0) <= remaining, (
+        "an operation may never be given more time than the stage has left"
+    )
+
+
+def test_the_project_name_is_unique_even_with_a_user_supplied_prefix(
+    smoke_module,
+) -> None:
+    """Two concurrent runs must never share a Compose project."""
+    args = smoke_module.build_parser().parse_args(["--project", "socopilot-core"])
+    first = smoke_module.MonitoringSmokeTest(args)
+    second = smoke_module.MonitoringSmokeTest(args)
+    assert first.project != second.project
+    assert first.project.startswith("socopilot-core-")
+
+    default = smoke_module.build_parser().parse_args([])
+    assert smoke_module.MonitoringSmokeTest(default).project.startswith("socopilot-d1-smoke-")
+
+
+def test_the_teardown_is_armed_only_when_the_startup_is_attempted(
+    smoke_module,
+) -> None:
+    """The preflight creates nothing, so it must not arm the teardown."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    assert instance.owns_project is False
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    armed = [line.strip() for line in source.splitlines() if "self.owns_project = True" in line]
+    assert len(armed) == 1, "the teardown is armed in exactly one place"
+    start = source.index("def step_start")
+    assert source.index("self.owns_project = True") > start, (
+        "the teardown must be armed when the startup is attempted, not before"
+    )
+
+
+def test_the_prometheus_job_needs_the_path_and_the_target_in_one_job(
+    smoke_module, tmp_path
+) -> None:
+    """An unrelated job must not take over the name of the API job."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.repo_root = tmp_path
+    config = tmp_path / "infra" / "prometheus"
+    config.mkdir(parents=True)
+    # Neither job has the path AND the target: the first scrapes another
+    # target, the second scrapes another path.
+    (config / "prometheus.yml").write_text(
+        "scrape_configs:\n"
+        "  - job_name: other-job\n"
+        "    metrics_path: /metrics\n"
+        "    static_configs:\n"
+        '      - targets: ["other:8000"]\n'
+        "  - job_name: api-job\n"
+        "    metrics_path: /other\n"
+        "    static_configs:\n"
+        '      - targets: ["api:8000"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.prometheus_api_job()
+    assert excinfo.value.stage == "prometheus"
+
+
+def test_a_dashboard_document_must_carry_the_dashboard_structure(smoke_module, tmp_path) -> None:
+    """A JSON file without a 'panels' key is not a dashboard."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.repo_root = tmp_path
+    dashboards = tmp_path / "infra" / "grafana" / "provisioning" / "dashboards" / "json"
+    dashboards.mkdir(parents=True)
+    (dashboards / "no-panels.json").write_text(
+        json.dumps({"uid": "x", "title": "no panels"}), encoding="utf-8"
+    )
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.dashboard_expressions()
+    assert excinfo.value.stage == "grafana"
+    assert "panels" in str(excinfo.value)
+
+
+def test_a_dashboard_panel_without_targets_stays_valid(smoke_module, tmp_path) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.repo_root = tmp_path
+    dashboards = tmp_path / "infra" / "grafana" / "provisioning" / "dashboards" / "json"
+    dashboards.mkdir(parents=True)
+    (dashboards / "ok.json").write_text(
+        json.dumps({"uid": "x", "panels": [{"title": "no targets"}]}), encoding="utf-8"
+    )
+    assert instance.dashboard_expressions() == []
+
+
+def test_a_grafana_authentication_failure_is_reported_separately(smoke_module, monkeypatch) -> None:
+    """HTTP 401 is a credential problem, not a missing datasource."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.grafana_auth = ("admin", "secret")
+
+    def fake_http_get(url, *, timeout=15.0, basic_auth=None, **kwargs):
+        # The health endpoint is fine; the authenticated datasource call is
+        # the one that is rejected.
+        if url.endswith("/api/health"):
+            return 200, '{"database":"ok"}'
+        return 401, '{"message":"invalid credentials"}'
+
+    monkeypatch.setattr(smoke_module, "http_get", fake_http_get)
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.step_grafana()
+    assert excinfo.value.stage == "grafana"
+    assert "credential" in str(excinfo.value).lower()
+    assert "401" in str(excinfo.value)
+
+
+def test_the_traffic_proof_requires_the_completed_request_count(smoke_module, monkeypatch) -> None:
+    """The counter has to grow by at least the number of burst requests."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.args.timeout = 0.5
+
+    monkeypatch.setattr(
+        instance,
+        "discover_http_metric",
+        lambda dl: ("http_requests_total", ["/api/v1/health", "/api/v1/ready"]),
+    )
+    # The counter only grows by ONE, no matter how many requests arrive.
+    counter = {"value": 1.0}
+
+    def fake_query(query, dl):
+        return counter["value"]
+
+    def fake_http_get(url, *, timeout=15.0, basic_auth=None, **kwargs):
+        return 503, "{}"
+
+    monkeypatch.setattr(instance, "query_prometheus", fake_query)
+    monkeypatch.setattr(smoke_module, "http_get", fake_http_get)
+    monkeypatch.setattr(smoke_module.time, "sleep", lambda seconds: None)
+
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.step_http_metric_has_data()
+    assert excinfo.value.stage == "prometheus"
+
+
+def test_the_recovery_command_carries_the_monitoring_profile() -> None:
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    assert "--profile {MONITORING_PROFILE} down" in source, (
+        "the printed recovery command must stop Prometheus and Grafana too"
+    )
+
+
+def test_the_volume_inventory_never_replaces_the_teardown_result(smoke_module, monkeypatch) -> None:
+    """A failing volume inventory must not escape the teardown."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.owns_project = True
+
+    def fake_run(argv, **kwargs):
+        if "volume" in argv:
+            raise smoke_module.SmokeFailure("cleanup", "the volume inventory failed")
+        return smoke_module.CommandResult(argv, 0, "", "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    torn_down, remaining = instance.cleanup()
+    assert torn_down is True, (
+        "a failed volume inventory must not turn a successful teardown into a failure"
+    )
+    assert remaining == []
+
+
+def test_the_verify_script_selects_the_matching_port_line() -> None:
+    """A warning line must not replace the published-port mapping."""
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+    section = text[text.index("function Get-ComposePublishedPort") :]
+    section = section[: section.index("\n}\n")]
+    assert "-match" in section, (
+        "the published port must be taken from the line that MATCHES the mapping"
+    )
+    assert 'if ($trimmed -eq "") { continue }' in section, "blank lines must be skipped"
+    assert "foreach" in section, "every line has to be inspected, not only the first one"
+
+
+def test_the_ci_comment_does_not_claim_a_resolved_compose_model() -> None:
+    text = CI_WORKFLOW.read_text(encoding="utf-8")
+    assert "RAW" in text and "Compose YAML" in text, (
+        "the schema step validates the raw Compose YAML, not a resolved model"
+    )
+    assert "renders the Compose model in-process" not in text

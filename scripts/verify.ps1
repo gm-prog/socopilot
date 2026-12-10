@@ -80,22 +80,22 @@ function Get-ComposePublishedPort {
     $result = Invoke-Compose -ComposeArgs @("port", $Service, $ContainerPort)
     if ($result.ExitCode -ne 0) { return $null }
 
-    $line = $null
+    # `docker compose port` prints "host:published", e.g. "127.0.0.1:8000".
+    # An IPv6 host is printed in brackets, e.g. "[::1]:8000". The line that
+    # matches that shape is selected, NOT simply the first non-blank line:
+    # a warning printed on stdout must not replace the mapping.
     foreach ($candidate in ($result.Output -split "`n")) {
         $trimmed = $candidate.Trim()
-        if ($trimmed -ne "") { $line = $trimmed; break }
-    }
-    if ($null -eq $line) { return $null }
+        if ($trimmed -eq "") { continue }
 
-    # `docker compose port` prints "host:published", e.g. "127.0.0.1:8000".
-    # An IPv6 host is printed in brackets, e.g. "[::1]:8000".
-    $normalized = $line
-    if ($normalized.StartsWith("[")) {
-        $closing = $normalized.IndexOf("]")
-        if ($closing -gt 0) { $normalized = $normalized.Substring(1, $closing - 1) }
-    }
-    if ($normalized -match "^(?<host>[0-9a-fA-F\.:]+):(?<port>[0-9]+)$") {
-        return @{ Host = $Matches.host; Port = [int]$Matches.port }
+        $normalized = $trimmed
+        if ($normalized.StartsWith("[")) {
+            $closing = $normalized.IndexOf("]")
+            if ($closing -gt 0) { $normalized = $normalized.Substring(1, $closing - 1) }
+        }
+        if ($normalized -match "^(?<host>[0-9a-fA-F\.:]+):(?<port>[0-9]+)$") {
+            return @{ Host = $Matches.host; Port = [int]$Matches.port }
+        }
     }
     return $null
 }

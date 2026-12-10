@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import math
 import os
@@ -32,9 +33,7 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
@@ -53,6 +52,10 @@ GRAFANA_ENV_EXAMPLE = REPO_ROOT / "docker" / "grafana.env.example"
 
 MONITORING_PROFILE = "monitoring"
 REQUESTED_SERVICES = ("api", "prometheus", "grafana")
+
+# The default PREFIX of the isolated Compose project. The final project name
+# is the prefix plus a per-invocation suffix, so it is never shared.
+DEFAULT_PROJECT_PREFIX = "socopilot-d1-smoke"
 
 # The services the core monitoring topology is expected to contain, derived
 # from the Compose dependency graph rather than assumed.
@@ -73,7 +76,7 @@ FORBIDDEN_SERVICES = {
 # Host ports the core monitoring topology is expected to publish.
 EXPECTED_PORTS = {5432, 6379, 8000, 9090, 3001}
 
-DASHBOARD_UIDS = ("socopilot-overview", "soc-phase2")
+DASHBOARD_UIDS = ("socopilot-overview", "socopilot-phase2")
 DATASOURCE_UID = "socopilot-prometheus"
 
 API_BASE = "http://127.0.0.1:8000"
@@ -173,7 +176,8 @@ class Deadline:
 
         It is the operation's own maximum, bounded by the time that is left
         in the stage: a 60 second command can never run inside a one second
-        stage.
+        stage. The result is never LARGER than the time that is left - the
+        operation may not extend the budget it is bound to.
         """
         remaining = self.remaining()
         if remaining <= 0:
@@ -181,7 +185,7 @@ class Deadline:
                 self.stage,
                 f"the '{self.stage}' stage exceeded its {self.seconds:g}s deadline",
             )
-        return max(0.001, min(cap, remaining))
+        return min(cap, remaining)
 
     def sleep(self, seconds: float) -> None:
         """Sleep, but never longer than the time that is left."""
@@ -262,26 +266,62 @@ def http_get(
     *,
     timeout: float = 15.0,
     basic_auth: tuple[str, str] | None = None,
+    deadline: Deadline | None = None,
 ) -> tuple[int, str]:
-    """GET a URL. Returns (status, body); status 0 means the request failed."""
-    request = urllib.request.Request(url, method="GET")
-    if basic_auth is not None:
-        token = base64.b64encode(f"{basic_auth[0]}:{basic_auth[1]}".encode()).decode("ascii")
-        request.add_header("Authorization", f"Basic {token}")
+    """GET a URL over a DIRECT connection. Returns (status, body).
+
+    The connection is made with `http.client` rather than with
+    `urllib`, for three reasons:
+
+    * an ambient `HTTP_PROXY`/`HTTPS_PROXY` environment variable can never
+      intercept the request - the Grafana credentials would travel through
+      that proxy;
+    * one socket timeout covers the WHOLE operation (connect, request,
+      headers and body) instead of each phase separately, and the body is
+      read in chunks so an expired deadline interrupts a pending read;
+    * a redirect is never followed, so the `Authorization` header can not
+      be forwarded to another origin.
+
+    A status of 0 means the request itself failed.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "http" or not parsed.hostname:
+        return 0, f"unsupported URL: {url}"
+
+    budget = timeout
+    if deadline is not None:
+        budget = min(budget, deadline.remaining())
+    if budget <= 0:
+        return 0, "the stage deadline expired before the request could start"
+
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+
+    connection = None
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8", "replace")
-            return int(response.status), body
-    except urllib.error.HTTPError as exc:
-        try:
-            body = exc.read().decode("utf-8", "replace")
-        except (OSError, ValueError):  # pragma: no cover - defensive
-            body = ""
-        return int(exc.code), body
-    except urllib.error.URLError as exc:
-        return 0, str(getattr(exc, "reason", exc))
+        connection = http.client.HTTPConnection(parsed.hostname, parsed.port or 80, timeout=budget)
+        headers = {"Accept": "*/*", "Connection": "close"}
+        if basic_auth is not None:
+            token = base64.b64encode(f"{basic_auth[0]}:{basic_auth[1]}".encode()).decode("ascii")
+            headers["Authorization"] = f"Basic {token}"
+        connection.request("GET", path, headers=headers)
+        response = connection.getresponse()
+
+        chunks: list[bytes] = []
+        while True:
+            if deadline is not None and deadline.expired():
+                return 0, "the stage deadline expired while the body was read"
+            chunk = response.read1(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return int(response.status), b"".join(chunks).decode("utf-8", "replace")
     except Exception as exc:  # noqa: BLE001 - the smoke test must report, never crash
         return 0, f"{type(exc).__name__}: {exc}"
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 def parse_json(text: str) -> Any:
@@ -377,7 +417,13 @@ class MonitoringSmokeTest:
         # attribute this constructor reads has to be produced by the parser
         # below. Reading a name the parser does not produce raises an
         # AttributeError before the first stage ran.
-        self.project = args.project or (f"socopilot-d1-smoke-{os.getpid()}-{uuid.uuid4().hex[:8]}")
+        # The project name is ALWAYS unique: the requested value is only a
+        # PREFIX and a per-invocation suffix is appended. Two concurrent
+        # runs therefore never share a project, and a user-supplied prefix
+        # can never collide with a development stack.
+        self.project = (
+            f"{args.project or DEFAULT_PROJECT_PREFIX}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        )
         self.compose_model: dict[str, Any] = {}
         self.services: dict[str, Any] = {}
         self.grafana_auth: tuple[str, str] | None = None
@@ -485,7 +531,11 @@ class MonitoringSmokeTest:
                     http_status=last_status,
                     body=bounded(self.redact(last_body)),
                 )
-            last_status, last_body = http_get(url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS))
+            last_status, last_body = http_get(
+                url,
+                timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
+                deadline=deadline,
+            )
             if accept(last_status, last_body):
                 if deadline.expired():
                     self.fail(
@@ -539,27 +589,27 @@ class MonitoringSmokeTest:
         )
 
     def step_project_ownership(self, deadline: Deadline) -> None:
-        """Refuse to reuse a project that already exists.
+        """Refuse to continue when the project already exists.
 
         The teardown runs `docker compose down --remove-orphans` on the
         project. That is only safe for a project this run created: applying
-        it to a running development stack would stop and remove it. The
-        project name is therefore claimed exclusively before anything is
-        started.
+        it to a running development stack would stop and remove it.
 
-        Containers and networks are the resources `down` removes, so both
-        are checked. Volumes are left alone by the teardown (`down` runs
-        without `--volumes`), so a leftover volume is reported but does not
-        block the run.
+        The project name is unique per invocation (the requested value is a
+        PREFIX and a per-invocation suffix is appended), so two concurrent
+        runs can never share it. This check is the safety net for the
+        remaining case: a name that already carries resources.
+
+        Containers and networks are the resources `down` removes, so their
+        presence is a hard stop. A volume is NOT a hard stop: the teardown
+        runs `down` WITHOUT `--volumes`, so a leftover volume is preserved
+        and can never be removed by this run.
         """
         containers = self._project_resources(
             ["docker", "ps", "-a", "--format", "{{.ID}}"], deadline
         )
         networks = self._project_resources(
             ["docker", "network", "ls", "--format", "{{.Name}}"], deadline
-        )
-        volumes = self._project_resources(
-            ["docker", "volume", "ls", "--format", "{{.Name}}"], deadline
         )
 
         if containers or networks:
@@ -570,16 +620,10 @@ class MonitoringSmokeTest:
                 networks=bounded(networks, 500),
                 remedy=(
                     "The smoke test only creates and removes a project of its own. "
-                    "Choose another name with --project, or remove that project first."
+                    "Remove that project first, or pass a different --project prefix."
                 ),
             )
-        self.owns_project = True
-        self.ok(f"the project '{self.project}' does not exist yet and is claimed by this run")
-        if volumes:
-            self.ok(
-                "note: the project has leftover volumes, which the teardown preserves: "
-                + bounded(volumes, 300)
-            )
+        self.ok(f"the project '{self.project}' does not exist yet")
 
     def _project_resources(self, argv: Sequence[str], deadline: Deadline) -> str:
         """The resources of this project that carry its Compose label."""
@@ -768,8 +812,10 @@ class MonitoringSmokeTest:
     def step_start(self) -> None:
         deadline = Deadline(self.args.timeout, "start")
         self.stage("start: core API plus monitoring")
-        # The project was claimed in the preflight, so a partially failed
-        # `up` still leaves a project this run may remove.
+        # The teardown is armed HERE and not earlier: this is the first
+        # moment this invocation creates anything, so from here on a
+        # partially failed `up` still leaves a project this run may remove.
+        self.owns_project = True
         self.compose(
             "up",
             "-d",
@@ -857,6 +903,10 @@ class MonitoringSmokeTest:
                 health = postgres.get("health", "")
                 last = f"state={postgres.get('state', '')} health={health or '(none)'}"
                 if health == "healthy":
+                    # The result must still be inside the stage: a health
+                    # state that arrives after the deadline is a timeout,
+                    # not a success.
+                    deadline.assert_fresh()
                     self.ok("the PostgreSQL container reports healthy")
                     return
             deadline.sleep(POLL_INTERVAL_SECONDS)
@@ -955,7 +1005,9 @@ class MonitoringSmokeTest:
 
         for endpoint in API_PROBE_ROUTES:
             status, body = http_get(
-                f"{API_BASE}{endpoint}", timeout=deadline.budget(HTTP_TIMEOUT_SECONDS)
+                f"{API_BASE}{endpoint}",
+                timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
+                deadline=deadline,
             )
             deadline.assert_fresh()
             document = parse_json(body)
@@ -1031,7 +1083,9 @@ class MonitoringSmokeTest:
     def query_prometheus(self, query: str, deadline: Deadline) -> float:
         """Run an instant query and return the single scalar it produced."""
         url = f"{PROMETHEUS_BASE}/api/v1/query?" + urllib.parse.urlencode({"query": query})
-        status, body = http_get(url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS))
+        status, body = http_get(
+            url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS), deadline=deadline
+        )
         deadline.assert_fresh()
         if status != 200:
             self.fail(
@@ -1078,9 +1132,13 @@ class MonitoringSmokeTest:
             )
 
         # A tiny, targeted reader: the file is a flat list of scrape jobs,
-        # and only the job that scrapes the API's /metrics matters here.
+        # and only the job that scrapes the API's /metrics matters here. The
+        # path AND the target have to belong to the SAME job, so an
+        # unrelated job can never take over the name that the `up` and the
+        # counter queries use.
         job: str | None = None
         current: str | None = None
+        path_of: dict[str, str] = {}
         for raw in content.splitlines():
             stripped = raw.strip()
             if stripped.startswith("- "):
@@ -1088,14 +1146,12 @@ class MonitoringSmokeTest:
             if stripped.startswith("job_name:"):
                 current = stripped.split(":", 1)[1].strip().strip("'\"")
                 continue
-            if stripped.startswith("metrics_path:"):
-                metrics_path = stripped.split(":", 1)[1].strip().strip("'\"")
-                if metrics_path == "/metrics" and current:
-                    job = current
+            if stripped.startswith("metrics_path:") and current:
+                path_of[current] = stripped.split(":", 1)[1].strip().strip("'\"")
                 continue
             if stripped.startswith("targets:") and current:
                 targets = stripped.split(":", 1)[1]
-                if "api:8000" in targets:
+                if "api:8000" in targets and path_of.get(current) == "/metrics":
                     job = current
                 current = None
 
@@ -1128,7 +1184,9 @@ class MonitoringSmokeTest:
                     remedy="Check the Prometheus container logs and the scrape configuration.",
                 )
             url = f"{PROMETHEUS_BASE}/api/v1/query?" + urllib.parse.urlencode({"query": query})
-            status, body = http_get(url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS))
+            status, body = http_get(
+                url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS), deadline=deadline
+            )
             if status == 200:
                 document = parse_json(body)
                 last = document
@@ -1137,6 +1195,9 @@ class MonitoringSmokeTest:
                     if results:
                         value = results[0].get("value") or [None, "0"]
                         if len(value) > 1 and str(value[1]) == "1":
+                            # The scrape result must still be inside the
+                            # stage; a late answer is a timeout.
+                            deadline.assert_fresh()
                             self.ok(f'Prometheus reports up{{job="{job}"}} == 1')
                             return
             deadline.sleep(POLL_INTERVAL_SECONDS)
@@ -1150,7 +1211,9 @@ class MonitoringSmokeTest:
         carries the /metrics route can never satisfy the traffic check.
         """
         status, body = http_get(
-            f"{API_BASE}/metrics", timeout=deadline.budget(HTTP_TIMEOUT_SECONDS)
+            f"{API_BASE}/metrics",
+            timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
+            deadline=deadline,
         )
         deadline.assert_fresh()
         if status != 200:
@@ -1208,14 +1271,35 @@ class MonitoringSmokeTest:
         self.ok(f"the counter for {routes} is {before} before the traffic burst")
 
         # Real traffic to the very routes the counter is constrained to.
+        # Every response that actually reached the API counts: an HTTP 503
+        # is the EXPECTED answer in core mode, and only a request that never
+        # arrived (status 0) failed to be counted.
+        completed = 0
         for _ in range(5):
             for route in routes:
-                http_get(f"{API_BASE}{route}", timeout=deadline.budget(HTTP_TIMEOUT_SECONDS))
+                burst_status, _ = http_get(
+                    f"{API_BASE}{route}",
+                    timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
+                    deadline=deadline,
+                )
                 deadline.assert_fresh()
-        self.ok(f"sent 5 request(s) to each of {routes}")
+                if burst_status != 0:
+                    completed += 1
+        if completed == 0:
+            self.fail(
+                "prometheus",
+                "not a single request of the traffic burst reached the API",
+                remedy=(
+                    "The counter can only grow when the generated traffic really "
+                    "arrives. Check that the API is reachable on the published port."
+                ),
+            )
+        self.ok(f"sent 5 request(s) to each of {routes}; {completed} of them reached the API")
 
         # Prometheus scrapes the API on its own interval; wait for the counter
-        # to grow, bounded by the stage deadline.
+        # to grow, bounded by the stage deadline. The growth has to cover
+        # every completed request of the burst, so a counter that only moved
+        # because of the earlier health probes cannot satisfy the proof.
         after = before
         while True:
             if deadline.expired():
@@ -1225,16 +1309,17 @@ class MonitoringSmokeTest:
                     query=query,
                     before=before,
                     after=after,
+                    completed_requests=completed,
                     remedy=(
                         "Allow one Prometheus scrape interval to elapse and re-run the smoke test."
                     ),
                 )
             deadline.sleep(POLL_INTERVAL_SECONDS)
             after = self.query_prometheus(query, deadline)
-            if after > before:
+            if after - before >= completed:
                 self.ok(
                     f"the counter for {routes} grew from {before} to {after} after the "
-                    "traffic burst"
+                    f"traffic burst ({completed} completed request(s) were counted)"
                 )
                 return
 
@@ -1276,6 +1361,17 @@ class MonitoringSmokeTest:
                 self.fail(
                     "grafana",
                     f"the dashboard file {path} is not a JSON object",
+                    path=str(path),
+                )
+            # A dashboard document has to carry the dashboard structure. A
+            # file without a 'panels' key is not a dashboard with no panels,
+            # it is not a dashboard at all, and accepting it would hide a
+            # broken provisioning file. A panel without 'targets' stays
+            # valid: it simply has no query.
+            if "panels" not in document:
+                self.fail(
+                    "grafana",
+                    f"the dashboard file {path} has no 'panels' structure",
                     path=str(path),
                 )
             expressions.extend(self._panel_expressions(path, document.get("panels")))
@@ -1357,9 +1453,28 @@ class MonitoringSmokeTest:
             f"{GRAFANA_BASE}/api/datasources/uid/{DATASOURCE_UID}",
             timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
             basic_auth=self.grafana_auth,
+            deadline=deadline,
         )
         deadline.assert_fresh()
         datasource = parse_json(body)
+        if status in (401, 403):
+            # An authentication failure is a DIFFERENT problem from a
+            # missing datasource, and it needs a different remedy: the
+            # Grafana volume is persistent, so a saved installation can
+            # still hold the credentials of an earlier run.
+            self.fail(
+                "grafana",
+                f"Grafana rejected the credentials (HTTP {status})",
+                http_status=status,
+                body=bounded(self.redact(body)),
+                remedy=(
+                    "The Grafana admin credentials of docker/grafana.env do not match "
+                    "the ones the running Grafana instance was initialised with. The "
+                    "grafana_data volume is persistent and is NOT deleted by this run, "
+                    "so either point docker/grafana.env at the saved credentials or "
+                    "re-run with a fresh project."
+                ),
+            )
         if status != 200 or not isinstance(datasource, dict):
             self.fail(
                 "grafana",
@@ -1382,6 +1497,7 @@ class MonitoringSmokeTest:
                 f"{GRAFANA_BASE}/api/dashboards/uid/{uid}",
                 timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
                 basic_auth=self.grafana_auth,
+                deadline=deadline,
             )
             deadline.assert_fresh()
             document = parse_json(body)
@@ -1408,7 +1524,10 @@ class MonitoringSmokeTest:
                 + urllib.parse.urlencode({"query": expression})
             )
             status, body = http_get(
-                url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS), basic_auth=self.grafana_auth
+                url,
+                timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
+                basic_auth=self.grafana_auth,
+                deadline=deadline,
             )
             deadline.assert_fresh()
             document = parse_json(body)
@@ -1513,9 +1632,13 @@ class MonitoringSmokeTest:
                 f"'{self.project}' may still exist.",
                 flush=True,
             )
+            # The recovery command carries the same arguments as the
+            # automatic teardown, INCLUDING the monitoring profile: without
+            # it, `down` would not stop Prometheus and Grafana.
             print(
                 f"  remove it with: docker compose --project-name {self.project} "
-                f"--env-file {self.env_file} -f {self.compose_file} down",
+                f"--env-file {self.env_file} -f {self.compose_file} "
+                f"--profile {MONITORING_PROFILE} down",
                 flush=True,
             )
         print(
@@ -1523,19 +1646,31 @@ class MonitoringSmokeTest:
             flush=True,
         )
 
-        volumes = run(
-            [
-                "docker",
-                "volume",
-                "ls",
-                "--filter",
-                f"label=com.docker.compose.project={self.project}",
-                "--format",
-                "{{.Name}}",
-            ],
-            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
-        )
-        remaining = [line.strip() for line in volumes.stdout.splitlines() if line.strip()]
+        # The volume inventory is BEST EFFORT. It must never replace the
+        # teardown result and must never let an exception escape the
+        # `finally` block of main(): a failure here only means the list of
+        # preserved volumes is unknown.
+        remaining: list[str] = []
+        try:
+            volumes = run(
+                [
+                    "docker",
+                    "volume",
+                    "ls",
+                    "--filter",
+                    f"label=com.docker.compose.project={self.project}",
+                    "--format",
+                    "{{.Name}}",
+                ],
+                timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
+            )
+            remaining = [line.strip() for line in volumes.stdout.splitlines() if line.strip()]
+        except SmokeFailure as failure:
+            print(
+                f"note: the volume inventory is unavailable ({failure.message}); the "
+                "teardown result is unaffected.",
+                flush=True,
+            )
         if remaining:
             print("preserved named volumes:", flush=True)
             for name in remaining:
@@ -1643,9 +1778,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         exit_code = 1
     finally:
         # The teardown always runs, whatever happened above, so a failed run
-        # never leaves containers and ports behind.
+        # never leaves containers and ports behind. An exception of the
+        # teardown itself must not escape this block: it would hide the
+        # exit code of the run.
         if not args.keep:
-            torn_down, _ = test.cleanup()
+            try:
+                torn_down, _ = test.cleanup()
+            except Exception as error:  # noqa: BLE001 - the teardown must never mask the cause
+                print(
+                    f"ERROR: the teardown failed: {test.redact(str(error))}",
+                    file=sys.stderr,
+                )
+                torn_down = False
             if not torn_down and exit_code == 0:
                 print(
                     "ERROR: the smoke checks passed but the project could not be "

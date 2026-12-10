@@ -1013,13 +1013,15 @@ jobs:
   infra-static:
     name: Compose and monitoring static checks
     # Static only, by design. This job starts NO container, runs NO service,
-    # downloads NO embedding model and touches NO database. It renders the
-    # Compose model in-process, validates it against the official
-    # compose-spec JSON Schema, parses the Prometheus configuration and parses
-    # every dashboard PromQL expression with promql-parser (a Rust-backed
-    # PromQL parser for Python; it is NOT the Go parser Prometheus itself
-    # uses). The Stage D1 brief explicitly forbids adding a Docker runtime CI
-    # job, so nothing in this job shells out to `docker`.
+    # downloads NO embedding model and touches NO database. It reads the RAW
+    # Compose YAML and validates it against the official compose-spec JSON
+    # Schema - without resolving interpolation or service environment files,
+    # so no local environment file is needed - parses the Prometheus
+    # configuration and parses every dashboard PromQL expression with
+    # promql-parser (a Rust-backed PromQL parser for Python; it is NOT the Go
+    # parser Prometheus itself uses). The Stage D1 brief explicitly forbids
+    # adding a Docker runtime CI job, so nothing in this job shells out to
+    # `docker`.
     #
     # The checkout below disables credential persistence. This job only reads
     # tracked files, so the job-scoped token never has to stay on disk. The

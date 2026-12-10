@@ -18,11 +18,17 @@ This repository is linked to GitHub:
   enrichment-result inspection; analyst workflow actions (lifecycle changes, notes) are
   not yet wired into this view. The `/alerts` and `/console` pages are design mockups
   with sample data.
-- Docker: `docker/docker-compose.yml` (full stack) defines `postgres` (pgvector/pg16
-  image), `redis`, `ollama`, `api`, `worker-ingest`, `worker-processing`,
-  `worker-enrichment`, `celery-beat`, `nginx` (serves a prebuilt `frontend/dist`), and
-  `opensearch`. A separate minimal root `docker-compose.yml` defines only `redis`,
-  `postgres`, and `api`.
+- Docker: `docker/docker-compose.yml` is the authoritative stack. It is organised
+  into **optional service profiles** so a reproducible core environment does not
+  require an AI model download:
+  - default profile: `postgres` (pgvector/pg16 image), `redis`, `api`, `nginx`
+    (serves a prebuilt `frontend/dist`), `opensearch`
+  - `ai` profile: `ollama`, `ollama-pull`
+  - `workers` profile: `worker-ingest`, `worker-processing`, `worker-enrichment`,
+    `celery-beat`
+  - `monitoring` profile: `prometheus`, `grafana`
+  A separate minimal root `docker-compose.yml` defines only `redis`, `postgres`,
+  and `api`.
 - GitHub CI: `.github/workflows/ci.yml` runs frontend lint/typecheck/tests/build and
   backend pytest plus worker DB-session, Alembic-migration, and enrichment
   recovery/migration suites, with an informational real-broker step marked
@@ -56,11 +62,23 @@ This repository is linked to GitHub:
 
 ## Where the Project Is Fragile
 
-- `docker/docker-compose.yml` is the authoritative stack (10 services including `ollama`, three queue workers, `celery-beat`, `nginx`, and `opensearch`); the documentation, not the Compose file, is what drifts. Prometheus, Grafana, and Flower are not started by any Compose file, although `infra/` contains their provisioning.
+- `docker/docker-compose.yml` is the authoritative stack. It now carries optional
+  service profiles (see above), so the documentation and the Compose file agree
+  on which services exist. Flower is still not part of the stack: there is no
+  Compose service for it and no script probes it.
 - Backend tests require the declared dependencies (`pip install -r backend/requirements.txt`, which includes the mandatory `pgvector` client package) and a PostgreSQL server with the `vector` extension (provided by the `pgvector/pgvector:pg16` image); database-backed suites are skipped unless `TEST_DATABASE_URL` is set.
 - Other existing documentation still overstates parts of the running stack; this README reflects the inspected Compose configuration.
-- The full Compose stack cannot currently start: the services read `docker/.env`, which does not exist, and `scripts/dev.ps1` creates only the root `.env` (see Quick Start). Helper scripts also reference services that no longer exist (`worker`, `frontend`, `ollama-init`) and Prometheus/Grafana/Flower endpoints that nothing serves.
-- Production readiness is not established: no TLS, secrets management, scaling, or hardened deployment docs.
+- `scripts/dev.ps1` and `scripts/verify.ps1` have been repaired (they previously
+  referenced the non-existent `worker`, `frontend` and `ollama-init` services and
+  probed a Flower endpoint that nothing serves). The `Makefile` still contains
+  pre-existing references to the non-existent `worker` service and still omits
+  `--env-file .env`; it was left untouched because it is outside the scope of
+  this change.
+- The Ollama storage bind mount (`/mnt/c/Users/deysa/.ollama:/root/.ollama`) is
+  a host-specific path. It is deliberately unchanged so the models already on the
+  developer's disk do not appear to be missing — but it is not portable to
+  another machine, and that is a tracked follow-up.
+- Production readiness is not established: no TLS, secrets management, scaling, or hardened deployment docs. The `monitoring` profile does not change that: it gives local development an application-level scrape and two dashboards, nothing more.
 
 ---
 
@@ -75,16 +93,38 @@ This repository is linked to GitHub:
 
 ### 1. Prepare environment
 
+Two environment files are needed. The root `.env` is the canonical application
+configuration; the Grafana file holds Grafana-only credentials and reaches
+**only** the Grafana container.
+
 ```powershell
 cd <repository-root>
 copy .env.example .env
+copy docker/grafana.env.example docker/grafana.env
 ```
+
+The second file is only needed for the `monitoring` profile. `scripts/dev.ps1`
+creates either file from its example when it does not exist and **never
+overwrites an existing one**.
 
 `CORS_ORIGINS` is the browser-origin allowlist used by both HTTP CORS
 middleware and WebSocket Origin validation. It must be a JSON array of exact
 origins, including the scheme and port where applicable; do not use `*` or
 comma-separated values. The example in the root `.env.example` is commented
 out so local development keeps the configured localhost defaults.
+
+**Grafana credentials are isolated.** `GF_SECURITY_ADMIN_USER` and
+`GF_SECURITY_ADMIN_PASSWORD` do not belong in the root `.env`: every service
+that reads that file would receive them. They live in `docker/grafana.env`,
+which only the `grafana` service declares as an `env_file`.
+`docker/grafana.env` is git-ignored; `docker/grafana.env.example` is tracked
+and contains placeholders only.
+
+**Stale credentials are detected, not silently migrated.** If the root `.env`
+still carries an active `GF_SECURITY_ADMIN_USER` or `GF_SECURITY_ADMIN_PASSWORD`
+assignment, `scripts/dev.ps1` refuses to start and prints **only the key
+names**, never their values. It does not rewrite, truncate or regenerate the
+root `.env`; moving the values is a deliberate manual step.
 
 Where environment files are read:
 
@@ -94,43 +134,130 @@ Where environment files are read:
   is used.
 - Compose stack (`docker/docker-compose.yml`): `api`, `worker-ingest`,
   `worker-processing`, `worker-enrichment`, and `celery-beat` declare
-  `env_file: .env`. Compose resolves that path relative to the project
-  directory (the directory of the first `-f` Compose file), i.e.
-  `docker/.env`. These five services receive variables from that file.
-  `postgres`, `redis`, `ollama`, `nginx`, and `opensearch` do not declare
-  `env_file`, so they do not receive its variables as container environment
-  entries. Compose interpolation also reads `docker/.env` for `${VAR}`
-  substitutions in the Compose model; this does not automatically inject
-  those variables into every service. Neither mechanism reads the
-  repository-root `.env`.
-
-**Known blocker (verified):** `docker/.env` is required by the Compose stack
-but does not exist in the repository, and no script creates it.
-`docker compose -f docker/docker-compose.yml config` currently fails with
-`env file .../docker/.env not found`. Creating and populating `docker/.env`,
-and repairing the helper scripts, is a pending infrastructure task; until it
-is resolved, a full-stack startup cannot be documented as working. Keeping
-root `.env` and `docker/.env` in sync manually would be drift-prone, and
-unifying them is a separate pending decision; the two-file setup must not be
-treated as a permanent architecture.
+  `env_file: ../.env`. Compose resolves that path relative to the project
+  directory (the directory of the first `-f` Compose file), so `../.env` is
+  the **repository-root** `.env`. These five services receive variables from
+  that file. `postgres`, `redis`, `ollama`, `nginx`, `opensearch`,
+  `prometheus` and `grafana` do not declare the root `env_file`.
+  `grafana` declares `env_file: ./grafana.env` and nothing else does.
+- Compose interpolation (`${VAR}` substitutions in the Compose model) is a
+  separate mechanism from `env_file`. Every command below passes
+  `--env-file .env` explicitly, from the repository root, so the result never
+  depends on the shell's working directory.
 
 ### 2. Start the stack
 
-No verified-working full-stack startup command is documented here (see the
-known blocker above). The stack is defined in `docker/docker-compose.yml`;
-frontend development can run independently (step 4). To run the backend
-directly on the host against PostgreSQL published on `127.0.0.1:5432`, set
-`POSTGRES_HOST=localhost` in the repository-root `.env`. The `.env.example`
-default `postgres` resolves only inside the Docker Compose network.
+All commands run **from the repository root** and pass an explicit root
+interpolation file.
+
+**Core API plus monitoring** — no Ollama, no embedding model, no workers:
+
+```bash
+docker compose \
+  --project-name socopilot-core \
+  --env-file .env \
+  -f docker/docker-compose.yml \
+  --profile monitoring \
+  up -d api prometheus grafana
+```
+
+Expects `postgres`, `redis`, `api`, `prometheus`, `grafana`.
+
+**Full application stack** (all profile-less services plus Ollama, the model
+pull and every worker):
+
+```bash
+docker compose \
+  --project-name socopilot \
+  --env-file .env \
+  -f docker/docker-compose.yml \
+  --profile ai \
+  --profile workers \
+  up -d
+```
+
+`opensearch` stays in the default profile and starts with this command.
+
+> **`--profile workers` requires `--profile ai`.** `worker-processing` embeds
+> through Ollama and keeps a required `depends_on` on `ollama` and
+> `ollama-pull`. Compose refuses to start a service whose required dependency
+> belongs to a profile that is not active, so `--profile workers` on its own
+> fails with
+> `service "ollama" is required by "worker-processing" but is disabled`.
+> Always pass both flags together, as above. The core stack needs neither.
+
+**Full application plus monitoring:**
+
+```bash
+docker compose \
+  --project-name socopilot \
+  --env-file .env \
+  -f docker/docker-compose.yml \
+  --profile ai \
+  --profile workers \
+  --profile monitoring \
+  up -d
+```
+
+**Render the Compose model without starting anything:**
+
+```bash
+docker compose \
+  --env-file .env \
+  -f docker/docker-compose.yml \
+  config --quiet
+```
+
+`scripts/dev.ps1` wraps these: `.\scripts\dev.ps1` starts the full development
+stack, `.\scripts\dev.ps1 -Core` starts the core API only, and
+`.\scripts\dev.ps1 -Core -Monitoring` starts the core API plus monitoring
+without activating the `ai` profile, so no model is ever downloaded on that
+path.
+
+To run the backend directly on the host against PostgreSQL published on
+`127.0.0.1:5432`, set `POSTGRES_HOST=localhost` in the repository-root `.env`.
+The `.env.example` default `postgres` resolves only inside the Docker Compose
+network.
 
 ### 3. Verify the stack
 
-`scripts\verify.ps1` exists but currently checks Prometheus/Grafana/Flower
-endpoints and a `worker` service that no Compose file defines, so those
-checks fail by design. While the API is running, the health probes can be
-checked directly (`GET /api/v1/health` and `GET /api/v1/ready`).
+`scripts\verify.ps1` checks each subsystem separately and does not pretend
+that optional services always exist:
 
-### 4. Run frontend locally
+- **API process liveness** — `GET /metrics` must answer HTTP 200.
+- **PostgreSQL health** — `pg_isready` inside the `postgres` container.
+- **Redis health** — `redis-cli ping` inside the `redis` container.
+- **Celery availability** — a real `celery inspect ping` against a worker
+  container that is actually running.
+- **Overall API readiness** — the actual status and JSON body of
+  `GET /api/v1/health` and `GET /api/v1/ready`.
+- **Monitoring health** — optional; only checked with `-Monitoring`.
+
+`/api/v1/health` checks the database, Redis **and** Celery. Without the
+`workers` profile it answers HTTP 503 with `checks.celery` reporting an error.
+That is the honest answer for a core-only stack: `verify.ps1` reports the
+celery condition explicitly and does **not** call the application ready. It
+also does not disguise the 503 as readiness by probing a different endpoint.
+
+### 4. Smoke-test the monitoring path
+
+`scripts/smoke_monitoring.py` starts the core API plus monitoring in an
+**isolated** Compose project (`socopilot-d1-smoke-<suffix>`), proves that
+PostgreSQL, Redis, the API, Prometheus and Grafana come up, that the
+`up{job="socopilot-api"}` target is scraped, that a real HTTP metric series
+carries data, that both dashboards load and that all six dashboard PromQL
+expressions execute through the Grafana datasource proxy — and that **no
+Ollama, model-pull or worker container was ever created**. It then removes
+only its own project, without deleting any volume.
+
+```bash
+python scripts/smoke_monitoring.py
+```
+
+It requires a free set of host ports (5432, 6379, 8000, 9090, 3001); if one is
+occupied it fails safely and never stops the process that owns it.
+
+### 5. Run frontend locally
 
 ```powershell
 cd frontend
@@ -159,6 +286,24 @@ npm run lint
 npm run test
 ```
 
+### Infrastructure (Stage D1 static checks)
+
+```bash
+pip install pytest pytest-asyncio pyyaml promql-parser
+python -m pytest -q tests/test_stage_d1_infra.py
+```
+
+These are static checks: they read the Compose model, the tracked environment
+examples, the Grafana provisioning, the Prometheus configuration and the two
+startup scripts. They start no container and touch no database.
+
+The Compose *schema* is checked separately, with the Docker CLI, because CI
+deliberately does not run Docker at all:
+
+```bash
+docker compose --env-file .env -f docker/docker-compose.yml config --quiet
+```
+
 ---
 
 ## GitHub CI
@@ -171,19 +316,58 @@ CI is configured in `.github/workflows/ci.yml` with the following jobs:
   suites, an Alembic-migration step, enrichment recovery/migration/parity
   suites, and an informational real-broker integration step marked
   `continue-on-error: true` — a green run does not validate that step.
+- `infra-static`: validates the Compose model against the official
+  compose-spec JSON Schema (pinned to an exact upstream commit), parses every
+  dashboard PromQL expression with `promql-parser` — the Rust engine
+  Prometheus itself uses — checks the Prometheus scrape configuration, and runs
+  the Stage D1 static checks in `tests/test_stage_d1_infra.py`. The job starts
+  **no container at all**: the Stage D1 brief forbids adding a Docker runtime
+  CI job, so nothing in it shells out to `docker`. It downloads no embedding
+  model and touches no database.
 
 This is a strong starting point; keep the workflow updated if the package manager or test commands change.
 
 ---
 
+## Monitoring and observability — scope and limits
+
+The `monitoring` profile gives the **application** a Prometheus scrape and two
+Grafana dashboards. It is deliberately narrow:
+
+- Prometheus scrapes exactly one target: `api:8000/metrics`, the exposition
+  endpoint that `prometheus_fastapi_instrumentator` already exposed. No new
+  application metric was invented for this.
+- The two dashboards are the existing `socopilot-overview` and
+  `socopilot-phase2` JSON files, with their existing six PromQL expressions.
+- **No PostgreSQL exporter, no Pushgateway, no service or database
+  observability.** There is no database-pressure monitoring here: nothing
+  collects PostgreSQL metrics, so no panel shows them.
+- **Phase 2 panels may legitimately be empty in a core-only stack.** The
+  enrichment, IOC-extraction and dedup counters are incremented by worker code
+  paths that a core-only stack does not run. An empty panel means *no data was
+  produced*, not that the metric is broken — and a successful PromQL response
+  with an empty result proves only that the expression executes.
+- **No alert thresholds, no tenant-level labels.** No tenant UUID, alert ID,
+  user ID or IOC value is ever used as a metric label.
+- This is local-development observability. It does **not** establish
+  production readiness.
+
+---
+
 ## Recommended Improvements
 
-1. Repair the Compose environment setup (`docker/.env` is required but missing) and decide whether to unify it with the repository-root `.env`.
-2. Repair the stale helper scripts (`scripts/dev.ps1`, `scripts/verify.ps1`, `scripts/rebuild-*.ps1`, `Makefile`), which reference services that no longer exist.
+1. ~~Repair the Compose environment setup~~ — done: the stack now reads the
+   repository-root `.env`; the Grafana credentials are isolated in
+   `docker/grafana.env`.
+2. ~~Repair the stale helper scripts~~ — partially done: `scripts/dev.ps1` and
+   `scripts/verify.ps1` are repaired. `scripts/rebuild-*.ps1` and the `Makefile`
+   still reference services that do not exist and were left out of scope.
 3. Add production deployment and secrets guidance.
 4. Consolidate backend dependency management between `pyproject.toml` and `requirements.txt`.
 5. Clean the git working tree before pushing or tagging releases.
 6. Remove or regenerate the stale OpenAPI snapshots (`openapi.json`, `docker/openapi.json`, `docker/api.json`); contributor docs and issue templates already exist.
+7. Make the Ollama storage path portable (today it is the host-specific
+   `/mnt/c/Users/deysa/.ollama` bind mount).
 
 ---
 

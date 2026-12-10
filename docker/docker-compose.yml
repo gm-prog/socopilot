@@ -1,7 +1,40 @@
+# SOCoPilot — authoritative development stack.
+#
+# Profiles
+#   (default)   postgres, redis, api, nginx, opensearch
+#   ai          ollama, ollama-pull
+#   workers     worker-ingest, worker-processing, worker-enrichment, celery-beat
+#   monitoring  prometheus, grafana
+#
+# The `workers` profile must be enabled TOGETHER WITH the `ai` profile.
+# `worker-processing` embeds through Ollama and keeps a required `depends_on`
+# on `ollama` and `ollama-pull`; Compose refuses to start a service whose
+# required dependency sits in a profile that is not active, so
+# `--profile workers` on its own fails with
+#   service "ollama" is required by "worker-processing" but is disabled
+# Every documented command therefore lists `--profile ai --profile workers`
+# together, and `scripts/dev.ps1` does the same. The core stack never needs
+# either profile: the API does not depend on Ollama at all.
+#
+# Every documented command passes an explicit root interpolation file:
+#
+#   docker compose --env-file .env -f docker/docker-compose.yml ...
+#
+# so the outcome never depends on the shell's working directory. The
+# repository-root `.env` is the canonical application configuration: the API
+# and the workers read it through a service-level `env_file` (relative paths
+# resolve against this file's directory, i.e. `../.env` is the repository
+# root). Grafana credentials are NOT application configuration: they live in
+# the separate `docker/grafana.env` and reach only the Grafana container.
+#
+# No service declares a fixed `container_name`. A fixed name is a global
+# registry entry, so a developer's own project and a second, isolated project
+# (the monitoring smoke test) could never run at the same time. Service DNS
+# names are unchanged: Compose still resolves every service by its service
+# name on the default project network.
 services:
   postgres:
     image: pgvector/pgvector:pg16
-    container_name: postgres
     ports:
     - 127.0.0.1:5432:5432
     environment:
@@ -22,7 +55,6 @@ services:
 
   redis:
     image: redis:alpine
-    container_name: redis
     ports:
     - 127.0.0.1:6379:6379
     command: redis-server --appendonly yes
@@ -38,7 +70,8 @@ services:
 
   ollama:
     image: ollama/ollama:latest
-    container_name: ollama
+    profiles:
+    - ai
     environment:
       - OLLAMA_NUM_PARALLEL=4
       - OLLAMA_MAX_LOADED_MODELS=2
@@ -46,17 +79,22 @@ services:
     ports:
     - 127.0.0.1:11434:11434
     volumes:
+    # Host bind mount, deliberately unchanged in Stage D1. Switching this to a
+    # named volume would make the models that are already on the developer's
+    # disk appear to be missing and would trigger a large re-download. The
+    # path is not portable to other machines; that is a tracked follow-up.
     - /mnt/c/Users/deysa/.ollama:/root/.ollama
     restart: unless-stopped
 
   # One-shot model pull. The embedding model tag is part of the vector-space
   # identity, so the exact tag has to be present in the local Ollama store
   # before the worker and the API embed anything. The service exits after
-  # the pull; `docker compose up` keeps it as a dependency of the api and
-  # the workers, so the model is there before the first embedding call.
+  # the pull; `docker compose up` keeps it as a dependency of the workers
+  # that embed, so the model is there before the first embedding call.
   ollama-pull:
     image: ollama/ollama:latest
-    container_name: ollama-pull
+    profiles:
+    - ai
     depends_on:
       ollama:
         condition: service_started
@@ -78,12 +116,18 @@ services:
     build:
       context: ..
       dockerfile: docker/images/api.Dockerfile
-    container_name: api
     ports:
     - 127.0.0.1:8000:8000
     env_file:
-    - .env
+    - ../.env
     environment:
+      # The Grafana credentials are deliberately blanked here. The Compose
+      # specification gives `environment` precedence over `env_file`, so a root
+      # .env that still carries a stale GF_SECURITY_ADMIN_* assignment can never
+      # inject it into this container - not even when the startup script is
+      # bypassed and `docker compose` is run directly.
+      GF_SECURITY_ADMIN_USER: ""
+      GF_SECURITY_ADMIN_PASSWORD: ""
       PYTHONPATH: /app
       DATABASE_URL: postgresql+asyncpg://socopilot:socopilot_dev@postgres:5432/socopilot
       REDIS_URL: redis://redis:6379/0
@@ -104,10 +148,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      ollama:
-        condition: service_started
-      ollama-pull:
-        condition: service_completed_successfully
+    # The API deliberately does NOT depend on Ollama or on the model pull.
+    # Its lifespan waits for PostgreSQL and seeds the default tenant; it does
+    # not wait for Ollama, and embedding calls happen lazily. Keeping the
+    # dependency would make every core-only startup download a multi-hundred
+    # megabyte model it does not need, and it would couple the API's start
+    # to a one-shot pull container.
     restart: unless-stopped
     extra_hosts:
     - host.docker.internal:host-gateway
@@ -116,12 +162,20 @@ services:
     build:
       context: ..
       dockerfile: docker/images/worker.Dockerfile
-    container_name: worker-ingest
     hostname: worker-ingest
+    profiles:
+    - workers
     command: celery -A app.workers.celery_app:celery_app worker -Q ingest --loglevel=info --concurrency=4 --heartbeat-interval=30
     env_file:
-    - .env
+    - ../.env
     environment:
+      # The Grafana credentials are deliberately blanked here. The Compose
+      # specification gives `environment` precedence over `env_file`, so a root
+      # .env that still carries a stale GF_SECURITY_ADMIN_* assignment can never
+      # inject it into this container - not even when the startup script is
+      # bypassed and `docker compose` is run directly.
+      GF_SECURITY_ADMIN_USER: ""
+      GF_SECURITY_ADMIN_PASSWORD: ""
       PYTHONPATH: /app
       DATABASE_URL: postgresql+asyncpg://socopilot:socopilot_dev@postgres:5432/socopilot
       REDIS_URL: redis://redis:6379/0
@@ -142,10 +196,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      ollama:
-        condition: service_started
-      ollama-pull:
-        condition: service_completed_successfully
+    # No Ollama dependency: the ingest queue only captures and normalizes raw
+    # events (backend/app/workers/tasks/ingest.py). It performs no embedding.
     restart: unless-stopped
     extra_hosts:
     - host.docker.internal:host-gateway
@@ -154,12 +206,20 @@ services:
     build:
       context: ..
       dockerfile: docker/images/worker.Dockerfile
-    container_name: worker-processing
     hostname: worker-processing
+    profiles:
+    - workers
     command: celery -A app.workers.celery_app:celery_app worker -Q processing --loglevel=info --concurrency=2 --heartbeat-interval=30
     env_file:
-    - .env
+    - ../.env
     environment:
+      # The Grafana credentials are deliberately blanked here. The Compose
+      # specification gives `environment` precedence over `env_file`, so a root
+      # .env that still carries a stale GF_SECURITY_ADMIN_* assignment can never
+      # inject it into this container - not even when the startup script is
+      # bypassed and `docker compose` is run directly.
+      GF_SECURITY_ADMIN_USER: ""
+      GF_SECURITY_ADMIN_PASSWORD: ""
       PYTHONPATH: /app
       DATABASE_URL: postgresql+asyncpg://socopilot:socopilot_dev@postgres:5432/socopilot
       REDIS_URL: redis://redis:6379/0
@@ -184,6 +244,13 @@ services:
         condition: service_started
       ollama-pull:
         condition: service_completed_successfully
+    # This worker DOES embed: the processing queue normalizes alerts and
+    # generates their embeddings through Ollama
+    # (backend/app/workers/tasks/ingest_pipeline.py, and
+    # app.workers.tasks.phase2.generate_alert_embedding). It keeps the AI
+    # dependency, so the pinned embedding model is present before the first
+    # embedding call. Because Ollama and the pull live in the `ai` profile,
+    # requesting this worker also activates that profile.
     restart: unless-stopped
     extra_hosts:
     - host.docker.internal:host-gateway
@@ -192,12 +259,20 @@ services:
     build:
       context: ..
       dockerfile: docker/images/worker.Dockerfile
-    container_name: worker-enrichment
     hostname: worker-enrichment
+    profiles:
+    - workers
     command: celery -A app.workers.celery_app:celery_app worker -Q enrichment --loglevel=info --concurrency=1 --heartbeat-interval=30 --pool=solo
     env_file:
-    - .env
+    - ../.env
     environment:
+      # The Grafana credentials are deliberately blanked here. The Compose
+      # specification gives `environment` precedence over `env_file`, so a root
+      # .env that still carries a stale GF_SECURITY_ADMIN_* assignment can never
+      # inject it into this container - not even when the startup script is
+      # bypassed and `docker compose` is run directly.
+      GF_SECURITY_ADMIN_USER: ""
+      GF_SECURITY_ADMIN_PASSWORD: ""
       PYTHONPATH: /app
       DATABASE_URL: postgresql+asyncpg://socopilot:socopilot_dev@postgres:5432/socopilot
       REDIS_URL: redis://redis:6379/0
@@ -218,10 +293,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      ollama:
-        condition: service_started
-      ollama-pull:
-        condition: service_completed_successfully
+    # No Ollama dependency: the enrichment queue dispatches threat-intel
+    # providers and indexes into OpenSearch
+    # (backend/app/workers/tasks/enrichment.py). It performs no embedding;
+    # the embedding itself is produced on the processing queue.
     restart: unless-stopped
     extra_hosts:
     - host.docker.internal:host-gateway
@@ -230,12 +305,20 @@ services:
     build:
       context: ..
       dockerfile: docker/images/worker.Dockerfile
-    container_name: celery-beat
     hostname: celery-beat
+    profiles:
+    - workers
     command: celery -A app.workers.celery_app:celery_app beat --loglevel=info --schedule=/tmp/celerybeat-schedule
     env_file:
-    - .env
+    - ../.env
     environment:
+      # The Grafana credentials are deliberately blanked here. The Compose
+      # specification gives `environment` precedence over `env_file`, so a root
+      # .env that still carries a stale GF_SECURITY_ADMIN_* assignment can never
+      # inject it into this container - not even when the startup script is
+      # bypassed and `docker compose` is run directly.
+      GF_SECURITY_ADMIN_USER: ""
+      GF_SECURITY_ADMIN_PASSWORD: ""
       PYTHONPATH: /app
       DATABASE_URL: postgresql+asyncpg://socopilot:socopilot_dev@postgres:5432/socopilot
       REDIS_URL: redis://redis:6379/0
@@ -251,28 +334,25 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      ollama:
-        condition: service_started
-      ollama-pull:
-        condition: service_completed_successfully
+    # No Ollama dependency: beat only schedules the enrichment-dispatch
+    # reconciliation sweep (backend/app/workers/celery_app.py). It never
+    # embeds and never calls the model.
     restart: unless-stopped
     extra_hosts:
     - host.docker.internal:host-gateway
 
   nginx:
     image: nginx:alpine
-    container_name: nginx
     depends_on:
-      - api
+    - api
     ports:
     - 127.0.0.1:3000:3000
     volumes:
-      - ../frontend/dist:/usr/share/nginx/html
-      - ./nginx/frontend.conf:/etc/nginx/conf.d/default.conf
+    - ../frontend/dist:/usr/share/nginx/html
+    - ./nginx/frontend.conf:/etc/nginx/conf.d/default.conf
 
   opensearch:
     image: opensearchproject/opensearch:2.11.0
-    container_name: opensearch
     environment:
       - cluster.name=socopilot-cluster
       - node.name=opensearch
@@ -296,6 +376,73 @@ services:
     - api
     restart: unless-stopped
 
+  # Monitoring profile. Prometheus scrapes the API's own Prometheus
+  # exposition endpoint; Grafana reads Prometheus through the provisioned
+  # datasource. Both are bound to the loopback interface only.
+  prometheus:
+    image: prom/prometheus:v3.13.7
+    profiles:
+    - monitoring
+    command:
+    - --config.file=/etc/prometheus/prometheus.yml
+    - --storage.tsdb.path=/prometheus
+    - --storage.tsdb.retention.time=6h
+    ports:
+    - 127.0.0.1:9090:9090
+    volumes:
+    - ../infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    - prometheus_data:/prometheus
+    depends_on:
+      api:
+        condition: service_started
+    healthcheck:
+      test:
+      - CMD
+      - wget
+      - --spider
+      - -q
+      - http://localhost:9090/-/healthy
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.4.17
+    profiles:
+    - monitoring
+    env_file:
+    # Grafana-only credentials. This file is mounted into the Grafana
+    # container and nowhere else: the API and the workers never receive
+    # GF_SECURITY_ADMIN_* values. `required: false` keeps the default and
+    # core profiles loadable on a machine that has not created it yet; the
+    # monitoring entry points (scripts/dev.ps1, scripts/smoke_monitoring.py
+    # and the CI checks) refuse to start Grafana without it.
+    - path: ./grafana.env
+      required: false
+    ports:
+    - 127.0.0.1:3001:3000
+    volumes:
+    - grafana_data:/var/lib/grafana
+    # The provisioning tree carries the datasources, the dashboard provider
+    # and the dashboard JSON. One read-only mount covers all of them.
+    - ../infra/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - curl -sf http://localhost:3000/api/health || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
 volumes:
   ollama_data: null
   postgres_data: null
+  prometheus_data: null
+  grafana_data: null

@@ -67,6 +67,11 @@ docker-compose.override.yml
 docker/init/
 *.env
 
+# Grafana-only local credentials. The tracked example must stay tracked, so
+# the ignore rule for it is negated explicitly.
+docker/grafana.env
+!docker/grafana.env.example
+
 # Editors / IDEs / OS
 .vscode/
 .idea/

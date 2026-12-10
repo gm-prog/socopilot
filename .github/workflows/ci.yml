@@ -1009,3 +1009,79 @@ jobs:
           TEST_DATABASE_URL: postgresql://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
           DATABASE_URL: postgresql+asyncpg://hardening_ci:ci-disposable-only@127.0.0.1:5432/hardening_ci
           REAL_BROKER_TEST_URL: redis://127.0.0.1:6379/0
+
+  infra-static:
+    name: Compose and monitoring static checks
+    # Static only, by design. This job starts NO container, runs NO service,
+    # downloads NO embedding model and touches NO database. It renders the
+    # Compose model in-process, validates it against the official
+    # compose-spec JSON Schema, parses the Prometheus configuration and parses
+    # every dashboard PromQL expression with the Prometheus PromQL parser
+    # (promql-parser is the Rust engine Prometheus itself uses). The Stage D1
+    # brief explicitly forbids adding a Docker runtime CI job, so nothing in
+    # this job shells out to `docker`.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - name: Install the static-check dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio pyyaml jsonschema promql-parser
+      - name: Prepare the environment files from the tracked examples
+        # Both examples hold placeholders only. The two generated files are
+        # git-ignored, so they cannot be committed, and the cleanup step at
+        # the end of this job removes them and proves the tree is clean.
+        run: |
+          set -euo pipefail
+          cp .env.example .env
+          cp docker/grafana.env.example docker/grafana.env
+      - name: The Compose model matches the official compose-spec schema
+        # The schema is pinned to an exact commit so the gate cannot change
+        # underneath the repository.
+        run: |
+          set -euo pipefail
+          python - <<'PYTHON'
+          import json
+          import sys
+          import urllib.request
+
+          import yaml
+          from jsonschema import Draft202012Validator
+
+          SCHEMA_URL = (
+              "https://raw.githubusercontent.com/compose-spec/compose-spec/"
+              "6b3a2a93e77c30ded1aa8264307e74d1208a6eae/schema/compose-spec.json"
+          )
+
+          with urllib.request.urlopen(SCHEMA_URL, timeout=60) as response:
+              schema = json.load(response)
+
+          with open("docker/docker-compose.yml", encoding="utf-8") as handle:
+              model = yaml.safe_load(handle)
+
+          errors = sorted(
+              Draft202012Validator(schema).iter_errors(model),
+              key=lambda error: list(error.path),
+          )
+          for error in errors:
+              print(f"{list(error.path)}: {error.message}", file=sys.stderr)
+          if errors:
+              sys.exit(1)
+          print("The Compose model matches the official compose-spec schema.")
+          PYTHON
+      - name: The Stage D1 static checks
+        run: python -m pytest -q tests/test_stage_d1_infra.py -p no:cacheprovider
+      - name: Remove the generated environment files and prove the tree is clean
+        run: |
+          set -euo pipefail
+          rm -f .env docker/grafana.env
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "::error::the job left the working tree dirty:"
+            git status --porcelain
+            exit 1
+          fi

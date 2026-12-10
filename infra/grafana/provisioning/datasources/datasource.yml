@@ -2,6 +2,10 @@ apiVersion: 1
 
 datasources:
   - name: Prometheus
+    # A fixed UID makes the datasource addressable without first listing the
+    # datasources: the monitoring smoke test addresses it directly as
+    # /api/datasources/uid/socopilot-prometheus.
+    uid: socopilot-prometheus
     type: prometheus
     access: proxy
     url: http://prometheus:9090

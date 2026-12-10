@@ -309,6 +309,12 @@ def http_get(
             token = base64.b64encode(f"{basic_auth[0]}:{basic_auth[1]}".encode()).decode("ascii")
             headers["Authorization"] = f"Basic {token}"
         connection.request("GET", path, headers=headers)
+        if deadline is not None and connection.sock is not None:
+            # The header read is bounded by the time that is left in the
+            # stage too: a server that accepts the connection and then
+            # stays silent must not be able to hold the stage beyond its
+            # deadline with the socket timeout of the connection.
+            connection.sock.settimeout(max(deadline.remaining(), 0.001))
         response = connection.getresponse()
 
         chunks: list[bytes] = []

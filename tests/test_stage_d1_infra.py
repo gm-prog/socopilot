@@ -2590,6 +2590,56 @@ def test_the_http_call_returns_when_the_deadline_expires(smoke_module) -> None:
     )
 
 
+def test_the_header_read_is_bounded_by_the_stage_deadline(smoke_module, monkeypatch) -> None:
+    """The socket timeout has to be refreshed before the HEADERS are read.
+
+    The body reads already refresh the socket timeout against the stage
+    deadline. The header read has to do the same: a connection that was
+    created with a long timeout - a slow connect leaves one behind - must
+    not be able to hold the stage beyond its deadline while the server
+    stays silent.
+    """
+    import http.client
+    import time
+
+    observed: list[float] = []
+
+    class _SlowConnectConnection(http.client.HTTPConnection):
+        def connect(self) -> None:
+            super().connect()
+            # A slow connect leaves a long socket timeout behind.
+            self.sock.settimeout(30.0)
+
+        def getresponse(self, *args, **kwargs):
+            observed.append(self.sock.gettimeout())
+            return super().getresponse(*args, **kwargs)
+
+    monkeypatch.setattr(smoke_module.http.client, "HTTPConnection", _SlowConnectConnection)
+
+    port, stop = _stalling_server(send_headers=False)
+    try:
+        deadline = smoke_module.Deadline(1.0, "api")
+        started = time.monotonic()
+        status, body = smoke_module.http_get(
+            f"http://127.0.0.1:{port}/", timeout=30.0, deadline=deadline
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        stop()
+
+    assert status == 0, "a stalled server cannot produce a response"
+    assert body
+    assert observed, "the header read was never reached"
+    assert observed[0] <= 1.0, (
+        "the header read must be bounded by the time that is left in the stage, "
+        f"not by the socket timeout of the connection ({observed[0]}s)"
+    )
+    assert elapsed < 10.0, (
+        "the call must return on its own when the deadline expires, not wait for "
+        "the socket timeout of 30 seconds"
+    )
+
+
 def test_the_http_call_returns_when_the_body_stalls(smoke_module) -> None:
     """A stalled BODY must not outlive the stage deadline either.
 

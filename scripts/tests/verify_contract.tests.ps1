@@ -49,8 +49,18 @@ $script:Failed = 0
 $script:Skipped = 0
 $script:OriginalPath = $env:PATH
 
+# Escapes the text of a workflow command: a percent sign, a carriage
+# return and a newline have to be encoded, or the command ends at the
+# wrong place and the rest of the text is lost.
+function ConvertTo-AnnotationText {
+    param([string]$Text)
+
+    if ($null -eq $Text) { return "" }
+    return $Text.Replace("%", "%25").Replace("`r", "%0D").Replace("`n", "%0A")
+}
+
 function Write-Check {
-    param([string]$Name, [bool]$Ok, [string]$Detail = "")
+    param([string]$Name, [bool]$Ok, [string]$Detail = "", [string]$Output = "")
 
     if ($Ok) {
         $script:Passed = $script:Passed + 1
@@ -60,6 +70,18 @@ function Write-Check {
         Write-Host "FAIL - $Name"
         if ($Detail -ne "") {
             Write-Host "       $Detail"
+        }
+        else {
+            $Detail = "the scenario did not pass"
+        }
+        # A failed scenario is published as a CHECK ANNOTATION as well.
+        # The job log is not reachable from every client, and a CI failure
+        # that cannot be read without the log is a CI failure that has to
+        # be reproduced locally - where a PowerShell runtime and a Docker
+        # daemon may not even exist.
+        Write-Host ("::error title=" + (ConvertTo-AnnotationText $Name) + "::" + (ConvertTo-AnnotationText $Detail))
+        if ($Output -ne "") {
+            Write-Host ("::error title=" + (ConvertTo-AnnotationText ("the output of " + $Name)) + "::" + (ConvertTo-AnnotationText $Output))
         }
     }
 }
@@ -431,8 +453,6 @@ function Invoke-Verification {
 
 # The contract of scripts/verify.ps1. Every scenario asserts the REAL exit
 # code of the script and the categories of its output.
-# The contract of scripts/verify.ps1. Every scenario asserts the REAL exit
-# code of the script and the categories of its output.
 $Scenarios = @(
     @{
         Name = "core mode: healthy datastores without a worker is a core-only pass"
@@ -451,7 +471,7 @@ $Scenarios = @(
     @{
         Name = "core mode: an unhealthy database fails"
         Core = $true
-        Db = "ok"
+        Db = "fail"
         Redis = "ok"
         Workers = "none"
         Ping = "none"
@@ -466,7 +486,7 @@ $Scenarios = @(
         Name = "core mode: an unhealthy Redis fails"
         Core = $true
         Db = "ok"
-        Redis = "ok"
+        Redis = "fail"
         Workers = "none"
         Ping = "none"
         Beat = "none"
@@ -619,7 +639,7 @@ $Scenarios = @(
     @{
         Name = "full mode: an unhealthy database fails"
         Core = $false
-        Db = "ok"
+        Db = "fail"
         Redis = "ok"
         Workers = "worker-ingest,worker-processing,worker-enrichment"
         Ping = "worker-ingest,worker-processing,worker-enrichment"
@@ -634,7 +654,7 @@ $Scenarios = @(
         Name = "full mode: an unhealthy Redis fails"
         Core = $false
         Db = "ok"
-        Redis = "ok"
+        Redis = "fail"
         Workers = "worker-ingest,worker-processing,worker-enrichment"
         Ping = "worker-ingest,worker-processing,worker-enrichment"
         Beat = "running"
@@ -674,6 +694,7 @@ else {
 
         $ok = $true
         $detail = ""
+        $output = ""
         if ($null -eq $result) {
             $ok = $false
             $detail = "the scenario could not run: $failureReason"
@@ -695,8 +716,18 @@ else {
                     $detail = "$detail; the output must not contain '$needle'"
                 }
             }
+            if (-not $ok) {
+                # The output of the script under test, so that the reason
+                # of the failure is readable without the job log. It is
+                # bounded: the output of a verification is a report, not a
+                # log file.
+                $output = $result.Output
+                if ($output.Length -gt 4000) {
+                    $output = $output.Substring($output.Length - 4000)
+                }
+            }
         }
-        Write-Check -Name $scenario.Name -Ok $ok -Detail $detail
+        Write-Check -Name $scenario.Name -Ok $ok -Detail $detail -Output $output
     }
 }
 

@@ -3597,3 +3597,97 @@ def test_the_treatment_of_celery_beat_is_documented() -> None:
     assert 'Write-Fail "celery-beat' not in text, (
         "the beat container must not fail the verification"
     )
+
+
+def _contract_scenarios() -> list[dict[str, str]]:
+    """The scenarios of the contract harness, as data.
+
+    The harness is a PowerShell script, so the scenarios are read out of
+    it: the block between `$Scenarios = @(` and the closing `)`.
+    """
+    text = VERIFY_CONTRACT_TESTS.read_text(encoding="utf-8")
+    start = text.index("$Scenarios = @(")
+    end = text.index("\n)\n", start)
+    block = text[start:end]
+
+    scenarios: list[dict[str, str]] = []
+    for chunk in block.split("@{")[1:]:
+        scenario: dict[str, str] = {}
+        for key in ("Name", "Db", "Redis", "Workers", "Ping", "Beat", "Api"):
+            match = re.search(rf"^\s*{key} = \"(?P<value>[^\"]*)\"", chunk, re.MULTILINE)
+            if match is not None:
+                scenario[key] = match.group("value")
+        # `Core` is a switch, so its value is $true or $false.
+        core = re.search(r"^\s*Core = \$(?P<value>true|false)", chunk, re.MULTILINE)
+        if core is not None:
+            scenario["Core"] = core.group("value")
+        scenarios.append(scenario)
+    return scenarios
+
+
+def test_every_contract_scenario_is_configured_the_way_its_name_says() -> None:
+    """A scenario has to break the thing its name says it breaks.
+
+    The scenario table is data, and data can contradict its own names:
+    a scenario named "an unhealthy database fails" that leaves the
+    database healthy asserts nothing at all - it fails to fail. The
+    names are the specification of the scenario, so they are checked
+    against the flags.
+    """
+    scenarios = _contract_scenarios()
+    assert len(scenarios) == 15, (
+        f"the contract harness has to keep its fifteen scenarios, found {len(scenarios)}"
+    )
+
+    for scenario in scenarios:
+        name = scenario.get("Name", "")
+        if "an unhealthy database" in name:
+            assert scenario.get("Db") == "fail", (
+                f"'{name}' does not fail the database: {scenario.get('Db')!r}"
+            )
+        if "an unhealthy Redis" in name:
+            assert scenario.get("Redis") == "fail", (
+                f"'{name}' does not fail Redis: {scenario.get('Redis')!r}"
+            )
+        if "healthy datastores" in name:
+            assert scenario.get("Db") == "ok" and scenario.get("Redis") == "ok", (
+                f"'{name}' claims healthy datastores: {scenario}"
+            )
+        if name.startswith("core mode:"):
+            assert scenario.get("Core") == "true", f"'{name}' is not a core scenario"
+        if name.startswith("full mode:"):
+            assert scenario.get("Core") == "false", f"'{name}' is not a full scenario"
+
+
+def test_the_contract_scenarios_cover_the_whole_worker_matrix() -> None:
+    """Every combination of the fleet is a scenario of its own."""
+    scenarios = _contract_scenarios()
+    workers = ("worker-ingest", "worker-processing", "worker-enrichment")
+
+    def find(fragment: str) -> dict[str, str]:
+        for scenario in scenarios:
+            if fragment in scenario.get("Name", ""):
+                return scenario
+        raise AssertionError(f"no scenario covers: {fragment}")
+
+    # Every worker on its own, and every worker missing on its own.
+    for worker in workers:
+        only = find(f"only {worker} is running")
+        assert set(only["Workers"].split(",")) == {worker}
+        assert set(only["Ping"].split(",")) == {worker}
+
+        missing = find(f"{worker} does not answer the ping")
+        assert set(missing["Workers"].split(",")) == set(workers)
+        assert worker not in missing["Ping"].split(","), (
+            f"'{missing['Name']}' answers for {worker}, so it tests nothing"
+        )
+        assert set(missing["Ping"].split(",")) == set(workers) - {worker}
+
+
+def test_the_contract_harness_publishes_a_failure_as_a_check_annotation() -> None:
+    """A CI failure has to be readable without the job log."""
+    text = VERIFY_CONTRACT_TESTS.read_text(encoding="utf-8")
+    assert "::error title=" in text, (
+        "a failed scenario has to be published as a check annotation: the "
+        "job log is not reachable from every client"
+    )

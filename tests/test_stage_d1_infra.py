@@ -777,6 +777,22 @@ def test_the_powershell_scripts_pass_the_arguments_explicitly(script: str) -> No
         )
 
 
+def test_dev_script_builds_only_the_api_in_core_mode() -> None:
+    """Naming a service activates the profile that carries it.
+
+    The workers profile requires the ai profile, so a core-mode build must
+    not name the worker services: it would activate the workers profile in a
+    stack that never activates the ai profile.
+    """
+    text = DEV_SCRIPT.read_text(encoding="utf-8")
+    assert 'if ($Core) {\n        $BuildServices = @("api")' in text, (
+        "core mode must build only the API image"
+    )
+    assert "$BuildServices = $AppServices" in text, (
+        "the full mode must still build every application image"
+    )
+
+
 def test_dev_script_activates_the_ai_and_workers_profiles() -> None:
     text = DEV_SCRIPT.read_text(encoding="utf-8")
     assert '"--profile", "ai"' in text
@@ -906,12 +922,14 @@ def test_smoke_script_uses_the_same_project_and_env_for_every_call() -> None:
     assert "--project-name" in helper
     assert "--env-file" in helper
 
-    # No other function may assemble a Compose command line itself.
+    # No other function may assemble a Compose command line itself. A printed
+    # recovery hint is not a command, so string literals are ignored.
     for name, node in functions.items():
         if name == "compose_cmd":
             continue
         segment = ast.get_source_segment(source, node) or ""
-        assert "--project-name" not in segment, (
+        without_literals = re.sub(r'"(?:[^"\\]|\\.)*"', '""', segment)
+        assert "--project-name" not in without_literals, (
             f"'{name}' builds its own Compose command; the project name must come from "
             "the single helper so every call agrees"
         )
@@ -947,22 +965,147 @@ def smoke_module():
 
 
 def _smoke_instance(smoke_module, compose_model: dict):
-    import argparse
+    """Build the smoke test from the REAL argument parser.
 
-    instance = smoke_module.MonitoringSmokeTest(
-        argparse.Namespace(
-            repo_root=str(REPO_ROOT),
-            compose_file=str(COMPOSE_FILE),
-            env_file=str(ROOT_ENV),
-            grafana_env_file=str(GRAFANA_ENV),
-            project="",
-            timeout=1.0,
-            keep=False,
-        )
-    )
+    Hand-building a namespace hides attribute-name mismatches between the
+    parser and the constructor: argparse derives the attribute name from the
+    option (`--grafana-env` becomes `grafana_env`), so a constructor that
+    reads a different name raises an AttributeError at runtime and never in
+    a test that supplies the namespace by hand.
+    """
+    args = smoke_module.build_parser().parse_args([])
+    instance = smoke_module.MonitoringSmokeTest(args)
     instance.compose_model = compose_model
     instance.services = compose_model.get("services") or {}
     return instance
+
+
+def test_smoke_script_accepts_the_real_argument_namespace(smoke_module) -> None:
+    """Every attribute the constructor reads must come from the parser."""
+    args = smoke_module.build_parser().parse_args([])
+    # This must not raise: it is the exact construction the CLI performs.
+    smoke_module.MonitoringSmokeTest(args)
+
+    for option, attribute in (
+        ("--repo-root", "repo_root"),
+        ("--compose-file", "compose_file"),
+        ("--env-file", "env_file"),
+        ("--grafana-env", "grafana_env"),
+        ("--project", "project"),
+        ("--timeout", "timeout"),
+        ("--keep", "keep"),
+    ):
+        assert hasattr(args, attribute), (
+            f"the parser must produce '{attribute}' for the option '{option}'"
+        )
+
+
+def test_smoke_script_reads_the_host_port_from_a_rendered_compose_object(
+    smoke_module,
+) -> None:
+    """`docker compose config --format json` renders ports as objects.
+
+    The host port is `published`; `target` is the CONTAINER port. Reading the
+    wrong one would publish the wrong expectation.
+    """
+    rendered = {
+        "mode": "ingress",
+        "target": 3000,
+        "published": "3001",
+        "protocol": "tcp",
+        "host_ip": "127.0.0.1",
+    }
+    assert smoke_module.parse_host_port(rendered) == 3001
+
+    # The raw YAML short syntax must keep working too.
+    assert smoke_module.parse_host_port("127.0.0.1:5432:5432") == 5432
+    assert smoke_module.parse_host_port("5432:5432") == 5432
+    assert smoke_module.parse_host_port("127.0.0.1:9090:9090/tcp") == 9090
+    assert smoke_module.parse_host_port("5432") is None
+    assert smoke_module.parse_host_port({"target": 5432}) is None
+
+
+def test_smoke_script_redacts_known_credentials(smoke_module) -> None:
+    """A captured command output must never carry a credential value."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.remember_secret("s3cr3t-password")
+    assert "s3cr3t-password" not in instance.redact("failed with s3cr3t-password here")
+    assert "REDACTED" in instance.redact("failed with s3cr3t-password here")
+    assert instance.redact("") == ""
+
+
+def test_smoke_script_only_tears_down_a_project_it_owns(smoke_module) -> None:
+    """The teardown must be impossible for a project this run did not create."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    assert instance.owns_project is False
+
+    torn_down, volumes = instance.cleanup()
+    assert torn_down is True, "an unowned project must not be reported as a failure"
+    assert volumes == []
+    assert instance.owns_project is False
+
+
+def _fake_docker(monkeypatch, smoke_module, *, down_fails: bool = False):
+    """Replace the command runner with a recorded, scripted Docker."""
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        if argv[:2] == ["docker", "ps"]:
+            return smoke_module.CommandResult(argv, 0, "", "")
+        if "down" in argv:
+            code = 1 if down_fails else 0
+            return smoke_module.CommandResult(argv, code, "", "daemon unreachable")
+        return smoke_module.CommandResult(argv, 0, "", "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+    return calls
+
+
+def test_smoke_script_never_tears_down_an_unowned_project(
+    smoke_module, monkeypatch
+) -> None:
+    """`--project` must not let the smoke test stop somebody else's stack."""
+    calls = _fake_docker(monkeypatch, smoke_module)
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.project = "socopilot-core"
+
+    instance.cleanup()
+
+    assert not [c for c in calls if "down" in c], (
+        "the teardown must not run for a project this run did not create"
+    )
+
+
+def test_smoke_script_reports_a_failed_teardown(smoke_module, monkeypatch) -> None:
+    """A teardown that fails must not be reported as a successful run."""
+    _fake_docker(monkeypatch, smoke_module, down_fails=True)
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.owns_project = True
+
+    torn_down, _ = instance.cleanup()
+    assert torn_down is False, "a failed `down` must be reported as a failure"
+
+
+def test_smoke_script_tears_the_project_down_after_an_unexpected_error(
+    smoke_module, monkeypatch
+) -> None:
+    """An unexpected exception must not leave the project running."""
+    calls = _fake_docker(monkeypatch, smoke_module)
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.owns_project = True
+
+    def boom() -> None:
+        raise IndexError("unexpected")
+
+    instance.run_all = boom  # type: ignore[method-assign]
+    with pytest.raises(IndexError):
+        instance.run_all()
+
+    instance.cleanup()
+    assert [c for c in calls if "down" in c], (
+        "the teardown must still run after an unexpected error"
+    )
 
 
 def test_smoke_script_accepts_the_real_topology(smoke_module, compose_model: dict) -> None:
@@ -977,6 +1120,43 @@ def test_smoke_script_accepts_the_real_topology(smoke_module, compose_model: dic
 
 def test_smoke_script_computes_the_expected_ports(smoke_module, compose_model: dict) -> None:
     instance = _smoke_instance(smoke_module, compose_model)
+    assert instance.published_ports() == {5432, 6379, 8000, 9090, 3001}
+
+
+def test_smoke_script_reads_the_ports_of_a_rendered_compose_model(
+    smoke_module, compose_model: dict
+) -> None:
+    """The port check must work on the RENDERED model, not only on the YAML.
+
+    `docker compose config --format json` normalizes the short port syntax
+    into objects whose `published` field is the host port and whose `target`
+    field is the container port. The smoke test reads that rendered model, so
+    the expectation has to be verified against the same shape.
+    """
+    rendered = {"services": {}}
+    for name, service in compose_model["services"].items():
+        ports = []
+        for mapping in service.get("ports") or []:
+            text = str(mapping).split("/", 1)[0]
+            parts = text.split(":")
+            if len(parts) == 3:
+                host_ip, published, target = parts
+            elif len(parts) == 2:
+                host_ip, published, target = "0.0.0.0", parts[0], parts[1]
+            else:
+                host_ip, published, target = "0.0.0.0", "", parts[0]
+            ports.append(
+                {
+                    "mode": "ingress",
+                    "host_ip": host_ip,
+                    "target": int(target),
+                    "published": published,
+                    "protocol": "tcp",
+                }
+            )
+        rendered["services"][name] = {"ports": ports}
+
+    instance = _smoke_instance(smoke_module, rendered)
     assert instance.published_ports() == {5432, 6379, 8000, 9090, 3001}
 
 

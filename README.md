@@ -257,6 +257,14 @@ python scripts/smoke_monitoring.py
 It requires a free set of host ports (5432, 6379, 8000, 9090, 3001); if one is
 occupied it fails safely and never stops the process that owns it.
 
+It only ever creates and removes a Compose project of its own. The project
+name is claimed before anything is started: if the chosen project already
+exists — including a development stack such as `socopilot-core` — the run
+stops without touching it. The teardown runs `down` **without** `--volumes`,
+so the named volumes survive, and a failed teardown is reported as a failed
+run rather than as success. Every credential value it reads is redacted from
+anything it prints.
+
 ### 5. Run frontend locally
 
 ```powershell

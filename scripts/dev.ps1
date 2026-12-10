@@ -208,7 +208,15 @@ if ($Monitoring) {
 if ($Build) {
     $env:CACHEBUST = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds().ToString()
     Write-Step "Building application images..."
-    $rc = Invoke-Compose -ComposeArgs (@("build") + $AppServices)
+    # Naming a service explicitly activates the profile that carries it, so
+    # the workers must not be named in core mode: the workers profile
+    # requires the ai profile, which core mode never activates.
+    if ($Core) {
+        $BuildServices = @("api")
+    } else {
+        $BuildServices = $AppServices
+    }
+    $rc = Invoke-Compose -ComposeArgs (@("build") + $BuildServices)
     if ($rc -ne 0) { Write-Host "ERROR: image build failed (exit $rc)" -ForegroundColor Red; exit $rc }
 }
 

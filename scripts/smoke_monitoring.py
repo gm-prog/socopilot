@@ -186,15 +186,30 @@ def parse_json(text: str) -> Any:
         return None
 
 
-def parse_host_port(mapping: str) -> int | None:
-    """The host port of a Compose short-syntax port mapping.
+def parse_host_port(mapping: Any) -> int | None:
+    """The host port of a Compose port mapping.
 
-    Compose accepts `[HOST_IP:][HOST_PORT:]CONTAINER_PORT[/PROTOCOL]`, so
-    "127.0.0.1:5432:5432" publishes host port 5432, "5432:5432" publishes
-    host port 5432, and "5432" publishes a random host port (not the one we
-    can check, so it is reported as unknown).
+    Two shapes have to be understood:
+
+    * the raw YAML short syntax, e.g. "127.0.0.1:5432:5432" or "5432:5432";
+    * the normalized object that `docker compose config --format json`
+      renders, e.g. {"target": 5432, "published": "5432", "protocol": "tcp",
+      "mode": "ingress", "host_ip": "127.0.0.1"}. The host port is the
+      `published` field; `target` is the CONTAINER port.
+
+    A mapping that publishes a random host port has no checkable host port
+    and is reported as unknown.
     """
-    text = mapping.strip()
+    if isinstance(mapping, dict):
+        published = mapping.get("published")
+        if published is None:
+            return None
+        try:
+            return int(str(published).strip())
+        except ValueError:
+            return None
+
+    text = str(mapping).strip()
     if "/" in text:
         text = text.split("/", 1)[0]
     parts = text.split(":")
@@ -251,15 +266,44 @@ class MonitoringSmokeTest:
         self.repo_root = Path(args.repo_root).resolve()
         self.compose_file = Path(args.compose_file).resolve()
         self.env_file = Path(args.env_file).resolve()
-        self.grafana_env_file = Path(args.grafana_env_file).resolve()
+        # argparse derives the attribute name from the option: --grafana-env
+        # becomes `grafana_env`. Reading a different name here would raise an
+        # AttributeError before the first stage ran.
+        self.grafana_env_file = Path(args.grafana_env).resolve()
         self.project = args.project or (
             f"socopilot-d1-smoke-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         )
         self.compose_model: dict[str, Any] = {}
         self.services: dict[str, Any] = {}
         self.grafana_auth: tuple[str, str] | None = None
+        # Every credential value this run knows about. They are used to
+        # authenticate and to redact, and they are never printed.
+        self.secrets: list[str] = []
+        # Teardown is only ever performed for a project this run created.
+        self.owns_project = False
         self.started = False
         self.evidence: list[str] = []
+
+    # -- credential hygiene ------------------------------------------------
+
+    def remember_secret(self, value: str) -> None:
+        """Remember a credential value so that it can be redacted."""
+        if value and value not in self.secrets:
+            self.secrets.append(value)
+
+    def redact(self, text: str) -> str:
+        """Remove every known credential value from a piece of text.
+
+        A Compose failure that resolves an environment file can echo the
+        offending content. Nothing this script prints may ever carry a
+        credential value.
+        """
+        if not text:
+            return ""
+        for secret in self.secrets:
+            if secret and secret in text:
+                text = text.replace(secret, "***REDACTED***")
+        return text
 
     # -- compose plumbing --------------------------------------------------
 
@@ -293,7 +337,10 @@ class MonitoringSmokeTest:
             raise SmokeFailure(
                 stage or "compose",
                 f"`{' '.join(argv)}` exited {result.returncode}",
-                {"command": result.redacted(), "output": bounded(result.output, 2000)},
+                {
+                    "command": result.redacted(),
+                    "output": bounded(self.redact(result.output), 2000),
+                },
             )
         return result
 
@@ -343,12 +390,18 @@ class MonitoringSmokeTest:
                 f"docker/grafana.env does not assign: {', '.join(missing)}",
                 remedy="Add both Grafana keys to docker/grafana.env.",
             )
-        # The values are used, never printed.
+        # The values are used to authenticate and to redact, never printed.
         self.grafana_auth = (
             grafana_values["GF_SECURITY_ADMIN_USER"],
             grafana_values["GF_SECURITY_ADMIN_PASSWORD"],
         )
+        self.remember_secret(grafana_values["GF_SECURITY_ADMIN_USER"])
+        self.remember_secret(grafana_values["GF_SECURITY_ADMIN_PASSWORD"])
         self.ok("docker/grafana.env assigns both Grafana credentials (values not displayed)")
+
+        # The project must be one this run may own. Tearing down a project
+        # that already exists would stop somebody else's stack.
+        self.step_project_ownership()
 
         result = self.compose(
             "config",
@@ -363,7 +416,7 @@ class MonitoringSmokeTest:
             self.fail(
                 "preflight",
                 "docker compose config did not return a JSON model",
-                output=bounded(result.output, 2000),
+                output=bounded(self.redact(result.output), 2000),
                 remedy="Use a Docker Compose v2 build that supports `config --format json`.",
             )
         self.compose_model = model
@@ -397,6 +450,47 @@ class MonitoringSmokeTest:
         self.ok(f"host ports {sorted(expected_ports)} are free")
 
         self.ok(f"Compose project name: {self.project}")
+
+    def step_project_ownership(self) -> None:
+        """Refuse to reuse a project that already exists.
+
+        The teardown runs `docker compose down --remove-orphans` on the
+        project. That is only safe for a project this run created: applying
+        it to a running development stack would stop and remove it. The
+        project name is therefore claimed exclusively before anything is
+        started.
+        """
+        existing = run(
+            [
+                "docker",
+                "ps",
+                "-a",
+                "--filter",
+                f"label=com.docker.compose.project={self.project}",
+                "--format",
+                "{{.ID}}",
+            ],
+            timeout=60.0,
+        )
+        if existing.returncode != 0:
+            self.fail(
+                "preflight",
+                "could not inspect the Docker daemon to claim the project",
+                output=bounded(self.redact(existing.output), 1000),
+                remedy="The smoke test needs a working Docker daemon.",
+            )
+        if existing.stdout.strip():
+            self.fail(
+                "preflight",
+                f"the Compose project '{self.project}' already exists",
+                containers=bounded(existing.stdout.strip(), 500),
+                remedy=(
+                    "The smoke test only creates and removes a project of its own. "
+                    "Choose another name with --project, or remove that project first."
+                ),
+            )
+        self.owns_project = True
+        self.ok(f"the project '{self.project}' does not exist yet and is claimed by this run")
 
     def step_dependency_graph(self) -> None:
         """Derive the effective service set from the Compose dependency graph."""
@@ -445,13 +539,16 @@ class MonitoringSmokeTest:
             if name not in EXPECTED_SERVICES:
                 continue
             for mapping in service.get("ports") or []:
-                port = parse_host_port(str(mapping))
+                port = parse_host_port(mapping)
                 if port is not None:
                     ports.add(port)
         return ports
 
     def step_start(self) -> None:
         self.stage("start: core API plus monitoring")
+        # The project was claimed in the preflight, so a partially failed
+        # `up` still leaves a project this run may remove.
+        self.started = True
         self.compose(
             "up",
             "-d",
@@ -460,7 +557,6 @@ class MonitoringSmokeTest:
             timeout=900.0,
             stage="start",
         )
-        self.started = True
         self.ok(f"docker compose up -d {' '.join(REQUESTED_SERVICES)} accepted")
 
         self.step_container_inventory()
@@ -483,7 +579,7 @@ class MonitoringSmokeTest:
             self.fail(
                 "start",
                 "could not list the containers of the smoke project",
-                output=bounded(result.output, 1000),
+                output=bounded(self.redact(result.output), 1000),
             )
         created = {line.strip() for line in result.stdout.splitlines() if line.strip()}
 
@@ -556,7 +652,7 @@ class MonitoringSmokeTest:
             self.fail(
                 "datastores",
                 "SELECT 1 did not succeed inside the PostgreSQL container",
-                output=bounded(select_one.output),
+                output=bounded(self.redact(select_one.output)),
                 remedy="Check the PostgreSQL container logs for the project.",
             )
         self.ok("SELECT 1 succeeded inside the PostgreSQL container")
@@ -580,7 +676,7 @@ class MonitoringSmokeTest:
             self.fail(
                 "datastores",
                 "the pgvector extension is not installed in the database",
-                output=bounded(extension.output),
+                output=bounded(self.redact(extension.output)),
                 remedy="The postgres service must use the pgvector/pgvector image.",
             )
         self.ok(f"the pgvector extension is present (version {extension.stdout.strip()})")
@@ -599,7 +695,7 @@ class MonitoringSmokeTest:
             self.fail(
                 "datastores",
                 "Redis did not answer PING",
-                output=bounded(ping.output),
+                output=bounded(self.redact(ping.output)),
                 remedy="Check the Redis container logs for the project.",
             )
         self.ok("Redis answered PING")
@@ -618,14 +714,14 @@ class MonitoringSmokeTest:
             self.fail(
                 "api",
                 f"GET /metrics returned HTTP {status}",
-                body=bounded(body),
+                body=bounded(self.redact(body)),
                 remedy="Check `docker compose logs api` for the project.",
             )
         if "# HELP" not in body or "# TYPE" not in body:
             self.fail(
                 "api",
                 "GET /metrics returned 200 but not Prometheus exposition content",
-                body=bounded(body),
+                body=bounded(self.redact(body)),
                 remedy="Check that prometheus_fastapi_instrumentator is still mounted.",
             )
         self.ok("GET /metrics returns HTTP 200 with Prometheus exposition content")
@@ -638,7 +734,7 @@ class MonitoringSmokeTest:
                     "api",
                     f"GET {endpoint} did not return the health document",
                     http_status=status,
-                    body=bounded(body),
+                    body=bounded(self.redact(body)),
                     remedy="Inspect the API logs for the project.",
                 )
             checks = document.get("checks") or {}
@@ -651,7 +747,7 @@ class MonitoringSmokeTest:
                     "api",
                     f"GET {endpoint} reports database={database}",
                     http_status=status,
-                    body=bounded(body),
+                    body=bounded(self.redact(body)),
                     remedy="The API could not reach PostgreSQL.",
                 )
             if redis != "ok":
@@ -659,7 +755,7 @@ class MonitoringSmokeTest:
                     "api",
                     f"GET {endpoint} reports redis={redis}",
                     http_status=status,
-                    body=bounded(body),
+                    body=bounded(self.redact(body)),
                     remedy="The API could not reach Redis.",
                 )
             if celery == "ok":
@@ -754,7 +850,7 @@ class MonitoringSmokeTest:
             self.fail(
                 "grafana",
                 f"GET /api/health returned HTTP {status}",
-                body=bounded(body),
+                body=bounded(self.redact(body)),
                 remedy="Check `docker compose logs grafana` for the project.",
             )
         self.ok("Grafana /api/health returns HTTP 200")
@@ -770,7 +866,7 @@ class MonitoringSmokeTest:
                 "grafana",
                 f"the Prometheus datasource '{DATASOURCE_UID}' is not provisioned",
                 http_status=status,
-                body=bounded(body),
+                body=bounded(self.redact(body)),
                 remedy="Check the Grafana provisioning logs and the datasource UID.",
             )
         url = str(datasource.get("url"))
@@ -778,7 +874,7 @@ class MonitoringSmokeTest:
             self.fail(
                 "grafana",
                 f"the provisioned datasource points at '{url}' instead of http://prometheus:9090",
-                body=bounded(body),
+                body=bounded(self.redact(body)),
             )
         self.ok(f"the Prometheus datasource '{DATASOURCE_UID}' is provisioned and points at {url}")
 
@@ -794,7 +890,7 @@ class MonitoringSmokeTest:
                     "grafana",
                     f"the dashboard '{uid}' did not load",
                     http_status=status,
-                    body=bounded(body),
+                    body=bounded(self.redact(body)),
                     remedy="Check that the dashboard JSON files are mounted and valid.",
                 )
             self.ok(f"the dashboard '{uid}' loads")
@@ -819,7 +915,7 @@ class MonitoringSmokeTest:
                     "a dashboard expression did not execute through the Grafana datasource",
                     expression=expression,
                     http_status=status,
-                    body=bounded(body),
+                    body=bounded(self.redact(body)),
                     remedy="The expression may be invalid PromQL or the datasource unreachable.",
                 )
         self.ok(
@@ -873,7 +969,7 @@ class MonitoringSmokeTest:
             ],
             timeout=60.0,
         )
-        print(bounded(result.output, 3000) or "(none)", flush=True)
+        print(bounded(self.redact(result.output), 3000) or "(none)", flush=True)
 
         for service in ("api", "prometheus", "grafana", "postgres", "redis"):
             logs = self.compose(
@@ -889,12 +985,26 @@ class MonitoringSmokeTest:
             if logs.output.strip():
                 print(flush=True)
                 print(f"-- logs (tail {BOUNDED_LOG_LINES}): {service} --", flush=True)
-                print(bounded(logs.output, 3000), flush=True)
+                print(bounded(self.redact(logs.output), 3000), flush=True)
 
     # -- cleanup -------------------------------------------------------------
 
-    def cleanup(self) -> list[str]:
+    def cleanup(self) -> tuple[bool, list[str]]:
+        """Remove the project this run created.
+
+        Returns (teardown_succeeded, preserved_volume_names). The teardown is
+        only ever attempted for a project this run claimed, so it can never
+        stop somebody else's stack.
+        """
         print(flush=True)
+
+        if not self.owns_project:
+            print(
+                "note: this run did not claim the project, so nothing is removed.",
+                flush=True,
+            )
+            return True, []
+
         self.stage("cleanup: removing only the smoke project")
 
         result = self.compose(
@@ -904,9 +1014,16 @@ class MonitoringSmokeTest:
             timeout=300.0,
             check=False,
         )
-        if result.returncode != 0:
+        torn_down = result.returncode == 0
+        if not torn_down:
             print(
-                f"warning: `docker compose down` exited {result.returncode}",
+                f"warning: `docker compose down` exited {result.returncode}; the project "
+                f"'{self.project}' may still exist.",
+                flush=True,
+            )
+            print(
+                f"  remove it with: docker compose --project-name {self.project} "
+                f"--env-file {self.env_file} -f {self.compose_file} down",
                 flush=True,
             )
         print(
@@ -933,7 +1050,7 @@ class MonitoringSmokeTest:
                 print(f"  - {name}", flush=True)
         else:
             print("preserved named volumes: (none reported)", flush=True)
-        return remaining
+        return torn_down, remaining
 
     # -- orchestration -------------------------------------------------------
 
@@ -1004,29 +1121,48 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     test = MonitoringSmokeTest(args)
+    exit_code = 0
     try:
         test.run_all()
     except SmokeFailure as failure:
         print(file=sys.stderr)
         print(f"FAILED at stage '{failure.stage}': {failure.message}", file=sys.stderr)
         for key, value in failure.detail.items():
-            print(f"  {key}: {value}", file=sys.stderr)
-        test.diagnostics()
+            print(f"  {key}: {test.redact(str(value))}", file=sys.stderr)
+        try:
+            test.diagnostics()
+        except Exception as error:  # noqa: BLE001 - diagnostics must never mask the cause
+            print(f"  (diagnostics failed: {type(error).__name__}: {error})", file=sys.stderr)
+        exit_code = 1
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        print("interrupted", file=sys.stderr)
+        exit_code = 130
+    except Exception as error:  # noqa: BLE001 - an unexpected error must still tear down
+        print(file=sys.stderr)
+        print(f"FAILED with an unexpected {type(error).__name__}: {error}", file=sys.stderr)
+        exit_code = 1
+    finally:
+        # The teardown always runs, whatever happened above, so a failed run
+        # never leaves containers and ports behind.
         if not args.keep:
-            test.cleanup()
+            torn_down, _ = test.cleanup()
+            if not torn_down and exit_code == 0:
+                print(
+                    "ERROR: the smoke checks passed but the project could not be "
+                    "removed; the run is reported as failed.",
+                    file=sys.stderr,
+                )
+                exit_code = 1
+
+    if exit_code != 0:
         print(file=sys.stderr)
         print(
             "Remediation: the stack is defined in docker/docker-compose.yml; the "
             "monitoring entry points are scripts/dev.ps1 and this smoke test.",
             file=sys.stderr,
         )
-        return 1
-    except KeyboardInterrupt:
-        print(file=sys.stderr)
-        print("interrupted", file=sys.stderr)
-        if not args.keep:
-            test.cleanup()
-        return 130
+        return exit_code
 
     print(flush=True)
     print("All smoke checks passed.", flush=True)
@@ -1036,9 +1172,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.keep:
         print(flush=True)
         print(f"The project '{test.project}' was left running (--keep).", flush=True)
-        return 0
-
-    test.cleanup()
     return 0
 
 

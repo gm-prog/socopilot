@@ -296,7 +296,10 @@ The contract is executable: `scripts/tests/verify_contract.tests.ps1` runs the
 real `verify.ps1` in a real PowerShell runtime with a stub `docker` and a stub
 HTTP endpoint, and asserts the exit code and the output of eight scenarios
 (core and full mode, healthy and broken datastores, missing and unresponsive
-workers). CI runs it in the `PowerShell verification contract` job:
+workers). The harness fails closed: a scenario that cannot run is a failure,
+and a skipped scenario is a failure too, so a green job always means that
+every scenario really ran. CI runs it in the
+`PowerShell verification contract` job:
 
 ```powershell
 pwsh -NoProfile -File scripts/tests/verify_contract.tests.ps1

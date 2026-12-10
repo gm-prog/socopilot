@@ -558,4 +558,10 @@ Write-Host "$script:Passed passed, $script:Failed failed, $script:Skipped skippe
 if ($script:Failed -gt 0) {
     exit 1
 }
+if ($script:Skipped -gt 0) {
+    # A skipped scenario is an UNVERIFIED control: the contract of
+    # verify.ps1 is only proven when every scenario really ran.
+    Write-Host "the contract was not verified: at least one scenario was skipped."
+    exit 1
+}
 exit 0

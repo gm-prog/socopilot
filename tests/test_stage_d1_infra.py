@@ -3346,3 +3346,18 @@ def test_the_powershell_files_parse(script: str) -> None:
     if errors is None:
         pytest.skip("no PowerShell grammar is installed in this environment")
     assert not errors, f"{script} does not parse:\n" + "\n".join(errors)
+
+
+def test_the_contract_harness_fails_closed_on_a_skipped_scenario() -> None:
+    """A skipped scenario is an unverified control, not a pass.
+
+    The harness has to fail when a scenario did not run, otherwise a
+    green job would only mean that the harness found no reason to run.
+    """
+    text = VERIFY_CONTRACT_TESTS.read_text(encoding="utf-8")
+    assert "if ($script:Skipped -gt 0) {" in text, (
+        "the harness has to fail when a scenario was skipped"
+    )
+    assert "the contract was not verified" in text, (
+        "the harness has to say that the contract was not verified"
+    )

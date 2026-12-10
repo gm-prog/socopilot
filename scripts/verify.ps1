@@ -71,10 +71,46 @@ function Invoke-Compose {
     # caller can inspect it, and the exit code is captured with it. The
     # parameter is a plain array parameter on purpose: it binds one array
     # argument element-wise, which is what the call sites rely on.
-    param([Parameter(Mandatory = $true)][string[]]$ComposeArgs)
+    #
+    # `-SeparateStreams` captures stdout and stderr apart instead. The
+    # JSON of `celery inspect --json ping` has to be PARSED, and a warning
+    # on stderr must not be able to turn a valid JSON document into an
+    # invalid one - so the JSON is read from stdout and nothing else.
+    param(
+        [Parameter(Mandatory = $true)][string[]]$ComposeArgs,
+        [switch]$SeparateStreams
+    )
 
-    $output = & docker compose --project-name $script:ProjectName --env-file $EnvPath -f $ComposeFile @ComposeArgs 2>&1
-    return @{ ExitCode = $LASTEXITCODE; Output = ($output | Out-String) }
+    if (-not $SeparateStreams) {
+        $output = & docker compose --project-name $script:ProjectName --env-file $EnvPath -f $ComposeFile @ComposeArgs 2>&1
+        return @{ ExitCode = $LASTEXITCODE; Output = ($output | Out-String) }
+    }
+
+    $stderrPath = [System.IO.Path]::GetTempFileName()
+    try {
+        $stdout = & docker compose --project-name $script:ProjectName --env-file $EnvPath -f $ComposeFile @ComposeArgs 2> $stderrPath
+        $exitCode = $LASTEXITCODE
+        $stderr = ""
+        if (Test-Path -LiteralPath $stderrPath) {
+            $stderr = Get-Content -LiteralPath $stderrPath -Raw -ErrorAction SilentlyContinue
+        }
+        if ($null -eq $stderr) { $stderr = "" }
+    }
+    finally {
+        Remove-Item -LiteralPath $stderrPath -Force -ErrorAction SilentlyContinue
+    }
+
+    # The lines are joined and NOT piped through `Out-String`: the
+    # formatter wraps long lines at the width of the console, and a JSON
+    # document that is wrapped in the middle of a token does not parse
+    # any more. The text of stdout is taken as it is.
+    $stdoutText = ($stdout -join "`n")
+    return @{
+        ExitCode = $exitCode
+        Output   = $stdoutText
+        StdOut   = $stdoutText
+        StdErr   = $stderr
+    }
 }
 
 # Resolves the host port that the SELECTED Compose project publishes for a
@@ -131,34 +167,83 @@ function Invoke-Probe {
     }
 }
 
-# The identities of the Celery nodes that answered a ping.
+# The replies of `celery inspect --json ping`.
 #
-# `celery inspect ping` answers with one line per node:
+# The JSON output of Celery is ONE object that maps every node that
+# replied to its reply:
 #
-#   -> celery@worker-ingest replied with pong
+#   {"celery@worker-ingest": {"ok": "pong"}}
 #
 # The node name is `celery@<hostname>`, and the Compose file pins the
 # hostname of every worker service, so the hostname IS the identity of a
-# worker. The prefix in front of the `@` is the node name Celery was
-# configured with and may differ, so only the part behind it is compared.
+# worker.
 #
-# The whole point of this function is that the WORD "pong" is not a
-# proof: a reply from ONE worker says nothing about the other two.
-function Get-CeleryNodeIdentities {
+# The human-readable output of Celery is NOT used, and it is not a
+# substitute: it prints a header with the status of the node and the
+# reply on a line of its own -
+#
+#   ->  celery@worker-ingest: OK
+#           pong
+#
+# - which is terminal output, coloured and formatted by the CLI. The
+# JSON is the contract of the command, so the JSON is what is parsed.
+#
+# The result is a hashtable with two keys:
+#
+#   IsObject - $true when the output parsed AND it is an object. A
+#              scalar, an array, an empty output and a broken document
+#              all answer $false: none of them is the expected
+#              structure, and all of them are a failure.
+#   Nodes    - the node name of every reply, mapped to the value of its
+#              "ok" property, or to $null when the reply has no "ok"
+#              property at all (a worker that answers with an error).
+function ConvertFrom-CeleryPingJson {
     param([string]$Output)
 
-    $identities = @()
-    foreach ($line in ($Output -split "`n")) {
-        if ($line -match '^\s*->\s+(?<node>\S+)\s+replied with pong') {
-            $node = $Matches["node"]
-            $at = $node.LastIndexOf("@")
-            if ($at -ge 0 -and $at -lt ($node.Length - 1)) {
-                $node = $node.Substring($at + 1)
-            }
-            $identities += $node
-        }
+    $result = @{ IsObject = $false; Nodes = @{} }
+
+    if ([string]::IsNullOrWhiteSpace($Output)) { return $result }
+
+    $parsed = $null
+    try {
+        $parsed = ConvertFrom-Json -InputObject $Output -ErrorAction Stop
     }
-    return $identities
+    catch {
+        # A document that does not parse is not the expected structure.
+        return $result
+    }
+
+    # Only a JSON OBJECT is the expected structure. An array, a number
+    # and a string are all valid JSON and all of them are wrong here.
+    if ($null -eq $parsed) { return $result }
+    if ($parsed -isnot [System.Management.Automation.PSCustomObject]) { return $result }
+
+    $result.IsObject = $true
+    foreach ($property in $parsed.PSObject.Properties) {
+        $reply = $property.Value
+        $ok = $null
+        if ($null -ne $reply -and $reply -isnot [string] -and $null -ne $reply.PSObject) {
+            $okProperty = $reply.PSObject.Properties["ok"]
+            if ($null -ne $okProperty) { $ok = [string]$okProperty.Value }
+        }
+        $result.Nodes[$property.Name] = $ok
+    }
+    return $result
+}
+
+# Whether a node of the reply is the node that was asked for.
+#
+# The expected node identity is `celery@<hostname>`. The hostname is the
+# part that the Compose file pins, so it is the part that identifies the
+# worker; the prefix in front of the `@` is the node NAME Celery was
+# configured with, and it is compared as well.
+function Test-CeleryNodeMatches {
+    param([string]$Key, [string]$Expected)
+
+    if ($Key -eq $Expected) { return $true }
+    $keyHost = ($Key -split "@")[-1]
+    $expectedHost = ($Expected -split "@")[-1]
+    return ($keyHost -eq $expectedHost)
 }
 
 # The whole verification lives in ONE function, and the command-line entry
@@ -275,16 +360,16 @@ $workerServices = @("worker-ingest", "worker-processing", "worker-enrichment")
 # The health endpoint of the API cannot see this: it pings the broker and
 # only asks WHETHER a worker answered, so a single surviving worker makes
 # its Celery check "ok". The check below is the stricter one - it looks at
-# the NODES that answered and not at the word "pong", so a reply from one
+# the NODES that answered and at WHAT they answered, so a reply from one
 # worker can never satisfy the check for the whole fleet.
 #
 # The identity of a worker is its Compose hostname: Celery names a node
 # `celery@<hostname>` and the Compose file pins the hostname of every
 # worker service.
 $requiredWorkers = @(
-    @{ Service = "worker-ingest";     Node = "worker-ingest" },
-    @{ Service = "worker-processing"; Node = "worker-processing" },
-    @{ Service = "worker-enrichment"; Node = "worker-enrichment" }
+    @{ Service = "worker-ingest";     Node = "celery@worker-ingest" },
+    @{ Service = "worker-processing"; Node = "celery@worker-processing" },
+    @{ Service = "worker-enrichment"; Node = "celery@worker-enrichment" }
 )
 
 # `docker compose ps --services --status running` depends on the Compose
@@ -309,41 +394,87 @@ if ($runningWorkers.Count -eq 0) {
     }
 } else {
     $probeService = $runningWorkers | Select-Object -First 1
-    $ping = Invoke-Compose -ComposeArgs @("exec", "-T", $probeService, "celery", "-A", "app.workers.celery_app:celery_app", "inspect", "ping", "--timeout=10")
+
+    # The JSON output of `celery inspect`, and not the human-readable
+    # output. The human-readable output is TERMINAL output: a header
+    # with the status of the node, the reply on a line of its own and a
+    # summary of the nodes that are online. It is formatted and coloured
+    # by the CLI, and its exact shape is not a contract. The JSON is:
+    #
+    #   {"celery@worker-ingest": {"ok": "pong"}}
+    #
+    # `--json` is placed BEFORE the `ping` subcommand on purpose: it is
+    # an option of the `inspect` command itself, and that is the order
+    # in which the CLI documents it.
+    $ping = Invoke-Compose -ComposeArgs @(
+        "exec", "-T", $probeService,
+        "celery", "-A", "app.workers.celery_app:celery_app",
+        "inspect", "--json", "ping", "--timeout=10"
+    ) -SeparateStreams
 
     if ($Core) {
         # CORE MODE IS UNCHANGED: the workers profile is not part of the
         # core stack, so one responsive worker is enough here and a
         # partial fleet is not a failure. The full contract below
         # applies to the full stack only.
-        if ($ping.ExitCode -eq 0 -and $ping.Output -match "pong") {
+        if ($ping.ExitCode -eq 0 -and $ping.StdOut -match "pong") {
             Write-Pass "Celery workers responded to ping via '$probeService' (running: $($runningWorkers -join ', '))"
         } else {
             Write-Fail "Celery worker ping through '$probeService' did not return pong"
-            Write-Host $ping.Output.TrimEnd() -ForegroundColor DarkGray
+            Write-Host $ping.StdOut.TrimEnd() -ForegroundColor DarkGray
         }
     } else {
         # FULL MODE: EVERY queue consumer has to be running AND has to
-        # answer the ping. A missing consumer and an unresponsive consumer
-        # are both failures, and one answer never covers the fleet.
-        $answered = @(Get-CeleryNodeIdentities -Output $ping.Output)
-        $answeredText = "none"
-        if ($answered.Count -gt 0) { $answeredText = $answered -join ", " }
-
+        # answer the ping WITH `ok: pong` AS ITS OWN NODE. A missing
+        # consumer and an unresponsive consumer are both failures, and
+        # one answer never covers the fleet.
         if ($ping.ExitCode -ne 0) {
             Write-Fail "the Celery ping through '$probeService' failed with exit code $($ping.ExitCode)"
-            Write-Host $ping.Output.TrimEnd() -ForegroundColor DarkGray
+            if ($ping.StdErr.Trim() -ne "") {
+                Write-Host $ping.StdErr.TrimEnd() -ForegroundColor DarkGray
+            }
         }
 
-        foreach ($worker in $requiredWorkers) {
-            if ($runningWorkers -notcontains $worker.Service) {
-                Write-Fail "the '$($worker.Service)' worker is not running - the full stack requires every queue consumer"
+        $replies = ConvertFrom-CeleryPingJson -Output $ping.StdOut
+        if (-not $replies.IsObject) {
+            # An empty output, a broken document and a document that is
+            # not an object are all the same thing here: there is no
+            # answer to read, so no worker can be proven healthy.
+            Write-Fail "the Celery ping through '$probeService' did not answer with a JSON object of node replies"
+            if ($ping.StdOut.Trim() -ne "") {
+                Write-Host $ping.StdOut.TrimEnd() -ForegroundColor DarkGray
             }
-            elseif ($answered -notcontains $worker.Node) {
-                Write-Fail "the '$($worker.Service)' worker did not answer the Celery ping (the nodes that answered: $answeredText)"
-            }
-            else {
-                Write-Pass "the '$($worker.Service)' worker answered the Celery ping as '$($worker.Node)'"
+        }
+        else {
+            $answeredText = "none"
+            if ($replies.Nodes.Count -gt 0) { $answeredText = ($replies.Nodes.Keys -join ", ") }
+
+            foreach ($worker in $requiredWorkers) {
+                if ($runningWorkers -notcontains $worker.Service) {
+                    Write-Fail "the '$($worker.Service)' worker is not running - the full stack requires every queue consumer"
+                    continue
+                }
+
+                $answeredAs = $null
+                foreach ($node in $replies.Nodes.Keys) {
+                    if (Test-CeleryNodeMatches -Key $node -Expected $worker.Node) {
+                        $answeredAs = $node
+                        break
+                    }
+                }
+
+                if ($null -eq $answeredAs) {
+                    Write-Fail "the '$($worker.Service)' worker did not answer the Celery ping (the nodes that answered: $answeredText)"
+                }
+                elseif ($null -eq $replies.Nodes[$answeredAs]) {
+                    Write-Fail "the '$($worker.Service)' worker answered the Celery ping with an error instead of 'ok: pong' (the nodes that answered: $answeredText)"
+                }
+                elseif ($replies.Nodes[$answeredAs] -ne "pong") {
+                    Write-Fail "the '$($worker.Service)' worker answered the Celery ping with '$($replies.Nodes[$answeredAs])' instead of 'pong'"
+                }
+                else {
+                    Write-Pass "the '$($worker.Service)' worker answered the Celery ping as '$answeredAs'"
+                }
             }
         }
 

@@ -220,19 +220,59 @@ case "$command" in
                 fi
                 for argument in "$@"; do
                     if [ "$argument" = "ping" ]; then
-                        # `celery inspect ping` answers with ONE line per
-                        # node that replied, and the node name is
-                        # `celery@<hostname>`.
-                        replied=0
-                        for node in $(printf '%s' "${PR25_STUB_PING:-}" | tr ',' ' '); do
-                            if [ "$node" = "none" ]; then continue; fi
-                            echo "-> celery@$node replied with pong"
-                            replied=1
+                        # The verification has to ask for the JSON output
+                        # of `celery inspect`. The human-readable output is
+                        # TERMINAL output - a header with the status of the
+                        # node, the reply on a line of its own and a
+                        # summary of the nodes that are online - and it is
+                        # not a contract. The JSON is.
+                        json=0
+                        for option in "$@"; do
+                            if [ "$option" = "--json" ]; then json=1; fi
                         done
-                        if [ "$replied" = "0" ]; then
-                            echo "No nodes replied within the time limit" >&2
+                        if [ "$json" != "1" ]; then
+                            echo "the inspect command has to request the JSON output (--json)" >&2
                             exit 1
                         fi
+
+                        case "${PR25_STUB_PING_MODE:-json}" in
+                            no-reply)
+                                # What Celery really does when no node
+                                # answers: exit code 69 (EX_UNAVAILABLE),
+                                # nothing on stdout and the reason on
+                                # stderr.
+                                echo "Error: No nodes replied within time constraint" >&2
+                                exit 69
+                                ;;
+                            empty)
+                                # A command that succeeds and answers
+                                # nothing at all.
+                                exit 0
+                                ;;
+                            malformed)
+                                # A broken JSON document.
+                                echo '{"celery@worker-ingest": {"ok": "pong"'
+                                exit 0
+                                ;;
+                        esac
+
+                        # The JSON that `celery inspect --json ping`
+                        # really answers with: ONE object that maps every
+                        # node that replied to its reply.
+                        first=1
+                        printf '{'
+                        for node in $(printf '%s' "${PR25_STUB_PING:-}" | tr ',' ' '); do
+                            if [ "$node" = "none" ]; then continue; fi
+                            if [ "$first" = "1" ]; then first=0; else printf ', '; fi
+                            printf '"celery@%s": {"ok": "pong"}' "$node"
+                        done
+                        for node in $(printf '%s' "${PR25_STUB_PING_ERROR:-}" | tr ',' ' '); do
+                            if [ "$node" = "none" ]; then continue; fi
+                            if [ "$first" = "1" ]; then first=0; else printf ', '; fi
+                            printf '"celery@%s": {"error": "the worker is not answering"}' "$node"
+                        done
+                        printf '}'
+                        printf '\n'
                         exit 0
                     fi
                 done
@@ -386,7 +426,13 @@ function Invoke-Verification {
     # answers a ping. The two are independent: a worker whose container is
     # up but whose node does not answer is an UNRESPONSIVE worker.
     $env:PR25_STUB_WORKERS = $Scenario.Workers
+    # The nodes that answer the ping with `ok: pong`, and the nodes that
+    # answer it with an ERROR instead.
     $env:PR25_STUB_PING = $Scenario.Ping
+    $env:PR25_STUB_PING_ERROR = $Scenario.PingError
+    # How the ping answers at all: the JSON of Celery, nothing at all, a
+    # broken document, or the "no nodes replied" answer of Celery.
+    $env:PR25_STUB_PING_MODE = $Scenario.PingMode
     $env:PR25_STUB_BEAT = $Scenario.Beat
     $env:PR25_STUB_API_PORT = "$port"
     $env:PATH = $stubDirectory + [System.IO.Path]::PathSeparator + $script:OriginalPath
@@ -442,6 +488,8 @@ function Invoke-Verification {
         Remove-Item Env:\PR25_STUB_REDIS -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_WORKERS -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_PING -ErrorAction SilentlyContinue
+        Remove-Item Env:\PR25_STUB_PING_ERROR -ErrorAction SilentlyContinue
+        Remove-Item Env:\PR25_STUB_PING_MODE -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_BEAT -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_API_PORT -ErrorAction SilentlyContinue
         if ($null -ne $apiProcess) {
@@ -453,6 +501,18 @@ function Invoke-Verification {
 
 # The contract of scripts/verify.ps1. Every scenario asserts the REAL exit
 # code of the script and the categories of its output.
+# The contract of scripts/verify.ps1. Every scenario asserts the REAL exit
+# code of the script and the categories of its output.
+#
+# The `Ping`, `PingError` and `PingMode` keys describe the ANSWER of
+# `celery inspect --json ping`:
+#
+#   Ping      - the nodes that answer with {"ok": "pong"}
+#   PingError - the nodes that answer with an error instead
+#   PingMode  - "json" (the real answer), "no-reply" (Celery's exit code
+#               69 and its message on stderr), "empty" (a command that
+#               succeeds and answers nothing) or "malformed" (a broken
+#               JSON document)
 $Scenarios = @(
     @{
         Name = "core mode: healthy datastores without a worker is a core-only pass"
@@ -461,6 +521,8 @@ $Scenarios = @(
         Redis = "ok"
         Workers = "none"
         Ping = "none"
+        PingError = "none"
+        PingMode = "json"
         Beat = "none"
         Api = "core"
         ExitCode = 0
@@ -475,6 +537,8 @@ $Scenarios = @(
         Redis = "ok"
         Workers = "none"
         Ping = "none"
+        PingError = "none"
+        PingMode = "json"
         Beat = "none"
         Api = "core"
         ExitCode = 1
@@ -489,6 +553,8 @@ $Scenarios = @(
         Redis = "fail"
         Workers = "none"
         Ping = "none"
+        PingError = "none"
+        PingMode = "json"
         Beat = "none"
         Api = "core"
         ExitCode = 1
@@ -503,6 +569,8 @@ $Scenarios = @(
         Redis = "ok"
         Workers = "worker-ingest"
         Ping = "worker-ingest"
+        PingError = "none"
+        PingMode = "json"
         Beat = "none"
         Api = "ready"
         ExitCode = 0
@@ -517,10 +585,12 @@ $Scenarios = @(
         Redis = "ok"
         Workers = "worker-ingest,worker-processing,worker-enrichment"
         Ping = "worker-ingest,worker-processing,worker-enrichment"
+        PingError = "none"
+        PingMode = "json"
         Beat = "running"
         Api = "ready"
         ExitCode = 0
-        ExpectOutput = @("All required checks passed.", "fully ready", "the 'worker-ingest' worker answered the Celery ping", "the 'worker-processing' worker answered the Celery ping", "the 'worker-enrichment' worker answered the Celery ping")
+        ExpectOutput = @("All required checks passed.", "fully ready", "the 'worker-ingest' worker answered the Celery ping as 'celery@worker-ingest'", "the 'worker-processing' worker answered the Celery ping as 'celery@worker-processing'", "the 'worker-enrichment' worker answered the Celery ping as 'celery@worker-enrichment'")
         RejectOutput = @("[FAIL]")
     }
 
@@ -531,94 +601,12 @@ $Scenarios = @(
         Redis = "ok"
         Workers = "none"
         Ping = "none"
-        Beat = "none"
+        PingError = "none"
+        PingMode = "json"
+        Beat = "running"
         Api = "core"
         ExitCode = 1
         ExpectOutput = @("[FAIL]", "no Celery worker container is running")
-        RejectOutput = @("All required checks passed.")
-    }
-
-    @{
-        Name = "full mode: only worker-ingest is running"
-        Core = $false
-        Db = "ok"
-        Redis = "ok"
-        Workers = "worker-ingest"
-        Ping = "worker-ingest"
-        Beat = "running"
-        Api = "ready"
-        ExitCode = 1
-        ExpectOutput = @("[FAIL]", "the 'worker-processing' worker is not running", "the 'worker-enrichment' worker is not running")
-        RejectOutput = @("All required checks passed.")
-    }
-
-    @{
-        Name = "full mode: only worker-processing is running"
-        Core = $false
-        Db = "ok"
-        Redis = "ok"
-        Workers = "worker-processing"
-        Ping = "worker-processing"
-        Beat = "running"
-        Api = "ready"
-        ExitCode = 1
-        ExpectOutput = @("[FAIL]", "the 'worker-ingest' worker is not running", "the 'worker-enrichment' worker is not running")
-        RejectOutput = @("All required checks passed.")
-    }
-
-    @{
-        Name = "full mode: only worker-enrichment is running"
-        Core = $false
-        Db = "ok"
-        Redis = "ok"
-        Workers = "worker-enrichment"
-        Ping = "worker-enrichment"
-        Beat = "running"
-        Api = "ready"
-        ExitCode = 1
-        ExpectOutput = @("[FAIL]", "the 'worker-ingest' worker is not running", "the 'worker-processing' worker is not running")
-        RejectOutput = @("All required checks passed.")
-    }
-
-    @{
-        Name = "full mode: worker-ingest does not answer the ping"
-        Core = $false
-        Db = "ok"
-        Redis = "ok"
-        Workers = "worker-ingest,worker-processing,worker-enrichment"
-        Ping = "worker-processing,worker-enrichment"
-        Beat = "running"
-        Api = "ready"
-        ExitCode = 1
-        ExpectOutput = @("[FAIL]", "the 'worker-ingest' worker did not answer the Celery ping")
-        RejectOutput = @("All required checks passed.")
-    }
-
-    @{
-        Name = "full mode: worker-processing does not answer the ping"
-        Core = $false
-        Db = "ok"
-        Redis = "ok"
-        Workers = "worker-ingest,worker-processing,worker-enrichment"
-        Ping = "worker-ingest,worker-enrichment"
-        Beat = "running"
-        Api = "ready"
-        ExitCode = 1
-        ExpectOutput = @("[FAIL]", "the 'worker-processing' worker did not answer the Celery ping")
-        RejectOutput = @("All required checks passed.")
-    }
-
-    @{
-        Name = "full mode: worker-enrichment does not answer the ping"
-        Core = $false
-        Db = "ok"
-        Redis = "ok"
-        Workers = "worker-ingest,worker-processing,worker-enrichment"
-        Ping = "worker-ingest,worker-processing"
-        Beat = "running"
-        Api = "ready"
-        ExitCode = 1
-        ExpectOutput = @("[FAIL]", "the 'worker-enrichment' worker did not answer the Celery ping")
         RejectOutput = @("All required checks passed.")
     }
 
@@ -629,10 +617,188 @@ $Scenarios = @(
         Redis = "ok"
         Workers = "worker-ingest,worker-processing,worker-enrichment"
         Ping = "none"
+        PingError = "none"
+        PingMode = "no-reply"
         Beat = "running"
         Api = "ready"
         ExitCode = 1
-        ExpectOutput = @("[FAIL]", "did not answer the Celery ping")
+        ExpectOutput = @("[FAIL]", "the Celery ping through", "failed with exit code 69", "did not answer with a JSON object of node replies")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: only worker-ingest answers the ping"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest"
+        PingError = "none"
+        PingMode = "json"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-processing' worker did not answer the Celery ping", "the 'worker-enrichment' worker did not answer the Celery ping")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: only worker-processing answers the ping"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-processing"
+        PingError = "none"
+        PingMode = "json"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-ingest' worker did not answer the Celery ping", "the 'worker-enrichment' worker did not answer the Celery ping")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: only worker-enrichment answers the ping"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-enrichment"
+        PingError = "none"
+        PingMode = "json"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-ingest' worker did not answer the Celery ping", "the 'worker-processing' worker did not answer the Celery ping")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: worker-ingest is missing from the ping reply"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-processing,worker-enrichment"
+        PingError = "none"
+        PingMode = "json"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-ingest' worker did not answer the Celery ping", "the 'worker-processing' worker answered the Celery ping as 'celery@worker-processing'", "the 'worker-enrichment' worker answered the Celery ping as 'celery@worker-enrichment'")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: worker-processing is missing from the ping reply"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-enrichment"
+        PingError = "none"
+        PingMode = "json"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-processing' worker did not answer the Celery ping", "the 'worker-ingest' worker answered the Celery ping as 'celery@worker-ingest'", "the 'worker-enrichment' worker answered the Celery ping as 'celery@worker-enrichment'")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: worker-enrichment is missing from the ping reply"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-processing"
+        PingError = "none"
+        PingMode = "json"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-enrichment' worker did not answer the Celery ping", "the 'worker-ingest' worker answered the Celery ping as 'celery@worker-ingest'", "the 'worker-processing' worker answered the Celery ping as 'celery@worker-processing'")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: worker-ingest answers the ping with an error"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-processing,worker-enrichment"
+        PingError = "worker-ingest"
+        PingMode = "json"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-ingest' worker answered the Celery ping with an error instead of 'ok: pong'")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: worker-processing answers the ping with an error"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-enrichment"
+        PingError = "worker-processing"
+        PingMode = "json"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-processing' worker answered the Celery ping with an error instead of 'ok: pong'")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: worker-enrichment answers the ping with an error"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-processing"
+        PingError = "worker-enrichment"
+        PingMode = "json"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-enrichment' worker answered the Celery ping with an error instead of 'ok: pong'")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: the ping answers with malformed JSON"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-processing,worker-enrichment"
+        PingError = "none"
+        PingMode = "malformed"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "did not answer with a JSON object of node replies")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: the ping answers with an empty output"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-processing,worker-enrichment"
+        PingError = "none"
+        PingMode = "empty"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "did not answer with a JSON object of node replies")
         RejectOutput = @("All required checks passed.")
     }
 
@@ -643,6 +809,8 @@ $Scenarios = @(
         Redis = "ok"
         Workers = "worker-ingest,worker-processing,worker-enrichment"
         Ping = "worker-ingest,worker-processing,worker-enrichment"
+        PingError = "none"
+        PingMode = "json"
         Beat = "running"
         Api = "ready"
         ExitCode = 1
@@ -657,6 +825,8 @@ $Scenarios = @(
         Redis = "fail"
         Workers = "worker-ingest,worker-processing,worker-enrichment"
         Ping = "worker-ingest,worker-processing,worker-enrichment"
+        PingError = "none"
+        PingMode = "json"
         Beat = "running"
         Api = "ready"
         ExitCode = 1

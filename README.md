@@ -238,14 +238,36 @@ that optional services always exist:
   check is **required**: a failure is reported as a failure, not as a warning.
 - **Redis health** — `redis-cli ping` inside the `redis` container. Also
   **required**.
-- **Celery availability** — a real `celery inspect ping` against a worker
-  container that is actually running. In the full mode **every** queue
-  consumer has to be running **and** has to answer the ping: the check
-  looks at the Celery *nodes* that answered (`celery@worker-ingest`,
-  `celery@worker-processing`, `celery@worker-enrichment`) and not at the
-  word "pong", because a reply from one worker says nothing about the
-  other two. The API's own health check is weaker — it only asks *whether*
-  a worker answered — so the deployment check is the stricter one.
+- **Celery availability** — a real `celery inspect --json ping` against a
+  worker container that is actually running. In the full mode **every**
+  queue consumer has to be running **and** has to answer the ping *as its
+  own node* with `ok: pong` (`celery@worker-ingest`, `celery@worker-processing`,
+  `celery@worker-enrichment`), because a reply from one worker says
+  nothing about the other two. The API's own health check is weaker — it
+  only asks *whether* a worker answered — so the deployment check is the
+  stricter one.
+
+  The check reads the **JSON** answer of Celery, not its terminal output:
+
+  ```json
+  {"celery@worker-ingest": {"ok": "pong"}, "celery@worker-processing": {"ok": "pong"}}
+  ```
+
+  That is deliberate. The human-readable output of `celery inspect` is
+  *terminal* output — a header with the status of the node, the reply on
+  a line of its own and a summary of the nodes that are online:
+
+  ```
+  ->  celery@worker-ingest: OK
+          pong
+  ```
+
+  It is formatted and coloured by the CLI and its exact shape is not a
+  contract, so a parser that reads it is a parser of an accident. The
+  full mode therefore fails when a required node is absent from the
+  reply, when a required node answers with anything other than
+  `ok: pong`, when the command exits unsuccessfully, and when the output
+  is empty, malformed or not a JSON object of node replies.
 - **Overall API readiness** — the actual status and JSON body of
   `GET /api/v1/health` and `GET /api/v1/ready`.
 - **Monitoring health** — optional; only checked with `-Monitoring`.
@@ -318,13 +340,18 @@ on it. The full mode therefore requires all three of them to be running
 
 The contract is executable: `scripts/tests/verify_contract.tests.ps1` runs the
 real `verify.ps1` in a real PowerShell runtime with a stub `docker` and a stub
-HTTP endpoint, and asserts the exit code and the output of fifteen scenarios:
+HTTP endpoint, and asserts the exit code and the output of twenty scenarios:
 the core mode (healthy and broken datastores, and a partial fleet that the
-core mode still accepts), the full mode with the whole fleet, with no worker
-at all, with only one of the three workers, and with each worker
-independently unresponsive. The harness fails closed: a scenario that cannot
-run is a failure, and a skipped scenario is a failure too, so a green job
-always means that every scenario really ran. CI runs it in the
+core mode still accepts), and the full mode with the whole fleet, with no
+worker at all, with only one of the three workers answering, with each worker
+missing from the reply, with each worker answering with an error instead of
+`ok: pong`, and with an answer that is empty or broken JSON. The stub of
+`docker` answers with the JSON that Celery really writes and **refuses** a
+ping that does not ask for `--json`, so the harness proves that the
+verification speaks the contract of the CLI and not a line that Celery never
+prints. The harness fails closed: a scenario that cannot run is a failure,
+and a skipped scenario is a failure too, so a green job always means that
+every scenario really ran. CI runs it in the
 `PowerShell verification contract` job:
 
 ```powershell

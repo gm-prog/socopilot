@@ -3253,13 +3253,18 @@ def test_the_contract_harness_covers_the_core_and_the_full_contract() -> None:
         # The full contract needs EVERY queue consumer.
         "full mode: healthy datastores and responsive workers pass",
         "full mode: missing workers fail",
-        "full mode: only worker-ingest is running",
-        "full mode: only worker-processing is running",
-        "full mode: only worker-enrichment is running",
-        "full mode: worker-ingest does not answer the ping",
-        "full mode: worker-processing does not answer the ping",
-        "full mode: worker-enrichment does not answer the ping",
         "full mode: no worker answers the ping",
+        "full mode: only worker-ingest answers the ping",
+        "full mode: only worker-processing answers the ping",
+        "full mode: only worker-enrichment answers the ping",
+        "full mode: worker-ingest is missing from the ping reply",
+        "full mode: worker-processing is missing from the ping reply",
+        "full mode: worker-enrichment is missing from the ping reply",
+        "full mode: worker-ingest answers the ping with an error",
+        "full mode: worker-processing answers the ping with an error",
+        "full mode: worker-enrichment answers the ping with an error",
+        "full mode: the ping answers with malformed JSON",
+        "full mode: the ping answers with an empty output",
         "full mode: an unhealthy database fails",
         "full mode: an unhealthy Redis fails",
     }
@@ -3555,23 +3560,69 @@ def test_the_full_verification_requires_every_queue_consumer() -> None:
 
     The API's own health check pings the broker and only asks WHETHER a
     worker answered, so the deployment check has to be the stricter one:
-    it looks at the NODES that answered.
+    it looks at the NODES that answered and at WHAT they answered.
     """
     text = VERIFY_SCRIPT.read_text(encoding="utf-8")
 
-    assert "Get-CeleryNodeIdentities" in text, (
-        "the verification has to look at the Celery nodes that answered"
-    )
-    assert "replied with pong" in text, (
-        "the identities have to be read from the real reply format of `celery inspect ping`"
+    assert "ConvertFrom-CeleryPingJson" in text, (
+        "the verification has to parse the JSON answer of `celery inspect`"
     )
     for worker in ("worker-ingest", "worker-processing", "worker-enrichment"):
-        assert f'Node = "{worker}"' in text, f"{worker} has to be a required queue consumer"
+        assert f'Node = "celery@{worker}"' in text, (
+            f"celery@{worker} has to be a required queue consumer"
+        )
     assert "the full stack requires every queue consumer" in text, (
         "a missing queue consumer has to fail the full verification"
     )
     assert "did not answer the Celery ping" in text, (
         "an unresponsive queue consumer has to fail the full verification"
+    )
+
+
+def test_the_verification_parses_the_json_answer_of_the_celery_cli() -> None:
+    """The Celery CLI is asked for JSON, and its JSON is what is parsed.
+
+    The human-readable output of `celery inspect ping` is TERMINAL
+    output: a header with the status of the node, the reply on a line of
+    its own and a summary of the nodes that are online. Celery never
+    prints "replied with pong", so a parser that looks for that phrase
+    reports a HEALTHY fleet as unresponsive. The JSON is the contract of
+    the command, so the JSON is what the verification asks for and what
+    it parses.
+    """
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+
+    assert '"--json"' in text, "the inspect command has to request the JSON output"
+    assert "inspect" in text and "ping" in text, "the verification has to ping the workers"
+    assert "replied with pong" not in text, (
+        "the obsolete parser assumption has to be gone: Celery never prints that line"
+    )
+    assert "Get-CeleryNodeIdentities" not in text, (
+        "the parser of the human-readable output has to be gone"
+    )
+    assert "ConvertFrom-Json" in text, "the answer has to be parsed as JSON"
+    assert "ok: pong" in text, "a worker has to answer with `ok: pong`, and nothing else"
+    assert "did not answer with a JSON object of node replies" in text, (
+        "an empty, a broken and a wrongly shaped answer are all failures"
+    )
+
+
+def test_the_contract_stub_answers_with_the_json_that_celery_really_writes() -> None:
+    """The stub has to speak the language of the real CLI.
+
+    A stub that answers with a line that Celery never prints conceals
+    a defect instead of testing it.
+    """
+    text = VERIFY_CONTRACT_TESTS.read_text(encoding="utf-8")
+
+    assert '"celery@%s": {"ok": "pong"}' in text, (
+        "the stub has to answer with the JSON of `celery inspect --json ping`"
+    )
+    assert "replied with pong" not in text, (
+        "the stub must not answer with a line that Celery never prints"
+    )
+    assert "the inspect command has to request the JSON output" in text, (
+        "the stub has to refuse a ping that does not ask for JSON"
     )
 
 
@@ -3613,7 +3664,17 @@ def _contract_scenarios() -> list[dict[str, str]]:
     scenarios: list[dict[str, str]] = []
     for chunk in block.split("@{")[1:]:
         scenario: dict[str, str] = {}
-        for key in ("Name", "Db", "Redis", "Workers", "Ping", "Beat", "Api"):
+        for key in (
+            "Name",
+            "Db",
+            "Redis",
+            "Workers",
+            "Ping",
+            "PingError",
+            "PingMode",
+            "Beat",
+            "Api",
+        ):
             match = re.search(rf"^\s*{key} = \"(?P<value>[^\"]*)\"", chunk, re.MULTILINE)
             if match is not None:
                 scenario[key] = match.group("value")
@@ -3635,8 +3696,8 @@ def test_every_contract_scenario_is_configured_the_way_its_name_says() -> None:
     against the flags.
     """
     scenarios = _contract_scenarios()
-    assert len(scenarios) == 15, (
-        f"the contract harness has to keep its fifteen scenarios, found {len(scenarios)}"
+    assert len(scenarios) == 20, (
+        f"the contract harness has to keep its twenty scenarios, found {len(scenarios)}"
     )
 
     for scenario in scenarios:
@@ -3670,18 +3731,51 @@ def test_the_contract_scenarios_cover_the_whole_worker_matrix() -> None:
                 return scenario
         raise AssertionError(f"no scenario covers: {fragment}")
 
-    # Every worker on its own, and every worker missing on its own.
     for worker in workers:
-        only = find(f"only {worker} is running")
-        assert set(only["Workers"].split(",")) == {worker}
+        # Only this worker answers: the other two are missing.
+        only = find(f"only {worker} answers the ping")
+        assert set(only["Workers"].split(",")) == set(workers), (
+            f"'{only['Name']}' has to run the whole fleet, so that the "
+            f"missing answers are the reason it fails"
+        )
         assert set(only["Ping"].split(",")) == {worker}
+        assert only.get("PingError", "none") == "none"
 
-        missing = find(f"{worker} does not answer the ping")
+        # This worker is missing from an answer of the other two.
+        missing = find(f"{worker} is missing from the ping reply")
         assert set(missing["Workers"].split(",")) == set(workers)
         assert worker not in missing["Ping"].split(","), (
             f"'{missing['Name']}' answers for {worker}, so it tests nothing"
         )
         assert set(missing["Ping"].split(",")) == set(workers) - {worker}
+
+        # This worker answers with an error instead of "ok: pong".
+        error = find(f"{worker} answers the ping with an error")
+        assert set(error["Workers"].split(",")) == set(workers)
+        assert error.get("PingError") == worker, (
+            f"'{error['Name']}' has to make {worker} answer with an error"
+        )
+        assert worker not in error["Ping"].split(","), (
+            f"'{error['Name']}' also answers with 'pong' for {worker}, so it tests nothing"
+        )
+
+
+def test_the_contract_scenarios_cover_the_unusable_answers() -> None:
+    """A broken answer and an empty answer are failures of their own."""
+    scenarios = _contract_scenarios()
+    names = [scenario.get("Name", "") for scenario in scenarios]
+
+    for fragment in (
+        "the ping answers with malformed JSON",
+        "the ping answers with an empty output",
+        "no worker answers the ping",
+    ):
+        assert any(fragment in name for name in names), f"no scenario covers: {fragment}"
+
+    modes = {scenario.get("Name", ""): scenario.get("PingMode") for scenario in scenarios}
+    assert modes["full mode: the ping answers with malformed JSON"] == "malformed"
+    assert modes["full mode: the ping answers with an empty output"] == "empty"
+    assert modes["full mode: no worker answers the ping"] == "no-reply"
 
 
 def test_the_contract_harness_publishes_a_failure_as_a_check_annotation() -> None:

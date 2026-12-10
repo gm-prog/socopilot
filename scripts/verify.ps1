@@ -88,12 +88,13 @@ function Get-ComposePublishedPort {
         $trimmed = $candidate.Trim()
         if ($trimmed -eq "") { continue }
 
-        $normalized = $trimmed
-        if ($normalized.StartsWith("[")) {
-            $closing = $normalized.IndexOf("]")
-            if ($closing -gt 0) { $normalized = $normalized.Substring(1, $closing - 1) }
+        # An IPv6 host is printed in brackets: "[::1]:8000". The brackets are
+        # NOT stripped before the match: stripping them would leave "::1" and
+        # the port would be read as "1".
+        if ($trimmed -match '^\[(?<host>[0-9a-fA-F\.:]+)\]:(?<port>[0-9]+)$') {
+            return @{ Host = $Matches.host; Port = [int]$Matches.port }
         }
-        if ($normalized -match "^(?<host>[0-9a-fA-F\.:]+):(?<port>[0-9]+)$") {
+        if ($trimmed -match '^(?<host>[0-9a-fA-F\.:]+):(?<port>[0-9]+)$') {
             return @{ Host = $Matches.host; Port = [int]$Matches.port }
         }
     }

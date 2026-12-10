@@ -28,6 +28,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -278,7 +279,9 @@ def http_get(
       that proxy;
     * one socket timeout covers the WHOLE operation (connect, request,
       headers and body) instead of each phase separately, and the body is
-      read in chunks so an expired deadline interrupts a pending read;
+      read in chunks so an expired deadline interrupts a pending read; the
+      socket timeout is refreshed against the deadline before every read,
+      so neither a stalled header nor a stalled body can outlive the stage;
     * a redirect is never followed, so the `Authorization` header can not
       be forwarded to another origin.
 
@@ -310,8 +313,15 @@ def http_get(
 
         chunks: list[bytes] = []
         while True:
-            if deadline is not None and deadline.expired():
-                return 0, "the stage deadline expired while the body was read"
+            if deadline is not None:
+                if deadline.expired():
+                    return 0, "the stage deadline expired while the body was read"
+                # The socket timeout is refreshed before EVERY read, so a
+                # pending read can never outlive the stage deadline - not
+                # even when the server sends the headers and then stalls in
+                # the middle of the body.
+                if connection.sock is not None:
+                    connection.sock.settimeout(deadline.remaining())
             chunk = response.read1(65536)
             if not chunk:
                 break
@@ -1133,29 +1143,43 @@ class MonitoringSmokeTest:
 
         # A tiny, targeted reader: the file is a flat list of scrape jobs,
         # and only the job that scrapes the API's /metrics matters here. The
-        # path AND the target have to belong to the SAME job, so an
-        # unrelated job can never take over the name that the `up` and the
-        # counter queries use.
-        job: str | None = None
-        current: str | None = None
-        path_of: dict[str, str] = {}
+        # fields of a job are collected FIRST and the job is evaluated
+        # afterwards, so the order of the keys in the YAML can never decide
+        # whether a valid job qualifies.
+        jobs: list[dict[str, str]] = []
+        current: dict[str, str] = {}
         for raw in content.splitlines():
             stripped = raw.strip()
             if stripped.startswith("- "):
                 stripped = stripped[2:].strip()
             if stripped.startswith("job_name:"):
-                current = stripped.split(":", 1)[1].strip().strip("'\"")
+                if current:
+                    jobs.append(current)
+                current = {"job_name": stripped.split(":", 1)[1].strip().strip("'\"")}
                 continue
-            if stripped.startswith("metrics_path:") and current:
-                path_of[current] = stripped.split(":", 1)[1].strip().strip("'\"")
+            if not current:
                 continue
-            if stripped.startswith("targets:") and current:
-                targets = stripped.split(":", 1)[1]
-                if "api:8000" in targets and path_of.get(current) == "/metrics":
-                    job = current
-                current = None
+            if stripped.startswith("metrics_path:"):
+                current["metrics_path"] = stripped.split(":", 1)[1].strip().strip("'\"")
+                continue
+            if stripped.startswith("targets:"):
+                # EVERY target line of the job is collected: a job may have
+                # several static_configs and only the last one may carry
+                # the API.
+                current.setdefault("targets", []).append(stripped.split(":", 1)[1])
+        if current:
+            jobs.append(current)
 
-        if not job:
+        # The path AND the target have to belong to the SAME job, so an
+        # unrelated job can never take over the name that the `up` and the
+        # counter queries use.
+        matching = [
+            job["job_name"]
+            for job in jobs
+            if job.get("metrics_path") == "/metrics"
+            and "api:8000" in " ".join(job.get("targets", []))
+        ]
+        if not matching:
             self.fail(
                 "prometheus",
                 "the Prometheus configuration does not scrape api:8000/metrics",
@@ -1165,7 +1189,15 @@ class MonitoringSmokeTest:
                     "exposition endpoint."
                 ),
             )
-        return job
+        if len(matching) > 1:
+            self.fail(
+                "prometheus",
+                "the Prometheus configuration scrapes api:8000/metrics from several jobs",
+                path=str(path),
+                jobs=matching,
+                remedy="Exactly one scrape job may collect the API's exposition.",
+            )
+        return matching[0]
 
     def step_prometheus(self) -> None:
         deadline = Deadline(self.args.timeout, "prometheus")
@@ -1632,15 +1664,18 @@ class MonitoringSmokeTest:
                 f"'{self.project}' may still exist.",
                 flush=True,
             )
-            # The recovery command carries the same arguments as the
-            # automatic teardown, INCLUDING the monitoring profile: without
-            # it, `down` would not stop Prometheus and Grafana.
-            print(
-                f"  remove it with: docker compose --project-name {self.project} "
-                f"--env-file {self.env_file} -f {self.compose_file} "
-                f"--profile {MONITORING_PROFILE} down",
-                flush=True,
+            # The recovery command is built from the SAME helper as the
+            # automatic teardown, so the two can never disagree. It carries
+            # the monitoring profile - without it, `down` would not stop
+            # Prometheus and Grafana - and it never carries --volumes. Every
+            # argument is quoted, so a path with a space stays one argument.
+            recovery = " ".join(
+                shlex.quote(argument)
+                for argument in self.compose_cmd(
+                    "down", "--remove-orphans", profiles=(MONITORING_PROFILE,)
+                )
             )
+            print(f"  remove it with: {recovery}", flush=True)
         print(
             "note: `down` was run WITHOUT --volumes; the project's named volumes are preserved.",
             flush=True,
@@ -1651,6 +1686,7 @@ class MonitoringSmokeTest:
         # `finally` block of main(): a failure here only means the list of
         # preserved volumes is unknown.
         remaining: list[str] = []
+        inventory_available = True
         try:
             volumes = run(
                 [
@@ -1664,14 +1700,23 @@ class MonitoringSmokeTest:
                 ],
                 timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
             )
-            remaining = [line.strip() for line in volumes.stdout.splitlines() if line.strip()]
+            if volumes.returncode != 0:
+                inventory_available = False
+            else:
+                remaining = [line.strip() for line in volumes.stdout.splitlines() if line.strip()]
         except SmokeFailure as failure:
+            inventory_available = False
             print(
                 f"note: the volume inventory is unavailable ({failure.message}); the "
                 "teardown result is unaffected.",
                 flush=True,
             )
-        if remaining:
+        if not inventory_available:
+            print(
+                "note: the volume inventory is unavailable; the teardown result is unaffected.",
+                flush=True,
+            )
+        elif remaining:
             print("preserved named volumes:", flush=True)
             for name in remaining:
                 print(f"  - {name}", flush=True)

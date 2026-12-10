@@ -892,7 +892,7 @@ def test_smoke_script_uses_a_unique_project_name_and_never_deletes_volumes() -> 
         )
 
 
-def test_smoke_script_uses_the_same_project_and_env_for_every_call() -> None:
+def test_smoke_script_uses_the_same_project_and_env_for_every_call(smoke_module) -> None:
     """Every Compose invocation must go through one helper, so the arguments agree."""
     import ast
 
@@ -946,14 +946,19 @@ def test_smoke_script_uses_the_same_project_and_env_for_every_call() -> None:
         and node.func.id == "print"
     ]
     hint_sources = [ast.get_source_segment(source, hint) or "" for hint in hints]
-    recovery = [text for text in hint_sources if "--project-name" in text]
+    recovery = [text for text in hint_sources if "remove it with" in text]
     assert recovery, "the teardown must print a recovery command"
-    assert "--profile" in recovery[0] and "MONITORING_PROFILE" in recovery[0], (
-        "the recovery command must carry the monitoring profile, exactly like the "
-        "automatic teardown"
+
+    # The recovery command is built from the same helper as the automatic
+    # teardown, so the two can never disagree.
+    cleanup_source = _smoke_functions(smoke_module)["cleanup"]
+    assert "compose_cmd" in cleanup_source, (
+        "the recovery command must be built from the same helper as the automatic "
+        "teardown, so the two can never disagree"
     )
-    assert "--volumes" not in recovery[0], (
-        "the recovery command must never delete the project's volumes"
+    assert "shlex.quote" in cleanup_source, (
+        "every argument of the recovery command must be quoted, so a path with a "
+        "space stays one argument"
     )
 
 
@@ -1851,7 +1856,15 @@ def test_smoke_script_has_no_hand_written_dotenv_parser(smoke_module) -> None:
             f"the Grafana credentials must come from the resolved Compose model, "
             f"not from a hand-written parser ({forbidden!r})"
         )
-    for forbidden in ("shlex", 'line.startswith("export ")', "line.startswith('export ')"):
+    # `shlex.quote` is used to quote the recovery command; the dotenv
+    # parsers that this test forbids would use `shlex` to SPLIT a line.
+    for forbidden in (
+        "shlex.split",
+        "shlex.shlex",
+        "shlex.lexer",
+        'line.startswith("export ")',
+        "line.startswith('export ')",
+    ):
         assert forbidden not in source, (
             f"the Grafana credentials must come from the resolved Compose model, "
             f"not from a hand-written parser ({forbidden!r})"
@@ -2102,13 +2115,62 @@ def test_the_http_read_is_bounded_by_the_deadline(smoke_module) -> None:
     )
 
 
-def test_the_deadline_budget_never_extends_the_stage(smoke_module) -> None:
+def test_the_deadline_budget_never_extends_the_stage(smoke_module, monkeypatch) -> None:
+    """The budget has to be measured against a FIXED clock.
+
+    A real clock reading would make the assertion a race: the stage could
+    tick over between the construction of the deadline and the assertion.
+    The clock is therefore frozen, the start is set explicitly, and the
+    expiry is a separate, later step.
+    """
+    import time as time_module
+
+    class _FixedClock:
+        """A monotonic clock that only moves when the test moves it."""
+
+        def __init__(self) -> None:
+            self.now = 1000.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+        def sleep(self, seconds: float) -> None:
+            self.now += seconds
+
+    real_before = time_module.monotonic()
+    clock = _FixedClock()
+    monkeypatch.setattr(smoke_module, "time", clock)
+
     deadline = smoke_module.Deadline(10.0, "api")
-    deadline.started -= 9.999
+    deadline.started = 1000.0
+
+    # At a fixed instant the budget is positive and never larger than the
+    # time that is left in the stage.
+    assert deadline.remaining() == pytest.approx(10.0)
+    assert deadline.budget(60.0) == pytest.approx(10.0)
+    assert deadline.budget(1.0) == pytest.approx(1.0)
+    assert deadline.expired() is False
+
+    # Close to the expiry the budget shrinks with the clock.
+    clock.now = 1009.5
     remaining = deadline.remaining()
+    assert remaining == pytest.approx(0.5)
     assert deadline.budget(60.0) <= remaining, (
         "an operation may never be given more time than the stage has left"
     )
+    assert deadline.budget(60.0) == pytest.approx(0.5)
+
+    # At the expiry the budget is refused instead of being clamped to zero.
+    clock.now = 1010.0
+    assert deadline.expired() is True
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        deadline.budget(60.0)
+    assert excinfo.value.stage == "api"
+
+    # The real clock is untouched: the production code still measures its
+    # deadline against `time.monotonic`.
+    assert smoke_module.time is clock
+    assert time_module.monotonic() >= real_before
 
 
 def test_the_project_name_is_unique_even_with_a_user_supplied_prefix(
@@ -2214,7 +2276,13 @@ def test_a_grafana_authentication_failure_is_reported_separately(smoke_module, m
 
 
 def test_the_traffic_proof_requires_the_completed_request_count(smoke_module, monkeypatch) -> None:
-    """The counter has to grow by at least the number of burst requests."""
+    """The counter has to grow by at least the number of burst requests.
+
+    The counter grows by exactly ONE while TEN requests complete. The
+    increase is positive - a counter that does not move at all is a
+    different failure - but it is far below the number of completed
+    requests, so the proof must be rejected.
+    """
     instance = _smoke_instance(smoke_module, {"services": {}})
     instance.args.timeout = 0.5
 
@@ -2223,13 +2291,14 @@ def test_the_traffic_proof_requires_the_completed_request_count(smoke_module, mo
         "discover_http_metric",
         lambda dl: ("http_requests_total", ["/api/v1/health", "/api/v1/ready"]),
     )
-    # The counter only grows by ONE, no matter how many requests arrive.
-    counter = {"value": 1.0}
+    # 1.0 before the burst and 2.0 afterwards: an increase of exactly one.
+    state = {"bursted": False}
 
     def fake_query(query, dl):
-        return counter["value"]
+        return 2.0 if state["bursted"] else 1.0
 
     def fake_http_get(url, *, timeout=15.0, basic_auth=None, **kwargs):
+        state["bursted"] = True
         return 503, "{}"
 
     monkeypatch.setattr(instance, "query_prometheus", fake_query)
@@ -2240,22 +2309,50 @@ def test_the_traffic_proof_requires_the_completed_request_count(smoke_module, mo
         instance.step_http_metric_has_data()
     assert excinfo.value.stage == "prometheus"
 
-
-def test_the_recovery_command_carries_the_monitoring_profile() -> None:
-    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
-    assert "--profile {MONITORING_PROFILE} down" in source, (
-        "the printed recovery command must stop Prometheus and Grafana too"
+    detail = excinfo.value.detail
+    assert detail["before"] == 1.0
+    assert detail["after"] == 2.0
+    assert detail["completed_requests"] == 10, (
+        "five rounds over two routes make ten completed requests"
+    )
+    assert detail["after"] - detail["before"] < detail["completed_requests"], (
+        "the increase of one is below the completed request count and must be rejected"
     )
 
 
-def test_the_volume_inventory_never_replaces_the_teardown_result(smoke_module, monkeypatch) -> None:
-    """A failing volume inventory must not escape the teardown."""
+def test_the_recovery_command_carries_the_monitoring_profile(smoke_module) -> None:
+    """The printed recovery command must stop Prometheus and Grafana too."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    recovery = instance.compose_cmd(
+        "down", "--remove-orphans", profiles=(smoke_module.MONITORING_PROFILE,)
+    )
+    assert "--profile" in recovery
+    assert recovery[recovery.index("--profile") + 1] == "monitoring"
+    assert "--volumes" not in recovery
+
+
+def test_the_volume_inventory_never_replaces_the_teardown_result(
+    smoke_module, monkeypatch, capsys
+) -> None:
+    """A failing volume inventory must not escape the teardown.
+
+    The runner NEVER raises on a non-zero exit: a listing that timed out
+    comes back as a `CommandResult` with the exit code 124 and a PARTIAL
+    stdout. That partial stdout must not be reported as a list of
+    preserved volumes - it is incomplete by definition - and it must not
+    turn a successful teardown into a failed run.
+    """
     instance = _smoke_instance(smoke_module, {"services": {}})
     instance.owns_project = True
 
     def fake_run(argv, **kwargs):
         if "volume" in argv:
-            raise smoke_module.SmokeFailure("cleanup", "the volume inventory failed")
+            return smoke_module.CommandResult(
+                argv,
+                124,
+                "socopilot-d1-smoke_prometheus\n",
+                "[timeout after 30s]",
+            )
         return smoke_module.CommandResult(argv, 0, "", "")
 
     monkeypatch.setattr(smoke_module, "run", fake_run)
@@ -2264,19 +2361,44 @@ def test_the_volume_inventory_never_replaces_the_teardown_result(smoke_module, m
     assert torn_down is True, (
         "a failed volume inventory must not turn a successful teardown into a failure"
     )
-    assert remaining == []
+    assert remaining == [], "an incomplete listing must not be reported as preserved volumes"
 
-
-def test_the_verify_script_selects_the_matching_port_line() -> None:
-    """A warning line must not replace the published-port mapping."""
-    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
-    section = text[text.index("function Get-ComposePublishedPort") :]
-    section = section[: section.index("\n}\n")]
-    assert "-match" in section, (
-        "the published port must be taken from the line that MATCHES the mapping"
+    printed = capsys.readouterr().out
+    assert "the volume inventory is unavailable" in printed, (
+        "the run has to say that the inventory is unknown"
     )
-    assert 'if ($trimmed -eq "") { continue }' in section, "blank lines must be skipped"
-    assert "foreach" in section, "every line has to be inspected, not only the first one"
+    assert "preserved named volumes" not in printed, (
+        "an unknown inventory must not be presented as a list of volumes"
+    )
+
+
+def test_a_successful_volume_inventory_lists_the_preserved_volumes(
+    smoke_module, monkeypatch, capsys
+) -> None:
+    """The control: a listing that worked IS reported."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.owns_project = True
+
+    def fake_run(argv, **kwargs):
+        if "volume" in argv:
+            return smoke_module.CommandResult(
+                argv,
+                0,
+                "socopilot-d1-smoke_prometheus\nsocopilot-d1-smoke_grafana\n",
+                "",
+            )
+        return smoke_module.CommandResult(argv, 0, "", "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    torn_down, remaining = instance.cleanup()
+    assert torn_down is True
+    assert remaining == ["socopilot-d1-smoke_prometheus", "socopilot-d1-smoke_grafana"]
+
+    printed = capsys.readouterr().out
+    assert "preserved named volumes:" in printed
+    assert "socopilot-d1-smoke_prometheus" in printed
+    assert "the volume inventory is unavailable" not in printed
 
 
 def test_the_ci_comment_does_not_claim_a_resolved_compose_model() -> None:
@@ -2285,3 +2407,345 @@ def test_the_ci_comment_does_not_claim_a_resolved_compose_model() -> None:
         "the schema step validates the raw Compose YAML, not a resolved model"
     )
     assert "renders the Compose model in-process" not in text
+
+
+# ---------------------------------------------------------------------------
+# Stage D1 fourth pass: the findings of the CodeRabbit re-review of
+# 15e041b
+# ---------------------------------------------------------------------------
+
+
+def test_the_cli_cleans_up_after_a_partially_failed_up(smoke_module, monkeypatch) -> None:
+    """A failed `up` must still be torn down.
+
+    The real `step_start()` is executed: it is the code that arms the
+    teardown, so the test does not set the ownership itself.
+    """
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        if "up" in argv:
+            return smoke_module.CommandResult(argv, 1, "", "the image build failed")
+        return smoke_module.CommandResult(argv, 0, "", "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+    monkeypatch.setattr(smoke_module.shutil, "which", lambda name: "/usr/bin/docker")
+    # The preflight needs a Docker daemon and a real environment file; the
+    # startup and the teardown are what this test is about.
+    monkeypatch.setattr(smoke_module.MonitoringSmokeTest, "step_preflight", lambda self: None)
+
+    exit_code = smoke_module.main([])
+
+    assert exit_code == 1, "a failed `up` must be a failed run"
+    assert any("up" in call for call in calls), "the startup must have been attempted"
+    assert any("down" in call for call in calls), (
+        "a partially failed startup must still be torn down"
+    )
+
+
+def test_the_cli_does_not_tear_down_an_unowned_project(smoke_module, monkeypatch) -> None:
+    """The control case: without a startup there is nothing to remove."""
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        return smoke_module.CommandResult(argv, 0, "", "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+    monkeypatch.setattr(smoke_module.shutil, "which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(smoke_module.MonitoringSmokeTest, "step_preflight", lambda self: None)
+
+    def refuse_start(self) -> None:
+        raise smoke_module.SmokeFailure("start", "the startup was refused")
+
+    monkeypatch.setattr(smoke_module.MonitoringSmokeTest, "step_start", refuse_start)
+
+    exit_code = smoke_module.main([])
+
+    assert exit_code == 1
+    assert not [call for call in calls if "down" in call], (
+        "a project this run never created must not be torn down"
+    )
+
+
+def test_the_recovery_command_preserves_paths_with_spaces(
+    smoke_module, monkeypatch, capsys
+) -> None:
+    """The printed recovery command must survive a path with a space.
+
+    The command is parsed back and compared with the arguments of the
+    automatic teardown, so the two can never disagree.
+    """
+    import shlex
+
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.owns_project = True
+    instance.env_file = Path("/tmp/with space/.env")
+    instance.compose_file = Path("/tmp/with space/docker-compose.yml")
+
+    def fake_run(argv, **kwargs):
+        if "down" in argv:
+            return smoke_module.CommandResult(argv, 1, "", "daemon unreachable")
+        return smoke_module.CommandResult(argv, 0, "", "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    torn_down, _ = instance.cleanup()
+    assert torn_down is False, "a failed `down` must be reported as a failure"
+
+    printed = capsys.readouterr().out
+    line = [row for row in printed.splitlines() if "remove it with" in row]
+    assert line, "the teardown must print a recovery command"
+    command = line[0].split("remove it with:", 1)[1].strip()
+
+    parsed = shlex.split(command)
+    assert str(instance.env_file) in parsed, "a path with a space must stay one argument"
+    assert str(instance.compose_file) in parsed
+    assert "--profile" in parsed and "monitoring" in parsed
+    assert "--volumes" not in parsed
+
+    expected = instance.compose_cmd(
+        "down", "--remove-orphans", profiles=(smoke_module.MONITORING_PROFILE,)
+    )
+    assert parsed == expected, (
+        "the recovery command must carry exactly the arguments of the automatic teardown"
+    )
+
+
+def _stalling_server(*, send_headers: bool):
+    """A local socket server that stalls on purpose.
+
+    With `send_headers` the server writes a complete response header and
+    then stops in the middle of the body; without it the server never
+    answers at all. Either way the client is left waiting.
+    """
+    import socket
+    import threading
+    import time
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    held: list[socket.socket] = []
+
+    def stall():
+        try:
+            connection, _ = listener.accept()
+            held.append(connection)
+            connection.settimeout(5.0)
+            if send_headers:
+                connection.recv(4096)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n")
+            # Never finish the answer.
+            time.sleep(20)
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=stall, daemon=True)
+    thread.start()
+
+    def stop():
+        listener.close()
+        for connection in held:
+            try:
+                connection.close()
+            except OSError:
+                pass
+
+    return port, stop
+
+
+def test_the_http_call_returns_when_the_deadline_expires(smoke_module) -> None:
+    """A stalled server must not make the HTTP call hang.
+
+    A managed local socket accepts the connection and never answers, so the
+    request stalls while it waits for the response headers. The call has to
+    return on its own, bounded by the stage deadline - and NOT after the
+    socket timeout of 30 seconds that the caller asked for.
+    """
+    import time
+
+    port, stop = _stalling_server(send_headers=False)
+    try:
+        deadline = smoke_module.Deadline(1.0, "api")
+        started = time.monotonic()
+        status, body = smoke_module.http_get(
+            f"http://127.0.0.1:{port}/", timeout=30.0, deadline=deadline
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        stop()
+
+    assert status == 0, "a stalled server cannot produce a response"
+    assert body
+    assert "timed out" in body.lower() or "timeout" in body.lower(), (
+        "the failure has to name the timeout, not hide it"
+    )
+    assert elapsed < 10.0, (
+        "the call must return on its own when the deadline expires, not wait for "
+        "the socket timeout of 30 seconds"
+    )
+
+
+def test_the_http_call_returns_when_the_body_stalls(smoke_module) -> None:
+    """A stalled BODY must not outlive the stage deadline either.
+
+    The server sends a complete response header and then stops in the
+    middle of the body. The socket timeout is refreshed against the
+    deadline before every read, so the call returns with the stage budget
+    and not with the caller's own timeout.
+    """
+    import time
+
+    port, stop = _stalling_server(send_headers=True)
+    try:
+        deadline = smoke_module.Deadline(1.0, "api")
+        started = time.monotonic()
+        status, body = smoke_module.http_get(
+            f"http://127.0.0.1:{port}/", timeout=30.0, deadline=deadline
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        stop()
+
+    assert status == 0, "an unfinished body cannot produce a complete response"
+    assert body
+    assert elapsed < 10.0, (
+        "a stalled body must be interrupted by the stage deadline, not by the "
+        "socket timeout of 30 seconds"
+    )
+
+
+# The two patterns the PowerShell helper uses. They are written down ONCE
+# here: the behavioural test compiles them as Python patterns, and the
+# structural test asserts that the script contains exactly these literals.
+# The script and the mirror therefore cannot drift apart.
+PS_BRACKETED_PORT = r"^\[(?<host>[0-9a-fA-F\.:]+)\]:(?<port>[0-9]+)$"
+PS_PLAIN_PORT = r"^(?<host>[0-9a-fA-F\.:]+):(?<port>[0-9]+)$"
+
+
+def _as_python_pattern(powershell_pattern: str) -> str:
+    """`(?<name>` is the PowerShell spelling of Python's `(?P<name>`."""
+    return powershell_pattern.replace("(?<", "(?P<")
+
+
+def test_the_published_port_selection_ignores_a_warning_line() -> None:
+    """A warning line must not replace the published-port mapping.
+
+    PowerShell cannot be executed in this environment, so the behaviour of
+    the selection is pinned by a mirror of the helper in Python. The
+    structural test below keeps the mirror and the script in step.
+    """
+    import re
+
+    bracketed = re.compile(_as_python_pattern(PS_BRACKETED_PORT))
+    plain = re.compile(_as_python_pattern(PS_PLAIN_PORT))
+
+    def select(output: str) -> tuple[str, int] | None:
+        for candidate in output.split("\n"):
+            trimmed = candidate.strip()
+            if trimmed == "":
+                continue
+            match = bracketed.match(trimmed) or plain.match(trimmed)
+            if match:
+                return match.group("host"), int(match.group("port"))
+        return None
+
+    assert select("WARNING: retry:42\n127.0.0.1:18000\n") == ("127.0.0.1", 18000)
+    assert select("127.0.0.1:18000\n") == ("127.0.0.1", 18000)
+    assert select("[::1]:18000\n") == ("::1", 18000), "a bracketed IPv6 host must keep its port"
+    assert select("::1:18000\n") == ("::1", 18000)
+    assert select("WARNING: retry:42\n") is None
+    assert select("") is None
+    assert select("\n\n") is None
+
+
+def test_the_verify_script_uses_the_same_port_patterns() -> None:
+    """The script has to use exactly the patterns the mirror pins down."""
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+    section = text[text.index("function Get-ComposePublishedPort") :]
+    section = section[: section.index("\n}\n")]
+
+    assert PS_BRACKETED_PORT in section, (
+        "the script must use the bracketed IPv6 pattern the mirror pins down"
+    )
+    assert PS_PLAIN_PORT in section, (
+        "the script must use the plain host:port pattern the mirror pins down"
+    )
+    assert "-match" in section, (
+        "the published port must be taken from the line that MATCHES the mapping"
+    )
+    assert 'if ($trimmed -eq "") { continue }' in section, "blank lines must be skipped"
+    assert "foreach" in section, "every line has to be inspected, not only the first one"
+    assert "break" not in section, (
+        "the helper must not stop at the first line it sees: a warning printed on "
+        "stdout would replace the mapping"
+    )
+
+
+def test_the_prometheus_job_is_found_whatever_the_field_order_is(smoke_module, tmp_path) -> None:
+    """The fields of a job are collected BEFORE the job is evaluated.
+
+    `targets:` before `metrics_path:` used to reject a perfectly valid
+    scrape job: the parser gave up on the job as soon as it had seen the
+    target. The order of the keys in the YAML must not decide whether the
+    job qualifies.
+    """
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.repo_root = tmp_path
+    config = tmp_path / "infra" / "prometheus"
+    config.mkdir(parents=True)
+    (config / "prometheus.yml").write_text(
+        "scrape_configs:\n"
+        "  - job_name: api-job\n"
+        "    static_configs:\n"
+        '      - targets: ["api:8000"]\n'
+        "    metrics_path: /metrics\n",
+        encoding="utf-8",
+    )
+    assert instance.prometheus_api_job() == "api-job"
+
+
+def test_the_prometheus_job_is_found_in_a_later_static_config(smoke_module, tmp_path) -> None:
+    """Every target of a job counts, not only the first one."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.repo_root = tmp_path
+    config = tmp_path / "infra" / "prometheus"
+    config.mkdir(parents=True)
+    (config / "prometheus.yml").write_text(
+        "scrape_configs:\n"
+        "  - job_name: api-job\n"
+        "    metrics_path: /metrics\n"
+        "    static_configs:\n"
+        '      - targets: ["other:9000"]\n'
+        '      - targets: ["api:8000"]\n',
+        encoding="utf-8",
+    )
+    assert instance.prometheus_api_job() == "api-job"
+
+
+def test_the_prometheus_configuration_may_not_scrape_the_api_twice(smoke_module, tmp_path) -> None:
+    """Two jobs that scrape the API would make the counter ambiguous."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.repo_root = tmp_path
+    config = tmp_path / "infra" / "prometheus"
+    config.mkdir(parents=True)
+    (config / "prometheus.yml").write_text(
+        "scrape_configs:\n"
+        "  - job_name: api-job\n"
+        "    metrics_path: /metrics\n"
+        "    static_configs:\n"
+        '      - targets: ["api:8000"]\n'
+        "  - job_name: api-job-again\n"
+        "    metrics_path: /metrics\n"
+        "    static_configs:\n"
+        '      - targets: ["api:8000"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.prometheus_api_job()
+    assert excinfo.value.stage == "prometheus"
+    assert "several jobs" in str(excinfo.value)

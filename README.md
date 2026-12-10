@@ -314,7 +314,17 @@ concurrent runs never share a project and a user-supplied prefix can never
 collide with a development stack such as `socopilot-core`. The teardown is
 armed only once the startup is actually attempted, and it runs `down`
 **without** `--volumes`, so the named volumes survive. A failed teardown is
-reported as a failed run rather than as success.
+reported as a failed run rather than as success, and it prints the exact
+recovery command: it is built from the same helper as the automatic teardown,
+so the two can never disagree, it carries the monitoring profile (without it
+`down` would leave Prometheus and Grafana running) and it never carries
+`--volumes`. Every argument of that command is shell-quoted, so a path with
+a space stays a single argument when the command is pasted into a shell.
+
+The inventory of the preserved volumes is **best effort**: when the listing
+itself fails, the run says that the inventory is unknown instead of
+presenting a partial list, and the inventory never changes the result of the
+teardown.
 
 Every HTTP call it makes is a **direct** connection: an ambient
 `HTTP_PROXY`/`HTTPS_PROXY` environment variable can never intercept the

@@ -2954,7 +2954,11 @@ def test_the_prometheus_configuration_may_not_scrape_the_api_twice(smoke_module,
 # The sentinel is not a real credential: it only has to be recognisable in
 # an output. A test that used a real credential would put that credential
 # into the CI log the moment the assertion failed.
-SENTINEL = "PR25_SENTINEL_PASSWORD_NEVER_PRINT"
+#
+# It contains SPACES on purpose. A redaction that stops at the first
+# whitespace would mask `PR25` and leave the rest of the secret - which
+# is the failure this sentinel is built to catch.
+SENTINEL = "PR25 SENTINEL PASSWORD NEVER PRINT"
 
 
 def _cli_repository(tmp_path):
@@ -3166,8 +3170,12 @@ def test_an_ordinary_error_still_reports_the_stage_the_command_and_the_exit_code
     assert "FAILED at stage 'preflight'" in output
     assert "command_category: config" in output
     assert "exit_code: 1" in output
-    assert "the compose file could not be parsed" in output, (
-        "an ordinary diagnostic has to survive the redaction unchanged"
+    assert "the compose file could not be parsed" not in output, (
+        "the raw output of a Compose command is suppressed: it resolves "
+        "the environment files before it does anything else"
+    )
+    assert "suppressed" in output, (
+        "the failure has to say that the raw output was suppressed and why"
     )
 
 
@@ -3237,12 +3245,21 @@ def test_the_contract_harness_covers_the_core_and_the_full_contract() -> None:
     """Every required scenario of the verification contract is covered."""
     text = VERIFY_CONTRACT_TESTS.read_text(encoding="utf-8")
     scenarios = {
+        # The core contract is unchanged.
         "core mode: healthy datastores without a worker is a core-only pass",
         "core mode: an unhealthy database fails",
         "core mode: an unhealthy Redis fails",
+        "core mode: a partial worker fleet does not fail the core verification",
+        # The full contract needs EVERY queue consumer.
         "full mode: healthy datastores and responsive workers pass",
         "full mode: missing workers fail",
-        "full mode: unresponsive workers fail",
+        "full mode: only worker-ingest is running",
+        "full mode: only worker-processing is running",
+        "full mode: only worker-enrichment is running",
+        "full mode: worker-ingest does not answer the ping",
+        "full mode: worker-processing does not answer the ping",
+        "full mode: worker-enrichment does not answer the ping",
+        "full mode: no worker answers the ping",
         "full mode: an unhealthy database fails",
         "full mode: an unhealthy Redis fails",
     }
@@ -3360,4 +3377,223 @@ def test_the_contract_harness_fails_closed_on_a_skipped_scenario() -> None:
     )
     assert "the contract was not verified" in text, (
         "the harness has to say that the contract was not verified"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage D1 sixth pass: a malformed credential must not survive the redaction
+# ---------------------------------------------------------------------------
+#
+# The sentinel of this section contains SPACES. A redaction that stops at
+# the first whitespace masks the first word of the secret and leaves the
+# rest of it in the output, so the sentinel is built to catch exactly that.
+
+
+MALFORMED_ASSIGNMENTS = {
+    "an unterminated double-quoted assignment": 'GF_SECURITY_ADMIN_PASSWORD="{SENTINEL}',
+    "an unterminated single-quoted assignment": "GF_SECURITY_ADMIN_PASSWORD='{SENTINEL}",
+    "a well-formed quoted assignment": 'GF_SECURITY_ADMIN_PASSWORD="{SENTINEL}"',
+    "an unquoted assignment": "GF_SECURITY_ADMIN_PASSWORD={SENTINEL}",
+    "an unterminated assignment of the application key": "SECRET_KEY={SENTINEL}",
+    "an unterminated assignment in a rendered Compose model": (
+        '"GF_SECURITY_ADMIN_PASSWORD": "{SENTINEL}'
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(MALFORMED_ASSIGNMENTS))
+def test_a_malformed_credential_is_masked_by_its_key(smoke_module, shape: str) -> None:
+    """The whole value of a malformed assignment has to be masked.
+
+    A value that cannot be delimited - an unterminated quote, or an
+    unquoted value with spaces - is masked to the end of its line.
+    """
+    text = MALFORMED_ASSIGNMENTS[shape].format(SENTINEL=SENTINEL)
+    masked = smoke_module.redact_sensitive_assignments(text)
+
+    assert SENTINEL not in masked, f"the {shape} leaked the credential: {masked!r}"
+    assert "REDACTED" in masked, f"the {shape} has to be masked, not silently dropped: {masked!r}"
+
+
+def test_the_malformed_credential_reaches_no_output_at_all(smoke_module) -> None:
+    """Every shape of the same secret is masked, not only the first one."""
+    text = "\n".join(shape.format(SENTINEL=SENTINEL) for shape in MALFORMED_ASSIGNMENTS.values())
+    masked = smoke_module.redact_sensitive_assignments(text)
+
+    assert SENTINEL not in masked
+    assert masked.count("REDACTED") == len(MALFORMED_ASSIGNMENTS)
+
+
+def test_a_compose_stderr_with_a_malformed_credential_never_prints_it(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """The real `main()` path: the stderr of the preflight.
+
+    The Compose preflight resolves the environment files BEFORE any
+    credential is known, so there is nothing to redact BY VALUE. The raw
+    output of the command is suppressed, and the failure reports the
+    stage, the category of the command and the exit code.
+    """
+    failure = smoke_module.CommandResult(
+        ["docker", "compose", "config"],
+        1,
+        "",
+        f'error while loading the environment file:\nGF_SECURITY_ADMIN_PASSWORD="{SENTINEL}\n',
+    )
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, config=failure)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert SENTINEL not in output, "the credential must never reach the output"
+    assert "FAILED at stage 'preflight'" in output
+    assert "command_category: config" in output
+    assert "exit_code: 1" in output
+    assert "suppressed" in output, (
+        "the failure has to say that the raw output was suppressed and why"
+    )
+
+
+def test_a_compose_stdout_with_a_malformed_credential_never_prints_it(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """The same for the stdout of the preflight."""
+    failure = smoke_module.CommandResult(
+        ["docker", "compose", "config"],
+        0,
+        f'GF_SECURITY_ADMIN_PASSWORD="{SENTINEL}\n',
+        "",
+    )
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, config=failure)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert SENTINEL not in output, "the credential must never reach the output"
+    assert "did not return a JSON model" in output
+    assert "suppressed" in output
+
+
+def test_an_exception_with_a_malformed_credential_never_prints_it(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """An unexpected exception uses the same policy."""
+    error = RuntimeError(f"the compose plugin failed: SECRET_KEY={SENTINEL}")
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, error=error)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert SENTINEL not in output, "the credential must never reach the output"
+    assert "FAILED with an unexpected RuntimeError" in output
+    assert "REDACTED" in output
+
+
+def test_the_diagnostics_of_a_malformed_credential_never_print_it(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """The resolved-model diagnostics and the container logs use it too."""
+    import json
+
+    model = {
+        "services": {
+            "grafana": {"environment": f"GF_SECURITY_ADMIN_PASSWORD={SENTINEL}"},
+        }
+    }
+    config = smoke_module.CommandResult(["docker", "compose", "config"], 0, json.dumps(model), "")
+    logs = f'grafana: GF_SECURITY_ADMIN_PASSWORD="{SENTINEL}\n'
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, config=config, logs=logs)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert SENTINEL not in output, "the credential must never reach the output"
+    assert "the resolved Grafana service has no environment" in output
+
+
+def test_the_stderr_of_a_compose_command_is_never_printed(
+    smoke_module, tmp_path, monkeypatch, capsys
+) -> None:
+    """Compose reports an unreadable environment file on its STDERR.
+
+    The container logs are on the STDOUT of `compose logs`, and the
+    STDERR of a Compose command is what Compose itself says - which
+    includes the content of an environment file it could not read.
+    """
+    import json
+
+    model = {
+        "services": {
+            "grafana": {
+                "environment": {
+                    "GF_SECURITY_ADMIN_USER": "admin",
+                    "GF_SECURITY_ADMIN_PASSWORD": SENTINEL,
+                }
+            }
+        }
+    }
+    config = smoke_module.CommandResult(["docker", "compose", "config"], 0, json.dumps(model), "")
+    logs = f'error while loading the environment file: GF_SECURITY_ADMIN_PASSWORD="{SENTINEL}\n'
+
+    exit_code = _run_cli(smoke_module, tmp_path, monkeypatch, config=config, logs=logs)
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+
+    assert exit_code == 1
+    assert SENTINEL not in output, (
+        "the stderr of a Compose command must never be printed: it is where "
+        "Compose echoes an environment file it could not read"
+    )
+
+
+def test_the_full_verification_requires_every_queue_consumer() -> None:
+    """A reply from ONE worker must not satisfy the whole fleet.
+
+    The API's own health check pings the broker and only asks WHETHER a
+    worker answered, so the deployment check has to be the stricter one:
+    it looks at the NODES that answered.
+    """
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+
+    assert "Get-CeleryNodeIdentities" in text, (
+        "the verification has to look at the Celery nodes that answered"
+    )
+    assert "replied with pong" in text, (
+        "the identities have to be read from the real reply format of `celery inspect ping`"
+    )
+    for worker in ("worker-ingest", "worker-processing", "worker-enrichment"):
+        assert f'Node = "{worker}"' in text, f"{worker} has to be a required queue consumer"
+    assert "the full stack requires every queue consumer" in text, (
+        "a missing queue consumer has to fail the full verification"
+    )
+    assert "did not answer the Celery ping" in text, (
+        "an unresponsive queue consumer has to fail the full verification"
+    )
+
+
+def test_the_core_verification_still_accepts_a_partial_fleet() -> None:
+    """The core contract is unchanged: the workers profile is optional."""
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+    assert "$Core) {" in text, "the core mode has to stay a separate branch"
+    assert "no Celery worker container is running (expected in core-only mode)" in text, (
+        "the core mode has to keep tolerating a missing worker"
+    )
+
+
+def test_the_treatment_of_celery_beat_is_documented() -> None:
+    """`celery-beat` is a scheduler, and that has to be said explicitly."""
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+    assert "celery-beat" in text, (
+        "the treatment of the beat container has to be stated in the script"
+    )
+    assert "it is not part of the readiness contract" in text, (
+        "the script has to say that the beat container is not a readiness requirement"
+    )
+    # The beat container is reported, but it never fails the verification.
+    assert 'Write-Fail "celery-beat' not in text, (
+        "the beat container must not fail the verification"
     )

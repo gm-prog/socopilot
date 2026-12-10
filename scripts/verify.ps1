@@ -131,6 +131,36 @@ function Invoke-Probe {
     }
 }
 
+# The identities of the Celery nodes that answered a ping.
+#
+# `celery inspect ping` answers with one line per node:
+#
+#   -> celery@worker-ingest replied with pong
+#
+# The node name is `celery@<hostname>`, and the Compose file pins the
+# hostname of every worker service, so the hostname IS the identity of a
+# worker. The prefix in front of the `@` is the node name Celery was
+# configured with and may differ, so only the part behind it is compared.
+#
+# The whole point of this function is that the WORD "pong" is not a
+# proof: a reply from ONE worker says nothing about the other two.
+function Get-CeleryNodeIdentities {
+    param([string]$Output)
+
+    $identities = @()
+    foreach ($line in ($Output -split "`n")) {
+        if ($line -match '^\s*->\s+(?<node>\S+)\s+replied with pong') {
+            $node = $Matches["node"]
+            $at = $node.LastIndexOf("@")
+            if ($at -ge 0 -and $at -lt ($node.Length - 1)) {
+                $node = $node.Substring($at + 1)
+            }
+            $identities += $node
+        }
+    }
+    return $identities
+}
+
 # The whole verification lives in ONE function, and the command-line entry
 # point at the end of this file calls it. Two reasons:
 #
@@ -237,6 +267,26 @@ if ($runningServices.Count -gt 0) {
 
 $workerServices = @("worker-ingest", "worker-processing", "worker-enrichment")
 
+# The queue consumers of the `workers` profile. Every one of them consumes
+# exactly ONE queue (`-Q ingest`, `-Q processing`, `-Q enrichment`), so a
+# missing consumer is a missing CAPABILITY: the API keeps answering
+# /metrics and /api/v1/health while the ingest queue has nobody on it.
+#
+# The health endpoint of the API cannot see this: it pings the broker and
+# only asks WHETHER a worker answered, so a single surviving worker makes
+# its Celery check "ok". The check below is the stricter one - it looks at
+# the NODES that answered and not at the word "pong", so a reply from one
+# worker can never satisfy the check for the whole fleet.
+#
+# The identity of a worker is its Compose hostname: Celery names a node
+# `celery@<hostname>` and the Compose file pins the hostname of every
+# worker service.
+$requiredWorkers = @(
+    @{ Service = "worker-ingest";     Node = "worker-ingest" },
+    @{ Service = "worker-processing"; Node = "worker-processing" },
+    @{ Service = "worker-enrichment"; Node = "worker-enrichment" }
+)
+
 # `docker compose ps --services --status running` depends on the Compose
 # version, so it is only used for the report. The authoritative check is the
 # exec probe below: `compose exec` fails when the container is not running,
@@ -260,11 +310,65 @@ if ($runningWorkers.Count -eq 0) {
 } else {
     $probeService = $runningWorkers | Select-Object -First 1
     $ping = Invoke-Compose -ComposeArgs @("exec", "-T", $probeService, "celery", "-A", "app.workers.celery_app:celery_app", "inspect", "ping", "--timeout=10")
-    if ($ping.ExitCode -eq 0 -and $ping.Output -match "pong") {
-        Write-Pass "Celery workers responded to ping via '$probeService' (running: $($runningWorkers -join ', '))"
+
+    if ($Core) {
+        # CORE MODE IS UNCHANGED: the workers profile is not part of the
+        # core stack, so one responsive worker is enough here and a
+        # partial fleet is not a failure. The full contract below
+        # applies to the full stack only.
+        if ($ping.ExitCode -eq 0 -and $ping.Output -match "pong") {
+            Write-Pass "Celery workers responded to ping via '$probeService' (running: $($runningWorkers -join ', '))"
+        } else {
+            Write-Fail "Celery worker ping through '$probeService' did not return pong"
+            Write-Host $ping.Output.TrimEnd() -ForegroundColor DarkGray
+        }
     } else {
-        Write-Fail "Celery worker ping through '$probeService' did not return pong"
-        Write-Host $ping.Output.TrimEnd() -ForegroundColor DarkGray
+        # FULL MODE: EVERY queue consumer has to be running AND has to
+        # answer the ping. A missing consumer and an unresponsive consumer
+        # are both failures, and one answer never covers the fleet.
+        $answered = @(Get-CeleryNodeIdentities -Output $ping.Output)
+        $answeredText = "none"
+        if ($answered.Count -gt 0) { $answeredText = $answered -join ", " }
+
+        if ($ping.ExitCode -ne 0) {
+            Write-Fail "the Celery ping through '$probeService' failed with exit code $($ping.ExitCode)"
+            Write-Host $ping.Output.TrimEnd() -ForegroundColor DarkGray
+        }
+
+        foreach ($worker in $requiredWorkers) {
+            if ($runningWorkers -notcontains $worker.Service) {
+                Write-Fail "the '$($worker.Service)' worker is not running - the full stack requires every queue consumer"
+            }
+            elseif ($answered -notcontains $worker.Node) {
+                Write-Fail "the '$($worker.Service)' worker did not answer the Celery ping (the nodes that answered: $answeredText)"
+            }
+            else {
+                Write-Pass "the '$($worker.Service)' worker answered the Celery ping as '$($worker.Node)'"
+            }
+        }
+
+        # `celery-beat` is NOT part of the readiness contract, and that is
+        # a deliberate decision:
+        #
+        #   * it is a SCHEDULER, not a queue consumer: it publishes the
+        #     periodic reconciliation sweep and consumes nothing, so it
+        #     never answers a Celery ping and it cannot make a request
+        #     succeed or fail;
+        #   * the readiness contract of the API does not depend on it;
+        #   * the reconciliation sweep has a documented fallback: without
+        #     beat, recovery falls back to duplicate dispatches (event
+        #     replay) and acks-late redelivery
+        #     (backend/app/workers/celery_app.py).
+        #
+        # Its state is reported so that an operator SEES it, but a missing
+        # beat container does not fail the verification.
+        $beat = Invoke-Compose -ComposeArgs @("exec", "-T", "celery-beat", "celery", "--version")
+        if ($beat.ExitCode -eq 0) {
+            Write-Info "celery-beat is running (a scheduler only: it is not part of the readiness contract)"
+        }
+        else {
+            Write-Info "celery-beat is not running (a scheduler only: it is not part of the readiness contract, and the reconciliation sweep falls back to duplicate dispatches and acks-late redelivery)"
+        }
     }
 }
 

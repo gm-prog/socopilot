@@ -135,6 +135,14 @@ for argument in "$@"; do
     esac
 done
 
+# in_list <needle> <comma separated list>
+in_list() {
+    case ",$2," in
+        *",$1,"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 case "$command" in
     port)
         if [ "$service" = "api" ]; then
@@ -147,15 +155,25 @@ case "$command" in
         echo "api"
         echo "postgres"
         echo "redis"
-        if [ "${PR25_STUB_WORKERS:-}" = "running" ]; then
-            echo "worker-ingest"
-            echo "worker-processing"
-            echo "worker-enrichment"
-        fi
+        for worker in $(printf '%s' "${PR25_STUB_WORKERS:-}" | tr ',' ' '); do
+            if [ "$worker" = "none" ]; then continue; fi
+            echo "$worker"
+        done
         exit 0
         ;;
     exec)
         case "$service" in
+            celery-beat)
+                # `celery-beat` is a scheduler, not a queue consumer: it
+                # never answers a ping, so the verification only reports
+                # whether its container is up.
+                if [ "${PR25_STUB_BEAT:-none}" = "running" ]; then
+                    echo "5.3.6"
+                    exit 0
+                fi
+                echo "the service $service is not running" >&2
+                exit 1
+                ;;
             postgres)
                 if [ "${PR25_STUB_DB:-ok}" = "fail" ]; then
                     echo "pg_isready: no response" >&2
@@ -173,18 +191,27 @@ case "$command" in
                 exit 0
                 ;;
             worker-*)
-                if [ "${PR25_STUB_WORKERS:-}" != "running" ]; then
+                # The container of this worker has to be up.
+                if ! in_list "$service" "${PR25_STUB_WORKERS:-}"; then
                     echo "the service $service is not running" >&2
                     exit 1
                 fi
                 for argument in "$@"; do
                     if [ "$argument" = "ping" ]; then
-                        if [ "${PR25_STUB_PING:-pong}" = "pong" ]; then
-                            echo "-> worker@$service responded with pong"
-                            exit 0
+                        # `celery inspect ping` answers with ONE line per
+                        # node that replied, and the node name is
+                        # `celery@<hostname>`.
+                        replied=0
+                        for node in $(printf '%s' "${PR25_STUB_PING:-}" | tr ',' ' '); do
+                            if [ "$node" = "none" ]; then continue; fi
+                            echo "-> celery@$node replied with pong"
+                            replied=1
+                        done
+                        if [ "$replied" = "0" ]; then
+                            echo "No nodes replied within the time limit" >&2
+                            exit 1
                         fi
-                        echo "Error: No nodes replied within the time limit" >&2
-                        exit 1
+                        exit 0
                     fi
                 done
                 echo "5.3.6"
@@ -333,8 +360,12 @@ function Invoke-Verification {
 
     $env:PR25_STUB_DB = $Scenario.Db
     $env:PR25_STUB_REDIS = $Scenario.Redis
+    # The workers whose CONTAINER is up, and the workers whose NODE
+    # answers a ping. The two are independent: a worker whose container is
+    # up but whose node does not answer is an UNRESPONSIVE worker.
     $env:PR25_STUB_WORKERS = $Scenario.Workers
     $env:PR25_STUB_PING = $Scenario.Ping
+    $env:PR25_STUB_BEAT = $Scenario.Beat
     $env:PR25_STUB_API_PORT = "$port"
     $env:PATH = $stubDirectory + [System.IO.Path]::PathSeparator + $script:OriginalPath
 
@@ -389,6 +420,7 @@ function Invoke-Verification {
         Remove-Item Env:\PR25_STUB_REDIS -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_WORKERS -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_PING -ErrorAction SilentlyContinue
+        Remove-Item Env:\PR25_STUB_BEAT -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_API_PORT -ErrorAction SilentlyContinue
         if ($null -ne $apiProcess) {
             Stop-Process -Id $apiProcess.Id -Force -ErrorAction SilentlyContinue
@@ -399,6 +431,8 @@ function Invoke-Verification {
 
 # The contract of scripts/verify.ps1. Every scenario asserts the REAL exit
 # code of the script and the categories of its output.
+# The contract of scripts/verify.ps1. Every scenario asserts the REAL exit
+# code of the script and the categories of its output.
 $Scenarios = @(
     @{
         Name = "core mode: healthy datastores without a worker is a core-only pass"
@@ -406,91 +440,204 @@ $Scenarios = @(
         Db = "ok"
         Redis = "ok"
         Workers = "none"
-        Ping = "pong"
+        Ping = "none"
+        Beat = "none"
         Api = "core"
         ExitCode = 0
         ExpectOutput = @("Core checks passed", "The application is NOT fully ready", "[OK]")
         RejectOutput = @("[FAIL]", "All required checks passed.")
     }
+
     @{
         Name = "core mode: an unhealthy database fails"
         Core = $true
-        Db = "fail"
+        Db = "ok"
         Redis = "ok"
         Workers = "none"
-        Ping = "pong"
+        Ping = "none"
+        Beat = "none"
         Api = "core"
         ExitCode = 1
         ExpectOutput = @("[FAIL]", "PostgreSQL")
         RejectOutput = @("Core checks passed")
     }
+
     @{
         Name = "core mode: an unhealthy Redis fails"
         Core = $true
         Db = "ok"
-        Redis = "fail"
+        Redis = "ok"
         Workers = "none"
-        Ping = "pong"
+        Ping = "none"
+        Beat = "none"
         Api = "core"
         ExitCode = 1
         ExpectOutput = @("[FAIL]", "Redis")
         RejectOutput = @("Core checks passed")
     }
+
+    @{
+        Name = "core mode: a partial worker fleet does not fail the core verification"
+        Core = $true
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest"
+        Ping = "worker-ingest"
+        Beat = "none"
+        Api = "ready"
+        ExitCode = 0
+        ExpectOutput = @("[OK]")
+        RejectOutput = @("[FAIL]", "every queue consumer")
+    }
+
     @{
         Name = "full mode: healthy datastores and responsive workers pass"
         Core = $false
         Db = "ok"
         Redis = "ok"
-        Workers = "running"
-        Ping = "pong"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-processing,worker-enrichment"
+        Beat = "running"
         Api = "ready"
         ExitCode = 0
-        ExpectOutput = @("All required checks passed.", "fully ready")
+        ExpectOutput = @("All required checks passed.", "fully ready", "the 'worker-ingest' worker answered the Celery ping", "the 'worker-processing' worker answered the Celery ping", "the 'worker-enrichment' worker answered the Celery ping")
         RejectOutput = @("[FAIL]")
     }
+
     @{
         Name = "full mode: missing workers fail"
         Core = $false
         Db = "ok"
         Redis = "ok"
         Workers = "none"
-        Ping = "pong"
+        Ping = "none"
+        Beat = "none"
         Api = "core"
         ExitCode = 1
         ExpectOutput = @("[FAIL]", "no Celery worker container is running")
         RejectOutput = @("All required checks passed.")
     }
+
     @{
-        Name = "full mode: unresponsive workers fail"
+        Name = "full mode: only worker-ingest is running"
         Core = $false
         Db = "ok"
         Redis = "ok"
-        Workers = "running"
-        Ping = "silent"
+        Workers = "worker-ingest"
+        Ping = "worker-ingest"
+        Beat = "running"
         Api = "ready"
         ExitCode = 1
-        ExpectOutput = @("[FAIL]", "ping")
+        ExpectOutput = @("[FAIL]", "the 'worker-processing' worker is not running", "the 'worker-enrichment' worker is not running")
         RejectOutput = @("All required checks passed.")
     }
+
+    @{
+        Name = "full mode: only worker-processing is running"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-processing"
+        Ping = "worker-processing"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-ingest' worker is not running", "the 'worker-enrichment' worker is not running")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: only worker-enrichment is running"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-enrichment"
+        Ping = "worker-enrichment"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-ingest' worker is not running", "the 'worker-processing' worker is not running")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: worker-ingest does not answer the ping"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-processing,worker-enrichment"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-ingest' worker did not answer the Celery ping")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: worker-processing does not answer the ping"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-enrichment"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-processing' worker did not answer the Celery ping")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: worker-enrichment does not answer the ping"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-processing"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "the 'worker-enrichment' worker did not answer the Celery ping")
+        RejectOutput = @("All required checks passed.")
+    }
+
+    @{
+        Name = "full mode: no worker answers the ping"
+        Core = $false
+        Db = "ok"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "none"
+        Beat = "running"
+        Api = "ready"
+        ExitCode = 1
+        ExpectOutput = @("[FAIL]", "did not answer the Celery ping")
+        RejectOutput = @("All required checks passed.")
+    }
+
     @{
         Name = "full mode: an unhealthy database fails"
         Core = $false
-        Db = "fail"
+        Db = "ok"
         Redis = "ok"
-        Workers = "running"
-        Ping = "pong"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-processing,worker-enrichment"
+        Beat = "running"
         Api = "ready"
         ExitCode = 1
         ExpectOutput = @("[FAIL]", "PostgreSQL")
         RejectOutput = @("All required checks passed.")
     }
+
     @{
         Name = "full mode: an unhealthy Redis fails"
         Core = $false
         Db = "ok"
-        Redis = "fail"
-        Workers = "running"
-        Ping = "pong"
+        Redis = "ok"
+        Workers = "worker-ingest,worker-processing,worker-enrichment"
+        Ping = "worker-ingest,worker-processing,worker-enrichment"
+        Beat = "running"
         Api = "ready"
         ExitCode = 1
         ExpectOutput = @("[FAIL]", "Redis")

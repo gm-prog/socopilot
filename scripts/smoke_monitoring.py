@@ -275,11 +275,43 @@ def run(
 # know the value, only the key: it therefore also covers a credential that
 # was never registered - for example one that leaked BEFORE the resolved
 # model was parsed, which is exactly what the Compose preflight does.
+#
+# The keys of this repository are covered by the pattern: `GF_*` (the
+# Grafana credentials), `*_PASSWORD` (`POSTGRES_PASSWORD`), `*_API_KEY`
+# (`ABUSEIPDB_API_KEY`, `VIRUSTOTAL_API_KEY`, ...) and `SECRET_KEY` - the
+# signing key of the application itself, which the bare word `SECRET`
+# would NOT cover, because the underscore behind it is a word character
+# and there is no word boundary there.
+#
+# The VALUE is matched in these shapes, and the order matters:
+#
+#   1. a TERMINATED quoted value: `"alpha beta"` - the whole content is
+#      masked. An escaped quote inside it (`\"`) belongs to the value, so
+#      the mask never stops in the middle of the secret;
+#   2. an UNTERMINATED quoted value: `"alpha beta gamma` - the quote is
+#      never closed, so the value runs to the end of the line. This is the
+#      FAIL-CLOSED case: without it a regex that stops at the first
+#      whitespace would mask `"alpha` and leave `beta gamma` - most of
+#      the secret - in the output;
+#   3. an UNQUOTED value: `alpha`. It is masked up to the next strong
+#      delimiter or to the end of the line, because an unquoted value
+#      that contains spaces cannot be delimited: `PASSWORD=alpha beta`
+#      is `alpha` for a dotenv parser and `alpha beta` for a human, and
+#      the redaction has to be right for the second one as well.
+#
+# A value that cannot be delimited is therefore masked TO THE END OF ITS
+# LINE, because there is no way to tell where the value ends.
 SENSITIVE_ASSIGNMENT = re.compile(
     r"(?i)"
-    r"(?P<key>\b(?:GF_[A-Z0-9_]+|[A-Z0-9_.-]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_KEY|CREDENTIALS?)\b))"
+    r"(?P<key>\b(?:GF_[A-Z0-9_]+|[A-Z0-9_.-]*(?:PASSWORD|PASSWD|SECRET_?KEY|SECRET|TOKEN|API_?KEY|PRIVATE_KEY|CREDENTIALS?)\b))"
     r"(?P<separator>[\"']?\s*[=:]\s*)"
-    r"(?P<value>\"[^\"\n]*\"|'[^'\n]*'|[^\s,;)\]}]+)"
+    r"(?:"
+    r"\"(?P<double>(?:[^\"\\\n]|\\.)*)\""
+    r"|'(?P<single>(?:[^'\\\n]|\\.)*)'"
+    r"|\"(?P<double_open>(?:[^\"\\\n]|\\.)*)"
+    r"|'(?P<single_open>(?:[^'\\\n]|\\.)*)"
+    r"|(?P<bare>[^\n,;)\]}]*)"
+    r")"
 )
 
 
@@ -290,21 +322,45 @@ def redact_sensitive_assignments(text: str) -> str:
     diagnostic; the value is replaced. Both the `KEY=value` form of an
     environment file and the `"KEY": "value"` form of a rendered Compose
     model are covered.
+
+    A value that cannot be delimited - an unterminated quote, or an
+    unquoted value with spaces - is masked to the end of its line: the
+    whole remainder is treated as the value.
     """
     if not text:
         return ""
 
     def _mask(match: re.Match[str]) -> str:
-        value = match.group("value")
-        if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        if match.group("double") is not None:
             replacement = '"***REDACTED***"'
-        elif len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+        elif match.group("single") is not None:
             replacement = "'***REDACTED***'"
+        elif match.group("double_open") is not None:
+            # Unterminated: the value runs to the end of the line.
+            replacement = '"***REDACTED***'
+        elif match.group("single_open") is not None:
+            replacement = "'***REDACTED***"
         else:
             replacement = "***REDACTED***"
         return f"{match.group('key')}{match.group('separator')}{replacement}"
 
     return SENSITIVE_ASSIGNMENT.sub(_mask, text)
+
+
+# The note that replaces the raw output of a failed Compose command.
+#
+# Every Compose command resolves the environment files before it does
+# anything else, and a file it cannot parse is echoed back WITH ITS
+# CONTENT. The preflight runs before the resolved model - and with it the
+# known credentials - exists, so there is nothing to redact BY VALUE
+# there. The raw output of a Compose command is therefore never printed,
+# and the failure says so instead of pretending that it printed nothing.
+SUPPRESSED_OUTPUT_NOTE = (
+    "suppressed: the raw output of the command is not shown. Every Compose "
+    "command resolves the environment files before it does anything else, "
+    "and a file it cannot parse is echoed back with its content, so the "
+    "output is REDACTED away instead of being printed."
+)
 
 
 class DeadlineExpired(Exception):
@@ -693,10 +749,16 @@ class MonitoringSmokeTest:
         result = run(argv, timeout=timeout, cwd=self.repo_root)
         if check and result.returncode != 0:
             # The diagnostic carries the stage, the CATEGORY of the command
-            # and its exit code, and the output of the command - but the
-            # output only AFTER it was redacted. The Compose preflight
-            # fails before any credential is known, so the redaction can
-            # not rely on the registry of secrets here.
+            # and its exit code - and NOT the output of the command.
+            #
+            # Every Compose command resolves the environment files before
+            # it does anything else, and a file it cannot parse is echoed
+            # back WITH ITS CONTENT. The preflight runs before the
+            # resolved model - and with it the known credentials - exists,
+            # so there is nothing to redact BY VALUE here, and a key based
+            # redaction is the last line of defence rather than the first.
+            # The raw output is therefore suppressed, and the failure says
+            # that it was suppressed instead of silently dropping it.
             raise SmokeFailure(
                 stage or "compose",
                 self.redact(f"`{' '.join(argv)}` exited {result.returncode}"),
@@ -704,7 +766,7 @@ class MonitoringSmokeTest:
                     "command": result.redacted(),
                     "command_category": args[0] if args else "compose",
                     "exit_code": result.returncode,
-                    "output": bounded(self.redact(result.output), 2000),
+                    "output": SUPPRESSED_OUTPUT_NOTE,
                 },
             )
         return result
@@ -892,7 +954,11 @@ class MonitoringSmokeTest:
             self.fail(
                 "preflight",
                 "docker compose config did not return a JSON model",
-                output=bounded(self.redact(result.output), 2000),
+                # The output of this command is the resolved model, and a
+                # model that does not parse is reported with its raw
+                # output. It is suppressed like the output of every other
+                # Compose command.
+                output=SUPPRESSED_OUTPUT_NOTE,
                 remedy="Use a Docker Compose v2 build that supports `config --format json`.",
             )
         self.compose_model = model
@@ -1825,10 +1891,15 @@ class MonitoringSmokeTest:
                 timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
                 check=False,
             )
-            if logs.output.strip():
+            if logs.stdout.strip():
                 print(flush=True)
                 print(f"-- logs (tail {BOUNDED_LOG_LINES}): {service} --", flush=True)
-                print(bounded(self.redact(logs.output), 3000), flush=True)
+                # Only the STDOUT of the command is the output of the
+                # containers. Its STDERR is what Compose itself says -
+                # and what Compose says when it cannot read an
+                # environment file is the CONTENT of that file. The
+                # stderr of a Compose command is therefore never printed.
+                print(bounded(self.redact(logs.stdout), 3000), flush=True)
 
     # -- cleanup -------------------------------------------------------------
 

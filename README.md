@@ -239,10 +239,26 @@ that optional services always exist:
 - **Redis health** — `redis-cli ping` inside the `redis` container. Also
   **required**.
 - **Celery availability** — a real `celery inspect ping` against a worker
-  container that is actually running.
+  container that is actually running. In the full mode **every** queue
+  consumer has to be running **and** has to answer the ping: the check
+  looks at the Celery *nodes* that answered (`celery@worker-ingest`,
+  `celery@worker-processing`, `celery@worker-enrichment`) and not at the
+  word "pong", because a reply from one worker says nothing about the
+  other two. The API's own health check is weaker — it only asks *whether*
+  a worker answered — so the deployment check is the stricter one.
 - **Overall API readiness** — the actual status and JSON body of
   `GET /api/v1/health` and `GET /api/v1/ready`.
 - **Monitoring health** — optional; only checked with `-Monitoring`.
+
+`celery-beat` is **not** part of the readiness contract, and that is a
+deliberate decision: it is a *scheduler*, not a queue consumer — it
+publishes the periodic reconciliation sweep, consumes nothing, never
+answers a Celery ping and cannot make a request succeed or fail. Without
+it, the reconciliation sweep falls back to duplicate dispatches (event
+replay) and acks-late redelivery
+(`backend/app/workers/celery_app.py`). The script reports whether the
+beat container is up, so an operator sees it, but a missing beat
+container does not fail the verification.
 
 **Pass the project name that you actually started.** Every probe in the
 script is scoped to the selected Compose project: the published host ports
@@ -279,7 +295,8 @@ The verification has two modes, and they do not accept the same stack:
 |---|---|---|
 | PostgreSQL and Redis healthy | required | required |
 | a Celery worker is running | optional | **required** |
-| a worker answers `celery inspect ping` | optional | **required** |
+| **every** queue consumer (`worker-ingest`, `worker-processing`, `worker-enrichment`) is running | optional | **required** |
+| **every** queue consumer answers `celery inspect ping` as its own node | optional | **required** |
 | the API answers HTTP 503 / `status=down` | accepted (core-only) | **a failure** |
 | a Celery readiness error | accepted (core-only) | **a failure** |
 | exit code | `0` when the core path is healthy | `0` only when the whole stack is ready |
@@ -292,13 +309,22 @@ the full mode the same situation is a **failure**, and the script exits
 non-zero — a stack without a worker is not a ready stack, and the exit code
 is what a script or a CI job reads.
 
+A *partial* fleet is a failure in the full mode as well. Each of the three
+workers consumes exactly one queue (`-Q ingest`, `-Q processing`,
+`-Q enrichment`), so a missing consumer is a missing capability: the API
+keeps answering `/metrics` and `/api/v1/health` while a queue has nobody
+on it. The full mode therefore requires all three of them to be running
+**and** to answer the ping as their own node.
+
 The contract is executable: `scripts/tests/verify_contract.tests.ps1` runs the
 real `verify.ps1` in a real PowerShell runtime with a stub `docker` and a stub
-HTTP endpoint, and asserts the exit code and the output of eight scenarios
-(core and full mode, healthy and broken datastores, missing and unresponsive
-workers). The harness fails closed: a scenario that cannot run is a failure,
-and a skipped scenario is a failure too, so a green job always means that
-every scenario really ran. CI runs it in the
+HTTP endpoint, and asserts the exit code and the output of fifteen scenarios:
+the core mode (healthy and broken datastores, and a partial fleet that the
+core mode still accepts), the full mode with the whole fleet, with no worker
+at all, with only one of the three workers, and with each worker
+independently unresponsive. The harness fails closed: a scenario that cannot
+run is a failure, and a skipped scenario is a failure too, so a green job
+always means that every scenario really ran. CI runs it in the
 `PowerShell verification contract` job:
 
 ```powershell
@@ -376,10 +402,26 @@ accepted.
 Every diagnostic, Compose output, HTTP body and exception message is
 redacted twice: every credential value this run knows about is removed
 literally, and every assignment of a sensitive environment key (`GF_*`,
-`*PASSWORD`, `*SECRET`, `*TOKEN`, `*API_KEY`, …) is masked even when the
+`*PASSWORD`, `*SECRET*KEY`, `*TOKEN`, `*API_KEY`, …) is masked even when the
 value was never registered. The second layer matters for the Compose
 preflight, which fails **before** the resolved model — and with it the
 credentials — is known.
+
+The key based redaction **fails closed**. A value that cannot be delimited
+— an unterminated quote, or an unquoted value that contains spaces — is
+masked to the end of its line, because a redaction that stopped at the
+first whitespace would mask the first word of the secret and leave the
+rest of it in the output.
+
+The raw output of a failed Compose command is **never** printed. Every
+Compose command resolves the environment files before it does anything
+else, and a file it cannot parse is echoed back *with its content*, so
+the failure reports the stage, the category of the command and the exit
+code — and says that the raw output was suppressed because it may
+contain credentials. For the same reason only the stdout of
+`compose logs` — the output of the containers — is printed, never its
+stderr, which is where Compose itself reports an unreadable environment
+file.
 
 ### 5. Run frontend locally
 

@@ -530,7 +530,7 @@ CI is configured in `.github/workflows/ci.yml` with the following jobs:
 - `powershell-contract`: runs `scripts/tests/verify_contract.tests.ps1` with
   the PowerShell runtime of the runner (`pwsh`). The harness executes the
   real `scripts/verify.ps1` with a stub `docker` and a stub HTTP endpoint and
-  asserts the exit code and the output of the eight scenarios of the
+  asserts the exit code and the output of the twenty scenarios of the
   verification contract. The job starts **no container** and needs no Docker
   daemon.
 

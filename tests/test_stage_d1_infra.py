@@ -690,6 +690,24 @@ def _strip_powershell(source: str) -> str:
     length = len(source)
     while index < length:
         char = source[index]
+        if char == "@" and index + 1 < length and source[index + 1] in "'\"":
+            # A HERE-STRING: its content is literal, and it ends with the
+            # quote and an `@` at the start of a line. Without this the
+            # quotes inside the content would be read as the end of a
+            # string, and the delimiters of the content would be counted.
+            quote = source[index + 1]
+            line_end = source.find("\n", index + 2)
+            if line_end == -1:
+                line_end = length
+            if source[index + 2 : line_end].strip() == "":
+                terminator = "\n" + quote + "@"
+                end = source.find(terminator, line_end)
+                if end == -1:
+                    index = length
+                else:
+                    index = end + len(terminator)
+                out.append('""')
+                continue
         if char == '"':
             index += 1
             while index < length:

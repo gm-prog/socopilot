@@ -1107,6 +1107,9 @@ jobs:
     # The runner image ships PowerShell 7 (`pwsh`), so the job needs no
     # installation step and no module from the PowerShell gallery.
     runs-on: ubuntu-latest
+    # A safety net: the harness bounds every scenario itself, so a job that
+    # runs longer than this is a harness that did NOT bound something.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Show the PowerShell runtime

@@ -13,6 +13,10 @@
 #     subcommands the script uses, according to the scenario, and
 #   * a stub HTTP endpoint that answers /metrics and the two health routes.
 #
+# Every helper runs in its OWN process and is killed explicitly: a helper
+# that blocks in a native call (a socket accept, for example) can not be
+# stopped from here, and a hanging test is worse than a failing one.
+#
 # Usage:
 #
 #   pwsh -NoProfile -File scripts/tests/verify_contract.tests.ps1
@@ -34,6 +38,11 @@ $currentProcess = Get-Process -Id $PID -ErrorAction SilentlyContinue
 if ($currentProcess -and $currentProcess.Path) {
     $script:PowerShellExe = $currentProcess.Path
 }
+
+# How long the script under test may take. It is a generous bound: the
+# script itself answers in seconds. The bound exists so that a stuck run
+# FAILS instead of hanging the job.
+$script:ScenarioTimeoutMilliseconds = 60000
 
 $script:Passed = 0
 $script:Failed = 0
@@ -61,6 +70,16 @@ function Get-FreePort {
     $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
     $listener.Stop()
     return $port
+}
+
+# Writes a file with Unix line endings and without a byte order mark. A
+# shebang and a POSIX shell script need both.
+function Write-TextFile {
+    param([string]$Path, [string]$Content)
+
+    $content = $Content.Replace("`r`n", "`n")
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($Path, $content, $encoding)
 }
 
 # Writes the stub `docker` into $Directory. The stub is a POSIX shell
@@ -179,12 +198,8 @@ esac
 exit 0
 '@
 
-    # A shebang only works without a byte order mark and with Unix line
-    # endings, so the stub is written explicitly.
-    $stub = $stub.Replace("`r`n", "`n")
     $path = Join-Path $Directory "docker"
-    $encoding = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($path, $stub, $encoding)
+    Write-TextFile -Path $path -Content $stub
 
     if (Get-Command chmod -ErrorAction SilentlyContinue) {
         & chmod +x $path
@@ -192,91 +207,97 @@ exit 0
     return $path
 }
 
-# Starts the stub API endpoint. It answers /metrics with Prometheus
-# exposition content and the two health routes with the health document of
-# the requested mode:
+# The source of the stub HTTP endpoint. It answers /metrics with
+# Prometheus exposition content and the two health routes with the health
+# document of the requested mode:
 #
 #   ready - HTTP 200, status ok, every subsystem ok
 #   core  - HTTP 503, status down, only the celery check failed
 #   down  - HTTP 503, status down, the database check failed
 #
 # The endpoint is a raw TCP server that writes a minimal HTTP/1.1
-# response, so it has no dependency on an HTTP stack of the host.
-function Start-StubApi {
-    param([int]$Port, [string]$Mode)
+# response, so it has no dependency on an HTTP stack of the host. The
+# accept is POLLED and never blocks, so the process stays interruptible.
+$script:StubApiSource = @'
+param(
+    [Parameter(Mandatory = $true)][int]$Port,
+    [Parameter(Mandatory = $true)][string]$Mode
+)
 
-    return Start-Job -ScriptBlock {
-        param($Port, $Mode)
+$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+$listener.Start()
+try {
+    while ($true) {
+        if (-not $listener.Pending()) {
+            Start-Sleep -Milliseconds 50
+            continue
+        }
 
-        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
-        $listener.Start()
+        $client = $null
         try {
+            $client = $listener.AcceptTcpClient()
+            $stream = $client.GetStream()
+            $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::ASCII)
+            $requestLine = $reader.ReadLine()
+            if ($null -eq $requestLine) { continue }
             while ($true) {
-                $client = $listener.AcceptTcpClient()
-                try {
-                    $stream = $client.GetStream()
-                    $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::ASCII)
-                    $requestLine = $reader.ReadLine()
-                    if ($null -eq $requestLine) { continue }
-                    while ($true) {
-                        $line = $reader.ReadLine()
-                        if ($null -eq $line -or $line -eq "") { break }
-                    }
+                $line = $reader.ReadLine()
+                if ($null -eq $line -or $line -eq "") { break }
+            }
 
-                    $path = ""
-                    $parts = $requestLine -split " "
-                    if ($parts.Count -ge 2) { $path = $parts[1] }
+            $path = ""
+            $parts = $requestLine -split " "
+            if ($parts.Count -ge 2) { $path = $parts[1] }
 
-                    $status = 404
-                    $reason = "Not Found"
-                    $body = "{}"
-                    if ($path -eq "/metrics") {
-                        $status = 200
-                        $reason = "OK"
-                        $body = '# HELP http_requests_total The number of requests.' + "`n" +
-                                '# TYPE http_requests_total counter' + "`n"
-                    }
-                    elseif ($path -eq "/api/v1/health" -or $path -eq "/api/v1/ready") {
-                        if ($Mode -eq "ready") {
-                            $status = 200
-                            $reason = "OK"
-                            $body = '{"status":"ok","version":"contract-test","checks":{"database":"ok","redis":"ok","celery":"ok"}}'
-                        }
-                        elseif ($Mode -eq "core") {
-                            $status = 503
-                            $reason = "Service Unavailable"
-                            $body = '{"status":"down","version":"contract-test","checks":{"database":"ok","redis":"ok","celery":"error: no workers"}}'
-                        }
-                        else {
-                            $status = 503
-                            $reason = "Service Unavailable"
-                            $body = '{"status":"down","version":"contract-test","checks":{"database":"error","redis":"ok","celery":"ok"}}'
-                        }
-                    }
-
-                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
-                    $header = "HTTP/1.1 $status $reason`r`nContent-Type: application/json`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n"
-                    $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
-                    $stream.Write($headerBytes, 0, $headerBytes.Length)
-                    $stream.Write($bytes, 0, $bytes.Length)
-                    $stream.Flush()
+            $status = 404
+            $reason = "Not Found"
+            $body = "{}"
+            if ($path -eq "/metrics") {
+                $status = 200
+                $reason = "OK"
+                $body = '# HELP http_requests_total The number of requests.' + "`n" +
+                        '# TYPE http_requests_total counter' + "`n"
+            }
+            elseif ($path -eq "/api/v1/health" -or $path -eq "/api/v1/ready") {
+                if ($Mode -eq "ready") {
+                    $status = 200
+                    $reason = "OK"
+                    $body = '{"status":"ok","version":"contract-test","checks":{"database":"ok","redis":"ok","celery":"ok"}}'
                 }
-                catch {
-                    # A client that goes away must not stop the endpoint.
+                elseif ($Mode -eq "core") {
+                    $status = 503
+                    $reason = "Service Unavailable"
+                    $body = '{"status":"down","version":"contract-test","checks":{"database":"ok","redis":"ok","celery":"error: no workers"}}'
                 }
-                finally {
-                    $client.Close()
+                else {
+                    $status = 503
+                    $reason = "Service Unavailable"
+                    $body = '{"status":"down","version":"contract-test","checks":{"database":"error","redis":"ok","celery":"ok"}}'
                 }
             }
+
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
+            $header = "HTTP/1.1 $status $reason`r`nContent-Type: application/json`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n"
+            $headerBytes = [System.Text.Encoding]::ASCII.GetBytes($header)
+            $stream.Write($headerBytes, 0, $headerBytes.Length)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush()
+        }
+        catch {
+            # A client that goes away must not stop the endpoint.
         }
         finally {
-            $listener.Stop()
+            if ($null -ne $client) { $client.Close() }
         }
-    } -ArgumentList $Port, $Mode
+    }
 }
+finally {
+    $listener.Stop()
+}
+'@
 
 function Wait-StubApi {
-    param([int]$Port, [int]$TimeoutSeconds = 30)
+    param([int]$Port, [int]$TimeoutSeconds = 20)
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ((Get-Date) -lt $deadline) {
@@ -303,10 +324,12 @@ function Invoke-Verification {
     param([hashtable]$Scenario)
 
     $port = Get-FreePort
-    $job = Start-StubApi -Port $port -Mode $Scenario.Api
     $stubDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ("socopilot-verify-stub-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $stubDirectory -Force | Out-Null
     New-StubDocker -Directory $stubDirectory | Out-Null
+
+    $stubApiPath = Join-Path $stubDirectory "stub_api.ps1"
+    Write-TextFile -Path $stubApiPath -Content $script:StubApiSource
 
     $env:PR25_STUB_DB = $Scenario.Db
     $env:PR25_STUB_REDIS = $Scenario.Redis
@@ -315,12 +338,21 @@ function Invoke-Verification {
     $env:PR25_STUB_API_PORT = "$port"
     $env:PATH = $stubDirectory + [System.IO.Path]::PathSeparator + $script:OriginalPath
 
-    $stdoutFile = Join-Path $stubDirectory "stdout.txt"
-    $stderrFile = Join-Path $stubDirectory "stderr.txt"
-
+    $apiProcess = $null
     try {
+        Write-Host "  starting the stub API endpoint on port $port"
+        $apiProcess = Start-Process -FilePath $script:PowerShellExe `
+            -ArgumentList @("-NoProfile", "-File", $stubApiPath, "-Port", "$port", "-Mode", $Scenario.Api) `
+            -NoNewWindow -PassThru `
+            -RedirectStandardOutput (Join-Path $stubDirectory "api-out.txt") `
+            -RedirectStandardError (Join-Path $stubDirectory "api-err.txt")
+
         if (-not (Wait-StubApi -Port $port)) {
             return @{ ExitCode = -1; Output = "the stub API endpoint did not start" }
+        }
+        if ($apiProcess.HasExited) {
+            $why = Get-Content -LiteralPath (Join-Path $stubDirectory "api-err.txt") -Raw -ErrorAction SilentlyContinue
+            return @{ ExitCode = -1; Output = "the stub API endpoint died: $why" }
         }
 
         $arguments = @("-NoProfile", "-File", $VerifyScript, "-ProjectName", "socopilot-contract")
@@ -330,9 +362,21 @@ function Invoke-Verification {
             if ($argument -match "\s") { $quoted = $quoted + ('"' + $argument + '"') } else { $quoted = $quoted + $argument }
         }
 
-        $process = Start-Process -FilePath $script:PowerShellExe -ArgumentList $quoted -NoNewWindow -Wait -PassThru `
+        Write-Host "  running the script under test"
+        $stdoutFile = Join-Path $stubDirectory "stdout.txt"
+        $stderrFile = Join-Path $stubDirectory "stderr.txt"
+        $process = Start-Process -FilePath $script:PowerShellExe -ArgumentList $quoted -NoNewWindow -PassThru `
             -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+
+        if (-not $process.WaitForExit($script:ScenarioTimeoutMilliseconds)) {
+            try { $process.Kill($true) } catch { }
+            return @{ ExitCode = -2; Output = "the script under test did not finish in time" }
+        }
+        # The second, unbounded wait makes sure that the redirected output
+        # is completely flushed before it is read.
+        $process.WaitForExit()
         $code = $process.ExitCode
+        Write-Host "  the script under test exited with $code"
 
         $output = ""
         if (Test-Path -LiteralPath $stdoutFile) { $output = $output + (Get-Content -LiteralPath $stdoutFile -Raw -ErrorAction SilentlyContinue) }
@@ -346,8 +390,9 @@ function Invoke-Verification {
         Remove-Item Env:\PR25_STUB_WORKERS -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_PING -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_API_PORT -ErrorAction SilentlyContinue
-        Stop-Job $job -ErrorAction SilentlyContinue
-        Remove-Job $job -ErrorAction SilentlyContinue
+        if ($null -ne $apiProcess) {
+            Stop-Process -Id $apiProcess.Id -Force -ErrorAction SilentlyContinue
+        }
         Remove-Item -LiteralPath $stubDirectory -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
@@ -467,6 +512,7 @@ elseif (-not (Get-Command chmod -ErrorAction SilentlyContinue)) {
 }
 else {
     foreach ($scenario in $Scenarios) {
+        Write-Host "running: $($scenario.Name)"
         $result = $null
         $failureReason = ""
         try {

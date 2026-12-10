@@ -882,7 +882,7 @@ def test_verify_script_does_not_call_a_celeryless_api_ready() -> None:
 
 def test_smoke_script_uses_a_unique_project_name_and_never_deletes_volumes() -> None:
     text = SMOKE_SCRIPT.read_text(encoding="utf-8")
-    assert "socopilot-d1-smoke-" in text
+    assert "socopilot-d1-smoke" in text
     assert "--project-name" in text
     assert '"down"' in text
     assert "--remove-orphans" in text

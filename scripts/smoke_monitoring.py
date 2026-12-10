@@ -1717,7 +1717,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--project",
         default="",
-        help="Compose project name (default: a unique socopilot-d1-smoke-* name)",
+        help=(
+            "prefix of the Compose project name (default: socopilot-d1-smoke). A "
+            "per-invocation suffix is always appended, so the project name is never "
+            "shared with another run or with a development stack."
+        ),
     )
     parser.add_argument(
         "--timeout",

@@ -38,9 +38,7 @@ GRAFANA_DATASOURCE = (
 GRAFANA_DASHBOARD_PROVIDER = (
     REPO_ROOT / "infra" / "grafana" / "provisioning" / "dashboards" / "dashboard.yml"
 )
-DASHBOARD_JSON_DIR = (
-    REPO_ROOT / "infra" / "grafana" / "provisioning" / "dashboards" / "json"
-)
+DASHBOARD_JSON_DIR = REPO_ROOT / "infra" / "grafana" / "provisioning" / "dashboards" / "json"
 
 DEV_SCRIPT = REPO_ROOT / "scripts" / "dev.ps1"
 VERIFY_SCRIPT = REPO_ROOT / "scripts" / "verify.ps1"
@@ -204,9 +202,7 @@ def test_worker_services_belong_to_the_workers_profile(services: dict) -> None:
 
 def test_default_profile_services_have_no_profile(services: dict) -> None:
     for name in ("postgres", "redis", "api", "nginx", "opensearch"):
-        assert not services[name].get("profiles"), (
-            f"'{name}' must stay in the default profile"
-        )
+        assert not services[name].get("profiles"), f"'{name}' must stay in the default profile"
 
 
 # ---------------------------------------------------------------------------
@@ -263,10 +259,7 @@ def test_cross_profile_dependencies_are_only_the_documented_ones(services: dict)
     this stack is worker-processing -> ollama/ollama-pull, and it is
     documented as "the `workers` profile requires the `ai` profile".
     """
-    profiles = {
-        name: set(service.get("profiles") or [])
-        for name, service in services.items()
-    }
+    profiles = {name: set(service.get("profiles") or []) for name, service in services.items()}
     coupling: set[tuple[str, str]] = set()
     for name, service in services.items():
         for target in depends_on(service):
@@ -276,8 +269,7 @@ def test_cross_profile_dependencies_are_only_the_documented_ones(services: dict)
                 coupling.add((name, target))
 
     assert coupling == {("worker-processing", "ollama"), ("worker-processing", "ollama-pull")}, (
-        f"an undocumented cross-profile dependency would break the documented "
-        f"commands: {coupling}"
+        f"an undocumented cross-profile dependency would break the documented commands: {coupling}"
     )
 
 
@@ -594,16 +586,14 @@ def test_dashboard_expressions_parse_as_promql() -> None:
 def test_prometheus_configuration_is_well_formed() -> None:
     """The scrape configuration must be a complete, self-consistent job."""
     config = yaml.safe_load(PROMETHEUS_CONFIG.read_text(encoding="utf-8"))
-    assert config.get("global", {}).get("scrape_interval"), (
-        "a global scrape interval must be set"
-    )
+    assert config.get("global", {}).get("scrape_interval"), "a global scrape interval must be set"
     jobs = config.get("scrape_configs") or []
     assert jobs, "at least one scrape job must be configured"
     for job in jobs:
         assert job.get("job_name"), "every scrape job needs a name"
-        assert job.get("scrape_interval") or config.get("global", {}).get(
-            "scrape_interval"
-        ), f"the job '{job.get('job_name')}' has no scrape interval"
+        assert job.get("scrape_interval") or config.get("global", {}).get("scrape_interval"), (
+            f"the job '{job.get('job_name')}' has no scrape interval"
+        )
         for static in job.get("static_configs") or []:
             assert static.get("targets"), (
                 f"the job '{job.get('job_name')}' has a static config without targets"
@@ -749,8 +739,7 @@ def test_the_powershell_scripts_are_structurally_balanced(script: str) -> None:
             assert stack, f"{script}: line {line}: unmatched '{char}'"
             opener, opened_at = stack.pop()
             assert opener == pairs[char], (
-                f"{script}: line {line}: '{char}' closes the '{opener}' opened at "
-                f"line {opened_at}"
+                f"{script}: line {line}: '{char}' closes the '{opener}' opened at line {opened_at}"
             )
     assert not stack, f"{script}: unclosed {stack}"
 
@@ -767,22 +756,22 @@ def test_the_powershell_scripts_pass_the_arguments_explicitly(script: str) -> No
     """
     source = (REPO_ROOT / "scripts" / script).read_text(encoding="utf-8")
     assert "ValueFromRemainingArguments" not in source, (
-        f"{script} must not use ValueFromRemainingArguments: it mis-binds an "
-        "array argument"
+        f"{script} must not use ValueFromRemainingArguments: it mis-binds an array argument"
     )
     for call in re.finditer(r"Invoke-Compose(?!\s+-ComposeArgs)(?!\s*\{)", source):
         raise AssertionError(
             f"{script}: every Compose call must use 'Invoke-Compose -ComposeArgs "
-            f"@(...)': {source[call.start():call.start() + 80]!r}"
+            f"@(...)': {source[call.start() : call.start() + 80]!r}"
         )
 
 
 def test_dev_script_builds_only_the_api_in_core_mode() -> None:
-    """Naming a service activates the profile that carries it.
+    """Naming a service activates only the profile that carries it.
 
     The workers profile requires the ai profile, so a core-mode build must
-    not name the worker services: it would activate the workers profile in a
-    stack that never activates the ai profile.
+    not name the worker services: naming them activates the workers profile
+    in a stack that never activates the ai profile, and the start then fails
+    on the disabled `ollama` dependency.
     """
     text = DEV_SCRIPT.read_text(encoding="utf-8")
     assert 'if ($Core) {\n        $BuildServices = @("api")' in text, (
@@ -808,9 +797,7 @@ def test_dev_script_builds_the_real_service_names() -> None:
 
 def test_dev_script_never_prints_grafana_credentials() -> None:
     text = DEV_SCRIPT.read_text(encoding="utf-8")
-    assert "admin /" not in text, (
-        "dev.ps1 must not print the Grafana credentials"
-    )
+    assert "admin /" not in text, "dev.ps1 must not print the Grafana credentials"
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("#"):
@@ -990,7 +977,6 @@ def test_smoke_script_accepts_the_real_argument_namespace(smoke_module) -> None:
         ("--repo-root", "repo_root"),
         ("--compose-file", "compose_file"),
         ("--env-file", "env_file"),
-        ("--grafana-env", "grafana_env"),
         ("--project", "project"),
         ("--timeout", "timeout"),
         ("--keep", "keep"),
@@ -998,6 +984,22 @@ def test_smoke_script_accepts_the_real_argument_namespace(smoke_module) -> None:
         assert hasattr(args, attribute), (
             f"the parser must produce '{attribute}' for the option '{option}'"
         )
+
+
+def test_smoke_script_has_no_grafana_env_override(smoke_module) -> None:
+    """The Grafana credentials must come from the resolved Compose model.
+
+    A separate `--grafana-env` option would let the credentials the smoke
+    test authenticates with diverge from the ones the container actually
+    receives, so the override is gone rather than being kept in sync by
+    hand.
+    """
+    args = smoke_module.build_parser().parse_args([])
+    assert not hasattr(args, "grafana_env"), (
+        "the Grafana credentials come from the resolved Compose model; a "
+        "--grafana-env override would let them diverge from the container"
+    )
+    assert "--grafana-env" not in SMOKE_SCRIPT.read_text(encoding="utf-8")
 
 
 def test_smoke_script_reads_the_host_port_from_a_rendered_compose_object(
@@ -1062,9 +1064,7 @@ def _fake_docker(monkeypatch, smoke_module, *, down_fails: bool = False):
     return calls
 
 
-def test_smoke_script_never_tears_down_an_unowned_project(
-    smoke_module, monkeypatch
-) -> None:
+def test_smoke_script_never_tears_down_an_unowned_project(smoke_module, monkeypatch) -> None:
     """`--project` must not let the smoke test stop somebody else's stack."""
     calls = _fake_docker(monkeypatch, smoke_module)
     instance = _smoke_instance(smoke_module, {"services": {}})
@@ -1200,3 +1200,794 @@ def test_readme_documents_the_monitoring_profile_services() -> None:
     text = README.read_text(encoding="utf-8")
     for name in ("prometheus", "grafana"):
         assert name in text
+
+
+# ===========================================================================
+# Stage D1 second pass: the false-success and correctness regressions
+#
+# Every test in this section guards one specific way the D1 tooling could
+# report a success it did not earn.
+# ===========================================================================
+
+
+CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+DOCS_README = REPO_ROOT / "docs" / "README.md"
+
+
+def _powershell_section(text: str, heading: str) -> str:
+    """The body of a `Write-Section "<heading>"` block of a PowerShell script."""
+    marker = f'Write-Section "{heading}"'
+    assert marker in text, f"the script must contain the section '{heading}'"
+    rest = text[text.index(marker) + len(marker) :]
+    end = rest.find('Write-Section "')
+    return rest if end == -1 else rest[:end]
+
+
+def _smoke_functions(smoke_module) -> dict:
+    import ast
+
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    return {
+        node.name: ast.get_source_segment(source, node) or ""
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+    }
+
+
+# ---------------------------------------------------------------------------
+# scripts/verify.ps1: required datastores, project-scoped probes, the
+# health contract
+# ---------------------------------------------------------------------------
+
+
+def test_verify_script_treats_postgres_and_redis_as_required() -> None:
+    """A missing or broken datastore must fail the run, not warn about it."""
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+    for heading in ("PostgreSQL health", "Redis health"):
+        section = _powershell_section(text, heading)
+        assert "Write-Fail" in section, f"the '{heading}' check is required and must fail the run"
+        assert "Write-Warn" not in section, (
+            f"the '{heading}' check must not be downgraded to a warning"
+        )
+        assert "it is required" in section, f"the '{heading}' check must say that it is required"
+
+
+def test_verify_script_scopes_every_probe_to_the_selected_project() -> None:
+    """A foreign stack on the same port must never make this project pass."""
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+    assert "Get-ComposePublishedPort" in text, (
+        "verify.ps1 must resolve the published ports from the selected project"
+    )
+    assert '"port"' in text, "the published port has to be resolved with `docker compose port`"
+    for literal in (
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "http://localhost:9090",
+        "http://127.0.0.1:9090",
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
+    ):
+        assert literal not in text, (
+            f"verify.ps1 must not probe the hard-coded endpoint {literal!r}: the "
+            "endpoint has to come from the selected Compose project"
+        )
+
+
+def test_verify_script_enforces_the_health_contract() -> None:
+    """Both halves of the contract are checked, and a violation is fatal."""
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+    assert '$overall -ne "down"' in text, "a failed subsystem check must require status='down'"
+    assert "$probe.StatusCode -ne 503" in text, "a failed subsystem check must require HTTP 503"
+    assert '$overall -ne "ok"' in text, "an all-healthy answer must require status='ok'"
+    assert "$probe.StatusCode -ne 200" in text, "an all-healthy answer must require HTTP 200"
+    assert "The application is NOT fully ready" in text, (
+        "a core-only stack must never be described as ready"
+    )
+    assert '$db -eq "ok"' in text and '$rd -eq "ok"' in text, (
+        "the database and redis checks must be required"
+    )
+
+
+def test_verify_script_exits_non_zero_when_a_check_fails() -> None:
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+    assert "if ($script:Failures -eq 0)" in text
+    assert "exit 1" in text, "a failed check must produce a non-zero exit code"
+
+
+def test_verify_script_never_probes_a_foreign_port() -> None:
+    """The literal container ports are the ones the Compose model declares."""
+    text = VERIFY_SCRIPT.read_text(encoding="utf-8")
+    assert "-ContainerPort 8000" in text
+    assert "-ContainerPort 9090" in text
+    assert "-ContainerPort 3000" in text
+
+
+# ---------------------------------------------------------------------------
+# scripts/smoke_monitoring.py: true per-stage deadlines
+# ---------------------------------------------------------------------------
+
+
+def test_smoke_script_rejects_a_non_positive_or_non_finite_timeout(smoke_module) -> None:
+    """A stage deadline must be a finite number of seconds greater than zero."""
+    import argparse
+
+    for value in ("0", "-1", "-0.5", "nan", "inf", "-inf", "1e999", "not-a-number"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            smoke_module.validate_timeout(value)
+    assert smoke_module.validate_timeout("1") == 1.0
+    assert smoke_module.validate_timeout("0.5") == 0.5
+
+
+def test_smoke_script_measures_the_stages_with_a_monotonic_clock(smoke_module) -> None:
+    """A wall-clock reading must never be used for a deadline."""
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    assert "time.monotonic()" in source, (
+        "the stage deadlines must be measured with time.monotonic()"
+    )
+    assert "time.time()" not in source, (
+        "a wall-clock reading must never be used for a stage deadline"
+    )
+
+
+def test_smoke_script_deadline_is_finite_and_positive(smoke_module) -> None:
+    for value in (0, -1, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            smoke_module.Deadline(value, "grafana")
+
+
+def test_smoke_script_deadline_budget_is_bounded_by_the_remaining_time(smoke_module) -> None:
+    deadline = smoke_module.Deadline(10.0, "api")
+    assert deadline.budget(60.0) <= 10.0, (
+        "an operation may never be allowed to run past the end of its stage"
+    )
+    assert deadline.budget(1.0) <= 1.0, "an operation may never run longer than its own maximum"
+    deadline.started -= 9.5
+    assert deadline.remaining() <= 0.5
+    assert deadline.budget(60.0) <= 0.5
+    assert deadline.expired() is False
+
+
+def test_smoke_script_deadline_names_the_timed_out_stage(smoke_module) -> None:
+    deadline = smoke_module.Deadline(1.0, "grafana")
+    deadline.started -= 5.0
+    assert deadline.expired() is True
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        deadline.budget(10.0)
+    assert excinfo.value.stage == "grafana"
+    assert "grafana" in str(excinfo.value), (
+        "the failure message must name the stage that ran out of time"
+    )
+
+
+def test_smoke_script_bounds_every_subprocess_and_http_call(smoke_module) -> None:
+    """Every command and every request must carry a timeout."""
+    import ast
+
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        if node.func.id not in ("run", "http_get"):
+            continue
+        assert any(keyword.arg == "timeout" for keyword in node.keywords), (
+            f"'{node.func.id}' is called at line {node.lineno} without a timeout; "
+            "every operation must be bounded by the stage deadline"
+        )
+
+
+def test_smoke_script_never_sleeps_outside_the_stage_budget(smoke_module) -> None:
+    import ast
+
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    # `Deadline.sleep` is the one place that may call time.sleep: it clamps
+    # the sleep to the time that is left in the stage.
+    allowed = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == "Deadline":
+            for child in node.body:
+                if isinstance(child, ast.FunctionDef) and child.name == "sleep":
+                    allowed.update(id(item) for item in ast.walk(child))
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr != "sleep":
+            continue
+        if id(node) in allowed:
+            continue
+        if isinstance(node.func.value, ast.Name) and node.func.value.id == "time":
+            pytest.fail(
+                "time.sleep must be called through Deadline.sleep so that a sleep "
+                "can never outlive its stage"
+            )
+
+
+def test_smoke_script_runs_every_stage_under_a_deadline(smoke_module) -> None:
+    functions = _smoke_functions(smoke_module)
+    for name in (
+        "step_preflight",
+        "step_start",
+        "step_wait_healthy",
+        "step_datastores",
+        "step_api",
+        "step_prometheus",
+        "step_http_metric_has_data",
+        "step_grafana",
+    ):
+        assert "Deadline(" in functions[name], f"'{name}' must run under a finite stage deadline"
+
+
+def test_smoke_script_rejects_a_success_that_arrives_after_the_deadline(
+    smoke_module, monkeypatch
+) -> None:
+    """A late success is a timeout, not a success."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    deadline = smoke_module.Deadline(30.0, "grafana")
+
+    def fake_http_get(url, *, timeout=15.0, basic_auth=None):
+        # The request consumed the whole remaining budget.
+        deadline.started -= deadline.seconds + 1.0
+        return 200, '{"database":"ok"}'
+
+    monkeypatch.setattr(smoke_module, "http_get", fake_http_get)
+
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.poll_http(
+            "http://127.0.0.1:3001/api/health",
+            deadline,
+            stage="grafana",
+            accept=lambda code, text: code == 200,
+        )
+    assert excinfo.value.stage == "grafana"
+    assert "deadline" in str(excinfo.value)
+
+
+def test_smoke_script_keeps_the_last_response_for_diagnostics(smoke_module, monkeypatch) -> None:
+    """A polling failure must carry the last response it saw."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    deadline = smoke_module.Deadline(5.0, "grafana")
+
+    def fake_http_get(url, *, timeout=15.0, basic_auth=None):
+        return 502, "grafana is not ready yet"
+
+    def fake_sleep(seconds):
+        deadline.started -= deadline.seconds + 1.0
+
+    monkeypatch.setattr(smoke_module, "http_get", fake_http_get)
+    monkeypatch.setattr(smoke_module.time, "sleep", fake_sleep)
+
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.poll_http(
+            "http://127.0.0.1:3001/api/health",
+            deadline,
+            stage="grafana",
+            accept=lambda code, text: code == 200,
+        )
+    assert excinfo.value.stage == "grafana"
+    assert excinfo.value.detail.get("http_status") == 502
+    assert "grafana is not ready yet" in str(excinfo.value.detail.get("body"))
+
+
+def test_smoke_script_polls_grafana_health_until_it_answers(smoke_module) -> None:
+    """Grafana needs a moment after `up`; a single request is not enough."""
+    functions = _smoke_functions(smoke_module)
+    assert "/api/health" in functions["step_grafana"]
+    assert "poll_http" in functions["step_grafana"], (
+        "the Grafana health endpoint must be polled until it answers"
+    )
+    assert "code == 200" in functions["step_grafana"]
+
+
+# ---------------------------------------------------------------------------
+# scripts/smoke_monitoring.py: the exact PostgreSQL health contract
+# ---------------------------------------------------------------------------
+
+
+def test_smoke_script_reads_the_container_health_field_exactly(smoke_module) -> None:
+    services = smoke_module.parse_compose_ps("postgres\trunning\thealthy\n")
+    assert services["postgres"]["health"] == "healthy"
+
+    unhealthy = smoke_module.parse_compose_ps("postgres\trunning\tunhealthy\n")
+    assert unhealthy["postgres"]["health"] == "unhealthy"
+    assert unhealthy["postgres"]["health"] != "healthy", (
+        "'unhealthy' must never be mistaken for 'healthy'"
+    )
+
+    starting = smoke_module.parse_compose_ps("postgres\tstarting\t\n")
+    assert starting["postgres"]["health"] == ""
+
+
+def test_smoke_script_requires_an_exactly_healthy_postgres(smoke_module) -> None:
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    assert 'health == "healthy"' in source, "the PostgreSQL health must be compared exactly"
+    for forbidden in ('"healthy" in ', "'healthy' in ", '"unhealthy" not in '):
+        assert forbidden not in source, (
+            f"the PostgreSQL health must not be matched by substring: {forbidden!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# scripts/smoke_monitoring.py: the strict health contract for both endpoints
+# ---------------------------------------------------------------------------
+
+
+def test_smoke_script_validates_the_full_health_relationship(smoke_module) -> None:
+    functions = _smoke_functions(smoke_module)
+    body = functions["step_api"]
+    assert 'database != "ok"' in body, "the database check must be required"
+    assert 'redis != "ok"' in body, "the redis check must be required"
+    assert 'celery == "ok"' in body, (
+        "the celery check must decide which of the two contracts applies"
+    )
+    assert 'overall != "ok" or status != 200' in body, (
+        "an all-healthy answer must be status='ok' with HTTP 200"
+    )
+    assert 'overall != "down" or status != 503' in body, (
+        "a core-only answer must be status='down' with HTTP 503"
+    )
+
+
+def test_smoke_script_never_calls_a_core_only_instance_ready(smoke_module) -> None:
+    body = _smoke_functions(smoke_module)["step_api"]
+    assert "NOT fully ready" in body, "the core-only answer must never be described as ready"
+    assert "the application is fully ready" in body
+
+
+def test_smoke_script_checks_both_health_endpoints(smoke_module) -> None:
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    assert 'API_HEALTH_ROUTE = "/api/v1/health"' in source
+    assert 'API_READY_ROUTE = "/api/v1/ready"' in source
+    body = _smoke_functions(smoke_module)["step_api"]
+    assert "for endpoint in API_PROBE_ROUTES" in body, (
+        "both /api/v1/health and /api/v1/ready must be checked"
+    )
+
+
+# ---------------------------------------------------------------------------
+# scripts/smoke_monitoring.py: dashboard validation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("{not json", "is not valid JSON"),
+        ("[1, 2, 3]", "is not a JSON object"),
+        ('"a string"', "is not a JSON object"),
+        (json.dumps({"panels": "not a list"}), "'panels' of"),
+        (json.dumps({"panels": ["not an object"]}), "panel 0 of"),
+        (json.dumps({"panels": [{"targets": "not a list"}]}), "'targets' of"),
+        (json.dumps({"panels": [{"targets": ["not an object"]}]}), "target 0 of"),
+        (json.dumps({"panels": [{"targets": [{"expr": ""}]}]}), "empty or non-string"),
+        (json.dumps({"panels": [{"targets": [{"expr": 42}]}]}), "empty or non-string"),
+        (json.dumps({"panels": [{"panels": "not a list"}]}), "nested 'panels' of"),
+    ],
+)
+def test_smoke_script_rejects_a_malformed_dashboard(
+    smoke_module, tmp_path, content, expected
+) -> None:
+    """Every dashboard file is validated, and the path is reported."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.repo_root = tmp_path
+    dashboards = tmp_path / "infra" / "grafana" / "provisioning" / "dashboards" / "json"
+    dashboards.mkdir(parents=True)
+    (dashboards / "broken.json").write_text(content, encoding="utf-8")
+
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.dashboard_expressions()
+
+    assert excinfo.value.stage == "grafana"
+    assert expected in str(excinfo.value), f"the failure must name the problem: {excinfo.value}"
+    assert str(dashboards / "broken.json") in str(excinfo.value.detail.get("path")), (
+        "the failure must carry the exact path of the offending file"
+    )
+
+
+def test_smoke_script_reports_a_missing_dashboard_directory(smoke_module, tmp_path) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.repo_root = tmp_path
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.dashboard_expressions()
+    assert excinfo.value.stage == "grafana"
+
+
+def test_smoke_script_extracts_every_real_dashboard_expression(smoke_module) -> None:
+    """The extraction must still find the six expressions of the two files."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    expressions = instance.dashboard_expressions()
+    assert len(expressions) == 6
+    assert all(expression.strip() for expression in expressions)
+
+
+# ---------------------------------------------------------------------------
+# scripts/smoke_monitoring.py: the counter-based traffic proof
+# ---------------------------------------------------------------------------
+
+
+def test_smoke_script_constrains_the_counter_to_the_verified_job_and_handler(
+    smoke_module,
+) -> None:
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    assert 'job="' in source, "the counter must be constrained to the verified scrape job"
+    assert "handler=~" in source, "the counter must be constrained to the verified health handler"
+    assert "/api/v1/health" in source and "/api/v1/ready" in source
+
+    # The job name is resolved from the tracked Prometheus configuration
+    # instead of being hard-coded, so the proof follows the real scrape job.
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    assert instance.prometheus_api_job() == "socopilot-api"
+
+
+def test_smoke_script_fails_when_the_prometheus_configuration_does_not_scrape_the_api(
+    smoke_module, tmp_path
+) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.repo_root = tmp_path
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.prometheus_api_job()
+    assert excinfo.value.stage == "prometheus"
+
+
+def test_smoke_script_proves_the_counter_grows_after_a_traffic_burst(
+    smoke_module, monkeypatch
+) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+
+    queries: list[str] = []
+    counter = {"value": 1.0}
+
+    def fake_query(query, dl):
+        queries.append(query)
+        return counter["value"]
+
+    def fake_http_get(url, *, timeout=15.0, basic_auth=None):
+        counter["value"] += 1.0
+        return 200, "{}"
+
+    monkeypatch.setattr(instance, "query_prometheus", fake_query)
+    monkeypatch.setattr(
+        instance,
+        "discover_http_metric",
+        lambda dl: ("http_requests_total", ["/api/v1/health", "/api/v1/ready"]),
+    )
+    monkeypatch.setattr(smoke_module, "http_get", fake_http_get)
+    monkeypatch.setattr(smoke_module.time, "sleep", lambda seconds: None)
+
+    instance.step_http_metric_has_data()
+
+    assert len(queries) >= 2, "the counter must be read before and after the burst"
+    assert queries[0] == queries[-1], "the same query must be used before and after"
+    assert 'job="socopilot-api"' in queries[0]
+    assert "handler=~" in queries[0]
+    assert "/api/v1/health" in queries[0]
+    assert "/api/v1/ready" in queries[0]
+
+
+def test_smoke_script_fails_when_the_counter_does_not_grow(smoke_module, monkeypatch) -> None:
+    """`/metrics` answering 200 is not a traffic proof."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.args.timeout = 0.2
+
+    monkeypatch.setattr(instance, "query_prometheus", lambda query, dl: 1.0)
+    monkeypatch.setattr(
+        instance,
+        "discover_http_metric",
+        lambda dl: ("http_requests_total", ["/api/v1/health", "/api/v1/ready"]),
+    )
+    monkeypatch.setattr(smoke_module, "http_get", lambda *a, **k: (200, "{}"))
+    monkeypatch.setattr(smoke_module.time, "sleep", lambda seconds: None)
+
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.step_http_metric_has_data()
+    assert excinfo.value.stage == "prometheus"
+
+
+def test_smoke_script_reads_the_counter_name_from_the_exposition(smoke_module) -> None:
+    """The `_created` bookkeeping series must not be mistaken for the counter."""
+    body = (
+        "# HELP http_requests_total Total number of requests\n"
+        "# TYPE http_requests_total counter\n"
+        'http_requests_total{handler="/api/v1/health",method="GET",status="503"} 4.0\n'
+        'http_requests_total{handler="/api/v1/ready",method="GET",status="503"} 2.0\n'
+        'http_requests_created{handler="/api/v1/health",method="GET",status="503"} 1.0\n'
+    )
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    deadline = smoke_module.Deadline(30.0, "prometheus")
+
+    original = smoke_module.http_get
+
+    def fake_http_get(url, *, timeout=15.0, basic_auth=None):
+        return 200, body
+
+    smoke_module.http_get = fake_http_get
+    try:
+        metric, routes = instance.discover_http_metric(deadline)
+    finally:
+        smoke_module.http_get = original
+
+    assert metric == "http_requests_total"
+    assert routes == ["/api/v1/health", "/api/v1/ready"]
+
+
+def test_smoke_script_fails_when_the_health_routes_are_not_counted(
+    smoke_module, monkeypatch
+) -> None:
+    body = (
+        "# HELP http_requests_total Total number of requests\n"
+        'http_requests_total{handler="/metrics",method="GET",status="200"} 4.0\n'
+    )
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    deadline = smoke_module.Deadline(30.0, "prometheus")
+
+    original = smoke_module.http_get
+    smoke_module.http_get = lambda *a, **k: (200, body)
+    try:
+        with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+            instance.discover_http_metric(deadline)
+    finally:
+        smoke_module.http_get = original
+    assert excinfo.value.stage == "prometheus"
+
+
+# ---------------------------------------------------------------------------
+# scripts/smoke_monitoring.py: the Grafana credentials
+# ---------------------------------------------------------------------------
+
+
+def test_smoke_script_takes_the_grafana_credentials_from_the_resolved_model(
+    smoke_module,
+) -> None:
+    model = {
+        "services": {
+            "grafana": {
+                "environment": {
+                    "GF_SECURITY_ADMIN_USER": "admin",
+                    "GF_SECURITY_ADMIN_PASSWORD": "s3cr3t-value",
+                }
+            }
+        }
+    }
+    instance = _smoke_instance(smoke_module, model)
+    instance.step_grafana_credentials()
+    assert instance.grafana_auth == ("admin", "s3cr3t-value")
+    assert "s3cr3t-value" not in instance.redact("the value is s3cr3t-value")
+
+
+def test_smoke_script_fails_when_the_resolved_model_has_no_grafana_credentials(
+    smoke_module,
+) -> None:
+    model = {"services": {"grafana": {"environment": {"GF_SECURITY_ADMIN_USER": "admin"}}}}
+    instance = _smoke_instance(smoke_module, model)
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.step_grafana_credentials()
+    assert excinfo.value.stage == "preflight"
+    assert "GF_SECURITY_ADMIN_PASSWORD" in str(excinfo.value)
+
+
+def test_smoke_script_has_no_hand_written_dotenv_parser(smoke_module) -> None:
+    """Compose owns the dotenv rules; the smoke test must not re-implement them."""
+    import ast
+
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    functions = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    for forbidden in (
+        "read_env_assignments",
+        "read_env",
+        "parse_env",
+        "parse_dotenv",
+        "load_env",
+    ):
+        assert forbidden not in functions, (
+            f"the Grafana credentials must come from the resolved Compose model, "
+            f"not from a hand-written parser ({forbidden!r})"
+        )
+    for forbidden in ("shlex", 'line.startswith("export ")', "line.startswith('export ')"):
+        assert forbidden not in source, (
+            f"the Grafana credentials must come from the resolved Compose model, "
+            f"not from a hand-written parser ({forbidden!r})"
+        )
+
+
+def test_smoke_script_redacts_the_credentials_it_reports(smoke_module) -> None:
+    """Redaction covers the failure details and the exception path too."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.remember_secret("s3cr3t-value")
+
+    failure = smoke_module.SmokeFailure("api", "boom s3cr3t-value", {"body": "s3cr3t-value"})
+    assert "s3cr3t-value" not in instance.redact(failure.message)
+    assert "s3cr3t-value" not in instance.redact(str(failure.detail))
+
+    functions = _smoke_functions(smoke_module)
+    main = functions["main"]
+    assert "redact" in main, "the failure report must redact the credential values"
+    # Every path that prints a message must redact it: the failure message,
+    # the failure details, the diagnostics error and the unexpected error.
+    assert "test.redact(failure.message)" in main
+    assert "test.redact(str(value))" in main
+    assert "test.redact(str(error))" in main
+
+
+def test_smoke_script_never_prints_a_grafana_credential(smoke_module) -> None:
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    for line in source.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        if "print(" not in stripped:
+            continue
+        for forbidden in (
+            "grafana_auth",
+            "GF_SECURITY_ADMIN_PASSWORD",
+            "GF_SECURITY_ADMIN_USER",
+            "secrets",
+        ):
+            assert forbidden not in stripped, (
+                f"the smoke test prints something that carries a credential: {stripped!r}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# scripts/dev.ps1: the array wrapper
+# ---------------------------------------------------------------------------
+
+
+def test_dev_script_wraps_the_grafana_key_lookup_in_an_array() -> None:
+    """An empty result must arrive as an empty array, never as $null."""
+    text = DEV_SCRIPT.read_text(encoding="utf-8")
+    assert text.count("@(Get-ActiveGrafanaKeyNames") == 2, (
+        "every use of Get-ActiveGrafanaKeyNames must be wrapped in @()"
+    )
+    assert "-notcontains" in text, (
+        "the membership test must use -notcontains, which is safe for an empty array"
+    )
+
+
+def test_dev_script_never_overwrites_an_existing_environment_file() -> None:
+    text = DEV_SCRIPT.read_text(encoding="utf-8")
+    assert text.count("Copy-Item") == 2
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if "Copy-Item" not in line:
+            continue
+        window = "\n".join(lines[max(0, index - 4) : index])
+        assert "if (-not (Test-Path" in window, (
+            f"a Copy-Item must be guarded by an existence check: {line.strip()!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Documentation
+# ---------------------------------------------------------------------------
+
+
+def test_readme_documents_the_minimum_compose_version() -> None:
+    text = README.read_text(encoding="utf-8")
+    assert "v2.24.0" in text, "the minimum Docker Compose version must be documented"
+    assert "2.24.0" in text
+
+
+def test_smoke_script_enforces_the_minimum_compose_version(smoke_module) -> None:
+    assert smoke_module.MIN_COMPOSE_VERSION == (2, 24, 0)
+    source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+    assert "version < MIN_COMPOSE_VERSION" in source, (
+        "the preflight must refuse an unsupported Compose version"
+    )
+    functions = _smoke_functions(smoke_module)
+    assert "step_compose_version" in functions
+    assert "docker" in functions["step_compose_version"]
+
+
+def test_readme_documents_the_worker_metric_limitation() -> None:
+    text = README.read_text(encoding="utf-8")
+    assert "Worker activity is not collected" in text, (
+        "the README must state that worker activity is not collected"
+    )
+    assert "api:8000/metrics" in text, "the README must name the single scrape target"
+
+
+def test_readme_does_not_claim_that_an_empty_panel_proves_no_enrichment() -> None:
+    text = " ".join(README.read_text(encoding="utf-8").split())
+    assert "proves nothing about enrichment" in text
+    assert "no data was ever scraped" in text
+    assert "An empty panel means *no data was produced*" not in text, (
+        "an empty panel cannot prove that no enrichment happened"
+    )
+
+
+def test_the_documentation_never_implies_that_naming_a_service_activates_a_profile() -> None:
+    """Naming a service activates only ITS OWN profile, never a dependency's."""
+    for path in (
+        README,
+        DOCS_README,
+        COMPOSE_FILE,
+        DEV_SCRIPT,
+    ):
+        text = " ".join(path.read_text(encoding="utf-8").split())
+        for forbidden in (
+            "requesting this worker also activates that profile",
+            "Naming a service explicitly activates the profile that carries it",
+            "Naming a service activates the profile that carries it.",
+        ):
+            assert forbidden not in text, (
+                f"{path.name} implies that naming a service activates a profile: {forbidden!r}"
+            )
+
+
+def test_readme_documents_the_project_name_that_verification_needs() -> None:
+    """The documented project names must not send the verification elsewhere."""
+    text = README.read_text(encoding="utf-8")
+    assert "-ProjectName" in text, (
+        "the README must tell the reader to pass the project name to verify.ps1"
+    )
+    assert "socopilot-core" in text
+    assert "socopilot-d1-smoke-" in text
+
+
+def test_readme_documents_the_health_contract() -> None:
+    text = README.read_text(encoding="utf-8")
+    assert "HTTP 503" in text and "HTTP 200" in text
+    assert "not** call" in text or "not call" in text, (
+        "the README must not describe a core-only stack as ready"
+    )
+
+
+def test_the_docs_do_not_claim_that_promql_parser_is_the_prometheus_engine() -> None:
+    for path in (README, CI_WORKFLOW, DOCS_README):
+        text = path.read_text(encoding="utf-8")
+        assert "the Rust engine Prometheus itself uses" not in text, (
+            f"{path.name} misattributes promql-parser to Prometheus itself"
+        )
+
+
+# ---------------------------------------------------------------------------
+# The CI workflow
+# ---------------------------------------------------------------------------
+
+
+def test_only_the_infra_static_job_disables_credential_persistence() -> None:
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    assert "infra-static" in jobs
+    for name, job in jobs.items():
+        checkouts = [
+            step
+            for step in (job.get("steps") or [])
+            if str(step.get("uses", "")).startswith("actions/checkout")
+        ]
+        assert checkouts, f"the '{name}' job must check the repository out"
+        for step in checkouts:
+            persist = (step.get("with") or {}).get("persist-credentials")
+            if name == "infra-static":
+                assert persist is False, (
+                    "the infra-static job only reads tracked files and must not "
+                    "persist the checkout credential"
+                )
+            else:
+                assert persist is None, (
+                    f"the '{name}' job must keep its checkout credential behaviour unchanged"
+                )
+
+
+def test_the_workflow_permissions_are_unchanged() -> None:
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    assert workflow.get("permissions") == {"contents": "read"}
+
+
+def test_the_infra_static_job_stays_docker_free() -> None:
+    """The Stage D1 brief forbids adding a Docker runtime CI job."""
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    job = workflow["jobs"]["infra-static"]
+    assert "services" not in job, "the infra-static job must not start a service container"
+    for step in job.get("steps") or []:
+        run = str(step.get("run") or "")
+        assert "docker " not in run and "docker compose" not in run, (
+            "the infra-static job must not shell out to docker"
+        )

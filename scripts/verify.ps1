@@ -70,6 +70,36 @@ function Invoke-Compose {
     return @{ ExitCode = $LASTEXITCODE; Output = ($output | Out-String) }
 }
 
+# Resolves the host port that the SELECTED Compose project publishes for a
+# service. Every HTTP probe in this script goes through this helper, so a
+# different application instance that happens to listen on the same port
+# cannot make the selected project pass.
+function Get-ComposePublishedPort {
+    param([string]$Service, [int]$ContainerPort)
+
+    $result = Invoke-Compose -ComposeArgs @("port", $Service, $ContainerPort)
+    if ($result.ExitCode -ne 0) { return $null }
+
+    $line = $null
+    foreach ($candidate in ($result.Output -split "`n")) {
+        $trimmed = $candidate.Trim()
+        if ($trimmed -ne "") { $line = $trimmed; break }
+    }
+    if ($null -eq $line) { return $null }
+
+    # `docker compose port` prints "host:published", e.g. "127.0.0.1:8000".
+    # An IPv6 host is printed in brackets, e.g. "[::1]:8000".
+    $normalized = $line
+    if ($normalized.StartsWith("[")) {
+        $closing = $normalized.IndexOf("]")
+        if ($closing -gt 0) { $normalized = $normalized.Substring(1, $closing - 1) }
+    }
+    if ($normalized -match "^(?<host>[0-9a-fA-F\.:]+):(?<port>[0-9]+)$") {
+        return @{ Host = $Matches.host; Port = [int]$Matches.port }
+    }
+    return $null
+}
+
 # Performs an HTTP probe and returns the status code and body without
 # throwing on a non-2xx status.
 function Invoke-Probe {
@@ -106,16 +136,29 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 # ---------------------------------------------------------------------------
 Write-Section "API process liveness"
 
-$metrics = Invoke-Probe -Uri "http://localhost:8000/metrics" -TimeoutSec 10
-if ($metrics.StatusCode -eq 200) {
-    $hasExposition = ($metrics.Body -match "(?m)^# HELP ") -and ($metrics.Body -match "(?m)^# TYPE ")
-    if ($hasExposition) {
-        Write-Pass "API process is alive: GET /metrics -> 200 with Prometheus exposition content"
-    } else {
-        Write-Warn "GET /metrics -> 200 but the body does not look like Prometheus exposition text"
-    }
+# The probe target is resolved from the SELECTED project, never from a
+# hard-coded localhost port: another stack listening on port 8000 must not
+# make this project pass.
+$apiEndpoint = Get-ComposePublishedPort -Service "api" -ContainerPort 8000
+$ApiBase = $null
+
+if ($null -eq $apiEndpoint) {
+    Write-Fail "the 'api' service of project '$ProjectName' is not running (its published port could not be resolved)"
 } else {
-    Write-Fail "API process liveness: GET /metrics -> HTTP $($metrics.StatusCode)"
+    $ApiBase = "http://$($apiEndpoint.Host):$($apiEndpoint.Port)"
+    Write-Info "probing the api of project '$ProjectName' at $ApiBase"
+
+    $metrics = Invoke-Probe -Uri "$ApiBase/metrics" -TimeoutSec 10
+    if ($metrics.StatusCode -eq 200) {
+        $hasExposition = ($metrics.Body -match "(?m)^# HELP ") -and ($metrics.Body -match "(?m)^# TYPE ")
+        if ($hasExposition) {
+            Write-Pass "API process is alive: GET /metrics -> 200 with Prometheus exposition content"
+        } else {
+            Write-Fail "GET /metrics -> 200 but the body does not look like Prometheus exposition text"
+        }
+    } else {
+        Write-Fail "API process liveness: GET /metrics -> HTTP $($metrics.StatusCode)"
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -127,7 +170,7 @@ $pg = Invoke-Compose -ComposeArgs @("exec", "-T", "postgres", "pg_isready", "-U"
 if ($pg.ExitCode -eq 0 -and $pg.Output -match "accepting connections") {
     Write-Pass "PostgreSQL is accepting connections"
 } elseif ($pg.ExitCode -ne 0 -and $pg.Output -match "no such service|is not running") {
-    Write-Warn "PostgreSQL container is not running in project '$ProjectName'"
+    Write-Fail "the PostgreSQL container is not running in project '$ProjectName' - it is required"
 } else {
     Write-Fail "PostgreSQL health check failed"
     Write-Host $pg.Output.TrimEnd() -ForegroundColor DarkGray
@@ -142,7 +185,7 @@ $redis = Invoke-Compose -ComposeArgs @("exec", "-T", "redis", "redis-cli", "ping
 if ($redis.ExitCode -eq 0 -and $redis.Output -match "PONG") {
     Write-Pass "Redis answered PING"
 } elseif ($redis.ExitCode -ne 0 -and $redis.Output -match "no such service|is not running") {
-    Write-Warn "Redis container is not running in project '$ProjectName'"
+    Write-Fail "the Redis container is not running in project '$ProjectName' - it is required"
 } else {
     Write-Fail "Redis health check failed"
     Write-Host $redis.Output.TrimEnd() -ForegroundColor DarkGray
@@ -198,36 +241,57 @@ if ($runningWorkers.Count -eq 0) {
 # ---------------------------------------------------------------------------
 Write-Section "Overall API readiness"
 
-foreach ($endpoint in @("/api/v1/health", "/api/v1/ready")) {
-    $probe = Invoke-Probe -Uri ("http://localhost:8000" + $endpoint) -TimeoutSec 15
-    $body = $probe.Body
-    $parsed = $null
-    try { $parsed = $body | ConvertFrom-Json } catch { $parsed = $null }
+if ($null -eq $ApiBase) {
+    Write-Fail "the api of project '$ProjectName' is not reachable, so the health contract cannot be checked"
+} else {
+    foreach ($endpoint in @("/api/v1/health", "/api/v1/ready")) {
+        $probe = Invoke-Probe -Uri ($ApiBase + $endpoint) -TimeoutSec 15
+        $body = $probe.Body
+        $parsed = $null
+        try { $parsed = $body | ConvertFrom-Json } catch { $parsed = $null }
 
-    if ($null -eq $parsed -or $null -eq $parsed.checks) {
-        Write-Warn "$endpoint -> HTTP $($probe.StatusCode), but the body is not the expected JSON health document"
-        continue
+        if ($null -eq $parsed -or $null -eq $parsed.checks) {
+            Write-Fail "$endpoint -> HTTP $($probe.StatusCode), but the body is not the expected JSON health document"
+            continue
+        }
+
+        $db = [string]$parsed.checks.database
+        $rd = [string]$parsed.checks.redis
+        $celery = [string]$parsed.checks.celery
+        $overall = [string]$parsed.status
+
+        if ($db -eq "ok") { Write-Pass "$endpoint : database check = ok" }
+        else { Write-Fail "$endpoint : database check = $db" }
+
+        if ($rd -eq "ok") { Write-Pass "$endpoint : redis check = ok" }
+        else { Write-Fail "$endpoint : redis check = $rd" }
+
+        # The API answers HTTP 503 with status 'down' as soon as one
+        # subsystem is not ok, and HTTP 200 with status 'ok' only when every
+        # subsystem is ok. Both relationships are part of the contract and
+        # are checked here, so a broken contract can never end in exit 0.
+        if ($celery -eq "ok") {
+            if ($overall -ne "ok") {
+                Write-Fail "$endpoint : every subsystem is ok but status='$overall' (expected 'ok')"
+            } elseif ($probe.StatusCode -ne 200) {
+                Write-Fail "$endpoint : every subsystem is ok but the HTTP status is $($probe.StatusCode) (expected 200)"
+            } else {
+                Write-Pass "$endpoint : celery check = ok, status='$overall', HTTP 200 - the application is fully ready"
+            }
+        } elseif ($runningWorkers.Count -eq 0) {
+            if ($overall -ne "down") {
+                Write-Fail "$endpoint : the celery check failed but status='$overall' (expected 'down')"
+            } elseif ($probe.StatusCode -ne 503) {
+                Write-Fail "$endpoint : the celery check failed but the HTTP status is $($probe.StatusCode) (expected 503)"
+            } else {
+                Write-Warn "$endpoint : celery check = $celery - expected: no worker is running, so the API answers HTTP 503 with status='down'. The application is NOT fully ready; the database and redis checks are the ones that describe the core path."
+            }
+        } else {
+            Write-Fail "$endpoint : celery check = $celery (workers are running, so this is a real failure)"
+        }
+
+        Write-Info "$endpoint reported HTTP $($probe.StatusCode), status='$overall', version='$($parsed.version)'"
     }
-
-    $db = [string]$parsed.checks.database
-    $rd = [string]$parsed.checks.redis
-    $celery = [string]$parsed.checks.celery
-
-    if ($db -eq "ok") { Write-Pass "$endpoint : database check = ok" }
-    else { Write-Fail "$endpoint : database check = $db" }
-
-    if ($rd -eq "ok") { Write-Pass "$endpoint : redis check = ok" }
-    else { Write-Fail "$endpoint : redis check = $rd" }
-
-    if ($celery -eq "ok") {
-        Write-Pass "$endpoint : celery check = ok"
-    } elseif ($runningWorkers.Count -eq 0) {
-        Write-Warn "$endpoint : celery check = $celery - expected: no worker is running, so the API answers HTTP $($probe.StatusCode) with status='$($parsed.status)'. The application is NOT fully ready; the database and redis checks are the ones that describe the core path."
-    } else {
-        Write-Fail "$endpoint : celery check = $celery (workers are running, so this is a real failure)"
-    }
-
-    Write-Info "$endpoint reported HTTP $($probe.StatusCode), status='$($parsed.status)', version='$($parsed.version)'"
 }
 
 # ---------------------------------------------------------------------------
@@ -238,18 +302,29 @@ Write-Section "Monitoring health (optional)"
 if (-not $Monitoring) {
     Write-Info "skipped: pass -Monitoring to check Prometheus and Grafana"
 } else {
-    $prom = Invoke-Probe -Uri "http://localhost:9090/-/healthy" -TimeoutSec 10
-    if ($prom.StatusCode -eq 200) {
-        Write-Pass "Prometheus is healthy: GET /-/healthy -> 200"
+    # The monitoring probes are scoped to the selected project as well.
+    $promEndpoint = Get-ComposePublishedPort -Service "prometheus" -ContainerPort 9090
+    if ($null -eq $promEndpoint) {
+        Write-Fail "the 'prometheus' service of project '$ProjectName' is not running (its published port could not be resolved)"
     } else {
-        Write-Fail "Prometheus health: GET /-/healthy -> HTTP $($prom.StatusCode)"
+        $prom = Invoke-Probe -Uri ("http://$($promEndpoint.Host):$($promEndpoint.Port)/-/healthy") -TimeoutSec 10
+        if ($prom.StatusCode -eq 200) {
+            Write-Pass "Prometheus is healthy: GET /-/healthy -> 200"
+        } else {
+            Write-Fail "Prometheus health: GET /-/healthy -> HTTP $($prom.StatusCode)"
+        }
     }
 
-    $graf = Invoke-Probe -Uri "http://localhost:3001/api/health" -TimeoutSec 10
-    if ($graf.StatusCode -eq 200) {
-        Write-Pass "Grafana is healthy: GET /api/health -> 200"
+    $grafEndpoint = Get-ComposePublishedPort -Service "grafana" -ContainerPort 3000
+    if ($null -eq $grafEndpoint) {
+        Write-Fail "the 'grafana' service of project '$ProjectName' is not running (its published port could not be resolved)"
     } else {
-        Write-Fail "Grafana health: GET /api/health -> HTTP $($graf.StatusCode)"
+        $graf = Invoke-Probe -Uri ("http://$($grafEndpoint.Host):$($grafEndpoint.Port)/api/health") -TimeoutSec 10
+        if ($graf.StatusCode -eq 200) {
+            Write-Pass "Grafana is healthy: GET /api/health -> 200"
+        } else {
+            Write-Fail "Grafana health: GET /api/health -> HTTP $($graf.StatusCode)"
+        }
     }
 }
 

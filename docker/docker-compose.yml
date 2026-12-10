@@ -12,9 +12,18 @@
 # required dependency sits in a profile that is not active, so
 # `--profile workers` on its own fails with
 #   service "ollama" is required by "worker-processing" but is disabled
-# Every documented command therefore lists `--profile ai --profile workers`
-# together, and `scripts/dev.ps1` does the same. The core stack never needs
-# either profile: the API does not depend on Ollama at all.
+# Naming a service activates only the profile that carries THAT service; it
+# never activates the profile of a dependency. Naming `worker-processing`
+# alone therefore still leaves `ollama` in the inactive `ai` profile and the
+# start fails the same way. Every documented command lists
+# `--profile ai --profile workers` together, and `scripts/dev.ps1` does the
+# same. The core stack never needs either profile: the API does not depend on
+# Ollama at all.
+#
+# Docker Compose v2.24.0 or later is required: the `grafana` service below
+# uses the long `env_file` syntax with `required: false`, which arrived with
+# compose-go v2.0.0-beta.3 (Docker Compose v2.24.0). Older Compose builds
+# only understand a plain string there and reject this file.
 #
 # Every documented command passes an explicit root interpolation file:
 #
@@ -250,7 +259,9 @@ services:
     # app.workers.tasks.phase2.generate_alert_embedding). It keeps the AI
     # dependency, so the pinned embedding model is present before the first
     # embedding call. Because Ollama and the pull live in the `ai` profile,
-    # requesting this worker also activates that profile.
+    # the `ai` profile has to be activated explicitly: naming this worker
+    # activates only the `workers` profile that carries it, never the `ai`
+    # profile that its required dependency belongs to.
     restart: unless-stopped
     extra_hosts:
     - host.docker.internal:host-gateway

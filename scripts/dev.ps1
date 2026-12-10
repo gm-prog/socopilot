@@ -87,7 +87,9 @@ function Get-ActiveGrafanaKeyNames {
 function Assert-NoStaleGrafanaCredentials {
     param([string]$Path)
 
-    $found = Get-ActiveGrafanaKeyNames -Path $Path
+    # Wrapped in an array for the same reason as below: an empty result must
+    # arrive as an empty array, never as $null.
+    $found = @(Get-ActiveGrafanaKeyNames -Path $Path)
     if ($found.Count -eq 0) { return }
 
     Write-Host ""
@@ -161,9 +163,13 @@ if ($Monitoring) {
         Write-Note "docker/grafana.env already exists - left untouched."
     }
 
-    $grafanaKeys = Get-ActiveGrafanaKeyNames -Path $GrafanaEnvPath
+    # The result is wrapped in an array so that zero, one or two discovered
+    # key names behave identically: without the wrapper an empty result
+    # arrives as $null and the membership test below would throw instead of
+    # reporting the missing key.
+    $grafanaKeys = @(Get-ActiveGrafanaKeyNames -Path $GrafanaEnvPath)
     foreach ($required in @("GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD")) {
-        if (-not $grafanaKeys.Contains($required)) {
+        if ($grafanaKeys -notcontains $required) {
             Write-Host "ERROR: docker/grafana.env does not assign $required" -ForegroundColor Red
             Write-Host "The monitoring profile needs both Grafana credentials." -ForegroundColor Red
             exit 1
@@ -208,9 +214,11 @@ if ($Monitoring) {
 if ($Build) {
     $env:CACHEBUST = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds().ToString()
     Write-Step "Building application images..."
-    # Naming a service explicitly activates the profile that carries it, so
-    # the workers must not be named in core mode: the workers profile
-    # requires the ai profile, which core mode never activates.
+    # Naming a service activates only the profile that carries THAT service;
+    # it never activates the profile of a dependency. The workers must not be
+    # named in core mode: the workers profile requires the ai profile (the
+    # `ollama` dependency of worker-processing), and core mode never
+    # activates the ai profile, so the start would fail.
     if ($Core) {
         $BuildServices = @("api")
     } else {

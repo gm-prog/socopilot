@@ -12,6 +12,10 @@ Standard library only, so the same file runs on Linux/WSL and on Windows.
 
     python scripts/smoke_monitoring.py
 
+`--timeout` is the deadline of EVERY stage: each stage gets its own finite
+budget, every subprocess and HTTP request inside it is bounded by the time
+that is left, and a result that arrives after the deadline is never accepted.
+
 Exit status 0 means every required check passed.
 """
 
@@ -20,7 +24,9 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -30,7 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,6 +49,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 COMPOSE_FILE = REPO_ROOT / "docker" / "docker-compose.yml"
 ROOT_ENV_FILE = REPO_ROOT / ".env"
 GRAFANA_ENV_FILE = REPO_ROOT / "docker" / "grafana.env"
+GRAFANA_ENV_EXAMPLE = REPO_ROOT / "docker" / "grafana.env.example"
 
 MONITORING_PROFILE = "monitoring"
 REQUESTED_SERVICES = ("api", "prometheus", "grafana")
@@ -66,15 +73,36 @@ FORBIDDEN_SERVICES = {
 # Host ports the core monitoring topology is expected to publish.
 EXPECTED_PORTS = {5432, 6379, 8000, 9090, 3001}
 
-DASHBOARD_UIDS = ("socopilot-overview", "socopilot-phase2")
+DASHBOARD_UIDS = ("socopilot-overview", "soc-phase2")
 DATASOURCE_UID = "socopilot-prometheus"
 
 API_BASE = "http://127.0.0.1:8000"
 PROMETHEUS_BASE = "http://127.0.0.1:9090"
 GRAFANA_BASE = "http://127.0.0.1:3001"
 
+# The health and readiness routes the traffic proof is constrained to. The
+# instrumentator labels the counter with the matched route path, so these
+# are the handler label values that must exist in the exposition.
+API_HEALTH_ROUTE = "/api/v1/health"
+API_READY_ROUTE = "/api/v1/ready"
+API_PROBE_ROUTES = (API_HEALTH_ROUTE, API_READY_ROUTE)
+
 BOUNDED_BODY_CHARS = 800
 BOUNDED_LOG_LINES = 40
+
+# The Compose model uses `env_file` with `required: false`, which only the
+# long env_file syntax supports. That syntax arrived with Docker Compose
+# v2.24.0 (compose-go v2.0.0-beta.3); v2.23.x only knows a plain string.
+MIN_COMPOSE_VERSION = (2, 24, 0)
+
+# Per-operation maximums. Every one of them is additionally bounded by the
+# time that is left in the current stage.
+STARTUP_TIMEOUT_SECONDS = 900.0
+TEARDOWN_TIMEOUT_SECONDS = 300.0
+COMMAND_TIMEOUT_SECONDS = 60.0
+HTTP_TIMEOUT_SECONDS = 30.0
+POLL_INTERVAL_SECONDS = 3.0
+GRAFANA_POLL_INTERVAL_SECONDS = 3.0
 
 
 # --------------------------------------------------------------------------
@@ -90,6 +118,85 @@ def bounded(text: str, limit: int = BOUNDED_BODY_CHARS) -> str:
     if len(text) <= limit:
         return text
     return text[:limit] + f"... [{len(text) - limit} more characters]"
+
+
+def validate_timeout(value: str) -> float:
+    """A stage deadline must be a finite, positive number of seconds."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(
+            f"the timeout must be a number of seconds, got {value!r}"
+        ) from None
+    if not math.isfinite(seconds):
+        raise argparse.ArgumentTypeError(
+            f"the timeout must be a finite number of seconds, got {value!r}"
+        )
+    if seconds <= 0:
+        raise argparse.ArgumentTypeError(f"the timeout must be greater than zero, got {value!r}")
+    return seconds
+
+
+def parse_version(text: str) -> tuple[int, int, int] | None:
+    """The first `major.minor.patch` in a version string."""
+    match = re.search(r"v?(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+
+
+@dataclass
+class Deadline:
+    """A finite, monotonic deadline for one stage.
+
+    `time.monotonic()` is used on purpose: it never moves backwards, so a
+    wall-clock adjustment cannot extend or shorten a stage.
+    """
+
+    seconds: float
+    stage: str
+    started: float = field(default_factory=time.monotonic)
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.seconds) or self.seconds <= 0:
+            raise ValueError(f"a stage deadline must be finite and positive, got {self.seconds!r}")
+
+    def remaining(self) -> float:
+        """The seconds that are left in this stage."""
+        return max(0.0, self.seconds - (time.monotonic() - self.started))
+
+    def expired(self) -> bool:
+        return self.remaining() <= 0.0
+
+    def budget(self, cap: float) -> float:
+        """The timeout of a single operation.
+
+        It is the operation's own maximum, bounded by the time that is left
+        in the stage: a 60 second command can never run inside a one second
+        stage.
+        """
+        remaining = self.remaining()
+        if remaining <= 0:
+            raise SmokeFailure(
+                self.stage,
+                f"the '{self.stage}' stage exceeded its {self.seconds:g}s deadline",
+            )
+        return max(0.001, min(cap, remaining))
+
+    def sleep(self, seconds: float) -> None:
+        """Sleep, but never longer than the time that is left."""
+        remaining = self.remaining()
+        if remaining <= 0:
+            return
+        time.sleep(max(0.0, min(seconds, remaining)))
+
+    def assert_fresh(self) -> None:
+        """Reject a result that arrives after the deadline."""
+        if self.expired():
+            raise SmokeFailure(
+                self.stage,
+                f"the '{self.stage}' stage exceeded its {self.seconds:g}s deadline",
+            )
 
 
 @dataclass
@@ -159,9 +266,7 @@ def http_get(
     """GET a URL. Returns (status, body); status 0 means the request failed."""
     request = urllib.request.Request(url, method="GET")
     if basic_auth is not None:
-        token = base64.b64encode(
-            f"{basic_auth[0]}:{basic_auth[1]}".encode()
-        ).decode("ascii")
+        token = base64.b64encode(f"{basic_auth[0]}:{basic_auth[1]}".encode()).decode("ascii")
         request.add_header("Authorization", f"Basic {token}")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -223,22 +328,24 @@ def parse_host_port(mapping: Any) -> int | None:
     return None
 
 
-def read_env_assignments(path: Path) -> dict[str, str]:
-    """Read the active KEY=VALUE assignments of an environment file."""
-    values: dict[str, str] = {}
-    if not path.exists():
-        return values
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+def parse_compose_ps(output: str) -> dict[str, dict[str, str]]:
+    """Parse `docker compose ps --format "{{.Service}}\\t{{.State}}\\t{{.Health}}"`.
+
+    The service name, the state and the health status are read
+    independently, so `unhealthy` can never be mistaken for `healthy`.
+    """
+    services: dict[str, dict[str, str]] = {}
+    for line in output.splitlines():
+        if "\t" not in line:
             continue
-        if stripped.startswith("export "):
-            stripped = stripped[7:].strip()
-        if "=" not in stripped:
+        fields = line.split("\t")
+        if not fields[0].strip():
             continue
-        key, _, value = stripped.partition("=")
-        values[key.strip()] = value.strip()
-    return values
+        services[fields[0].strip()] = {
+            "state": fields[1].strip() if len(fields) > 1 else "",
+            "health": fields[2].strip() if len(fields) > 2 else "",
+        }
+    return services
 
 
 def port_is_in_use(port: int, host: str = "127.0.0.1") -> bool:
@@ -266,13 +373,11 @@ class MonitoringSmokeTest:
         self.repo_root = Path(args.repo_root).resolve()
         self.compose_file = Path(args.compose_file).resolve()
         self.env_file = Path(args.env_file).resolve()
-        # argparse derives the attribute name from the option: --grafana-env
-        # becomes `grafana_env`. Reading a different name here would raise an
+        # argparse derives the attribute name from the option name, so every
+        # attribute this constructor reads has to be produced by the parser
+        # below. Reading a name the parser does not produce raises an
         # AttributeError before the first stage ran.
-        self.grafana_env_file = Path(args.grafana_env).resolve()
-        self.project = args.project or (
-            f"socopilot-d1-smoke-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-        )
+        self.project = args.project or (f"socopilot-d1-smoke-{os.getpid()}-{uuid.uuid4().hex[:8]}")
         self.compose_model: dict[str, Any] = {}
         self.services: dict[str, Any] = {}
         self.grafana_auth: tuple[str, str] | None = None
@@ -281,7 +386,6 @@ class MonitoringSmokeTest:
         self.secrets: list[str] = []
         # Teardown is only ever performed for a project this run created.
         self.owns_project = False
-        self.started = False
         self.evidence: list[str] = []
 
     # -- credential hygiene ------------------------------------------------
@@ -356,61 +460,174 @@ class MonitoringSmokeTest:
     def fail(self, stage: str, message: str, **detail: Any) -> None:
         raise SmokeFailure(stage, message, detail)
 
+    # -- polling -----------------------------------------------------------
+
+    def poll_http(
+        self,
+        url: str,
+        deadline: Deadline,
+        *,
+        stage: str,
+        accept: Callable[[int, str], bool],
+        interval: float = POLL_INTERVAL_SECONDS,
+    ) -> tuple[int, str]:
+        """Poll a URL until `accept` is satisfied or the deadline expires.
+
+        A successful response that arrives after the deadline is rejected:
+        the stage really did run out of time.
+        """
+        last_status, last_body = 0, ""
+        while True:
+            if deadline.expired():
+                self.fail(
+                    stage,
+                    f"the stage exceeded its {deadline.seconds:g}s deadline while polling {url}",
+                    http_status=last_status,
+                    body=bounded(self.redact(last_body)),
+                )
+            last_status, last_body = http_get(url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS))
+            if accept(last_status, last_body):
+                if deadline.expired():
+                    self.fail(
+                        stage,
+                        f"a successful response arrived after the {deadline.seconds:g}s "
+                        "stage deadline",
+                        url=url,
+                        http_status=last_status,
+                    )
+                return last_status, last_body
+            deadline.sleep(interval)
+
+    # -- preflight ---------------------------------------------------------
+
+    def step_compose_version(self, deadline: Deadline) -> None:
+        """The Compose model needs the long env_file syntax."""
+        text = ""
+        version = None
+        for argv in (
+            ["docker", "compose", "version", "--short"],
+            ["docker", "compose", "version"],
+        ):
+            result = run(argv, timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS))
+            text = (result.stdout or "") + "\n" + (result.stderr or "")
+            version = parse_version(text)
+            if version is not None:
+                break
+
+        if version is None:
+            self.fail(
+                "preflight",
+                "could not determine the Docker Compose version",
+                output=bounded(self.redact(text), 500),
+                remedy="Install Docker Compose and make sure `docker compose version` works.",
+            )
+        if version < MIN_COMPOSE_VERSION:
+            required = ".".join(str(part) for part in MIN_COMPOSE_VERSION)
+            found = ".".join(str(part) for part in version)
+            self.fail(
+                "preflight",
+                f"Docker Compose {found} is too old; {required} or later is required",
+                remedy=(
+                    "The Compose model uses `env_file` with `required: false`, which only "
+                    f"the long env_file syntax of Docker Compose {required} and later "
+                    "supports. Upgrade Docker Compose, or remove the long syntax."
+                ),
+            )
+        found = ".".join(str(part) for part in version)
+        self.ok(
+            f"Docker Compose {found} satisfies the minimum v{MIN_COMPOSE_VERSION[0]}.{MIN_COMPOSE_VERSION[1]}.{MIN_COMPOSE_VERSION[2]}"
+        )
+
+    def step_project_ownership(self, deadline: Deadline) -> None:
+        """Refuse to reuse a project that already exists.
+
+        The teardown runs `docker compose down --remove-orphans` on the
+        project. That is only safe for a project this run created: applying
+        it to a running development stack would stop and remove it. The
+        project name is therefore claimed exclusively before anything is
+        started.
+
+        Containers and networks are the resources `down` removes, so both
+        are checked. Volumes are left alone by the teardown (`down` runs
+        without `--volumes`), so a leftover volume is reported but does not
+        block the run.
+        """
+        containers = self._project_resources(
+            ["docker", "ps", "-a", "--format", "{{.ID}}"], deadline
+        )
+        networks = self._project_resources(
+            ["docker", "network", "ls", "--format", "{{.Name}}"], deadline
+        )
+        volumes = self._project_resources(
+            ["docker", "volume", "ls", "--format", "{{.Name}}"], deadline
+        )
+
+        if containers or networks:
+            self.fail(
+                "preflight",
+                f"the Compose project '{self.project}' already exists",
+                containers=bounded(containers, 500),
+                networks=bounded(networks, 500),
+                remedy=(
+                    "The smoke test only creates and removes a project of its own. "
+                    "Choose another name with --project, or remove that project first."
+                ),
+            )
+        self.owns_project = True
+        self.ok(f"the project '{self.project}' does not exist yet and is claimed by this run")
+        if volumes:
+            self.ok(
+                "note: the project has leftover volumes, which the teardown preserves: "
+                + bounded(volumes, 300)
+            )
+
+    def _project_resources(self, argv: Sequence[str], deadline: Deadline) -> str:
+        """The resources of this project that carry its Compose label."""
+        result = run(
+            [
+                *argv,
+                "--filter",
+                f"label=com.docker.compose.project={self.project}",
+            ],
+            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
+        )
+        if result.returncode != 0:
+            self.fail(
+                "preflight",
+                "could not inspect the Docker daemon to claim the project",
+                output=bounded(self.redact(result.output), 1000),
+                remedy="The smoke test needs a working Docker daemon.",
+            )
+        return result.stdout.strip()
+
     def step_preflight(self) -> None:
         self.stage("preflight: environment files, ports and Compose model")
 
-        for path, label, example in (
-            (self.env_file, "root .env", REPO_ROOT / ".env.example"),
-            (
-                self.grafana_env_file,
-                "docker/grafana.env",
-                REPO_ROOT / "docker" / "grafana.env.example",
-            ),
-        ):
-            if not path.exists():
-                self.fail(
-                    "preflight",
-                    f"the {label} file is missing: {path}",
-                    remedy=(
-                        "Create it from the tracked example before running the smoke test:\n"
-                        f"  cp {example} {path}"
-                    ),
-                )
-        self.ok(f"environment files present: {self.env_file}, {self.grafana_env_file}")
+        deadline = Deadline(self.args.timeout, "preflight")
 
-        grafana_values = read_env_assignments(self.grafana_env_file)
-        missing = [
-            key
-            for key in ("GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD")
-            if not grafana_values.get(key)
-        ]
-        if missing:
+        if not self.env_file.exists():
             self.fail(
                 "preflight",
-                f"docker/grafana.env does not assign: {', '.join(missing)}",
-                remedy="Add both Grafana keys to docker/grafana.env.",
+                f"the root .env file is missing: {self.env_file}",
+                remedy=(
+                    "Create it from the tracked example before running the smoke test:\n"
+                    f"  cp {REPO_ROOT / '.env.example'} {self.env_file}"
+                ),
             )
-        # The values are used to authenticate and to redact, never printed.
-        self.grafana_auth = (
-            grafana_values["GF_SECURITY_ADMIN_USER"],
-            grafana_values["GF_SECURITY_ADMIN_PASSWORD"],
-        )
-        self.remember_secret(grafana_values["GF_SECURITY_ADMIN_USER"])
-        self.remember_secret(grafana_values["GF_SECURITY_ADMIN_PASSWORD"])
-        self.ok("docker/grafana.env assigns both Grafana credentials (values not displayed)")
+        self.ok(f"the root .env file is present: {self.env_file}")
 
-        # The project must be one this run may own. Tearing down a project
-        # that already exists would stop somebody else's stack.
-        self.step_project_ownership()
+        self.step_compose_version(deadline)
+        self.step_project_ownership(deadline)
 
         result = self.compose(
             "config",
             "--format",
             "json",
             profiles=(MONITORING_PROFILE,),
-            timeout=90.0,
+            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
             stage="preflight",
         )
+        deadline.assert_fresh()
         model = parse_json(result.stdout)
         if not isinstance(model, dict):
             self.fail(
@@ -422,6 +639,12 @@ class MonitoringSmokeTest:
         self.compose_model = model
         self.services = model.get("services") or {}
         self.ok("Compose configuration renders")
+
+        # The Grafana credentials are read from the RESOLVED Compose model,
+        # not from a hand-written dotenv parser: Compose owns the quoting,
+        # the comments, the interpolation and the escaping rules, and the
+        # model is exactly what the container will receive.
+        self.step_grafana_credentials()
 
         self.step_dependency_graph()
 
@@ -451,46 +674,42 @@ class MonitoringSmokeTest:
 
         self.ok(f"Compose project name: {self.project}")
 
-    def step_project_ownership(self) -> None:
-        """Refuse to reuse a project that already exists.
-
-        The teardown runs `docker compose down --remove-orphans` on the
-        project. That is only safe for a project this run created: applying
-        it to a running development stack would stop and remove it. The
-        project name is therefore claimed exclusively before anything is
-        started.
-        """
-        existing = run(
-            [
-                "docker",
-                "ps",
-                "-a",
-                "--filter",
-                f"label=com.docker.compose.project={self.project}",
-                "--format",
-                "{{.ID}}",
-            ],
-            timeout=60.0,
-        )
-        if existing.returncode != 0:
+    def step_grafana_credentials(self) -> None:
+        """Take the Grafana credentials from the resolved Compose model."""
+        grafana = self.services.get("grafana") or {}
+        environment = grafana.get("environment") or {}
+        if not isinstance(environment, dict):
             self.fail(
                 "preflight",
-                "could not inspect the Docker daemon to claim the project",
-                output=bounded(self.redact(existing.output), 1000),
-                remedy="The smoke test needs a working Docker daemon.",
+                "the resolved Grafana service has no environment",
+                remedy=("The Compose model must declare the grafana service with its environment."),
             )
-        if existing.stdout.strip():
+
+        missing = [
+            key
+            for key in ("GF_SECURITY_ADMIN_USER", "GF_SECURITY_ADMIN_PASSWORD")
+            if not str(environment.get(key) or "").strip()
+        ]
+        if missing:
             self.fail(
                 "preflight",
-                f"the Compose project '{self.project}' already exists",
-                containers=bounded(existing.stdout.strip(), 500),
+                f"the resolved Grafana environment does not assign: {', '.join(missing)}",
                 remedy=(
-                    "The smoke test only creates and removes a project of its own. "
-                    "Choose another name with --project, or remove that project first."
+                    f"Create {GRAFANA_ENV_FILE} from {GRAFANA_ENV_EXAMPLE} and assign both "
+                    "Grafana credentials. The Compose model reads that file for the "
+                    "grafana service only."
                 ),
             )
-        self.owns_project = True
-        self.ok(f"the project '{self.project}' does not exist yet and is claimed by this run")
+
+        user = str(environment["GF_SECURITY_ADMIN_USER"])
+        password = str(environment["GF_SECURITY_ADMIN_PASSWORD"])
+        # The values are used to authenticate and to redact, never printed.
+        self.grafana_auth = (user, password)
+        self.remember_secret(user)
+        self.remember_secret(password)
+        self.ok(
+            "the resolved Compose model assigns both Grafana credentials (values not displayed)"
+        )
 
     def step_dependency_graph(self) -> None:
         """Derive the effective service set from the Compose dependency graph."""
@@ -544,24 +763,27 @@ class MonitoringSmokeTest:
                     ports.add(port)
         return ports
 
+    # -- startup -----------------------------------------------------------
+
     def step_start(self) -> None:
+        deadline = Deadline(self.args.timeout, "start")
         self.stage("start: core API plus monitoring")
         # The project was claimed in the preflight, so a partially failed
         # `up` still leaves a project this run may remove.
-        self.started = True
         self.compose(
             "up",
             "-d",
             *REQUESTED_SERVICES,
             profiles=(MONITORING_PROFILE,),
-            timeout=900.0,
+            timeout=deadline.budget(STARTUP_TIMEOUT_SECONDS),
             stage="start",
         )
+        deadline.assert_fresh()
         self.ok(f"docker compose up -d {' '.join(REQUESTED_SERVICES)} accepted")
 
-        self.step_container_inventory()
+        self.step_container_inventory(deadline)
 
-    def step_container_inventory(self) -> None:
+    def step_container_inventory(self, deadline: Deadline) -> None:
         """Inspect every container of this project, including stopped ones."""
         result = run(
             [
@@ -571,9 +793,9 @@ class MonitoringSmokeTest:
                 "--filter",
                 f"label=com.docker.compose.project={self.project}",
                 "--format",
-                "{{.Label \"com.docker.compose.service\"}}",
+                '{{.Label "com.docker.compose.service"}}',
             ],
-            timeout=60.0,
+            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
         )
         if result.returncode != 0:
             self.fail(
@@ -599,38 +821,48 @@ class MonitoringSmokeTest:
             )
         self.ok(f"containers created: {sorted(created)} - no ollama, no model pull, no worker")
 
+    # -- datastores --------------------------------------------------------
+
     def step_wait_healthy(self) -> None:
+        deadline = Deadline(self.args.timeout, "wait")
         self.stage("wait: PostgreSQL healthy")
 
-        deadline = time.monotonic() + self.args.timeout
         last = ""
-        while time.monotonic() < deadline:
+        while True:
+            if deadline.expired():
+                self.fail(
+                    "wait",
+                    f"the PostgreSQL container did not become healthy within {deadline.seconds:g}s",
+                    container_state=bounded(last),
+                    remedy="Check `docker compose logs postgres` for the project.",
+                )
             result = self.compose(
                 "ps",
                 "--all",
                 "--format",
                 "{{.Service}}\t{{.State}}\t{{.Health}}",
                 profiles=(MONITORING_PROFILE,),
-                timeout=60.0,
+                timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
                 check=False,
+                stage="wait",
             )
-            lines = [line for line in result.stdout.splitlines() if line.strip()]
-            state = {line.split("\t")[0]: line for line in lines if "\t" in line}
-            postgres = state.get("postgres", "")
-            last = postgres
-            if "healthy" in postgres:
-                self.ok("the PostgreSQL container reports healthy")
-                return
-            time.sleep(3.0)
-
-        self.fail(
-            "wait",
-            "the PostgreSQL container did not become healthy in time",
-            container_state=bounded(last),
-            remedy="Check `docker compose logs postgres` for the project.",
-        )
+            if result.returncode != 0:
+                # The command itself failed: that is not a health state.
+                last = f"`compose ps` exited {result.returncode}"
+            else:
+                services = parse_compose_ps(result.stdout)
+                postgres = services.get("postgres") or {}
+                # The health field is read on its own and compared exactly:
+                # "unhealthy" contains "healthy" and must never be accepted.
+                health = postgres.get("health", "")
+                last = f"state={postgres.get('state', '')} health={health or '(none)'}"
+                if health == "healthy":
+                    self.ok("the PostgreSQL container reports healthy")
+                    return
+            deadline.sleep(POLL_INTERVAL_SECONDS)
 
     def step_datastores(self) -> None:
+        deadline = Deadline(self.args.timeout, "datastores")
         self.stage("datastores: SELECT 1, pgvector and Redis PING")
 
         select_one = self.compose(
@@ -644,11 +876,11 @@ class MonitoringSmokeTest:
             "socopilot",
             "-tAc",
             "SELECT 1",
-            timeout=90.0,
+            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
             check=False,
             stage="datastores",
         )
-        if select_one.returncode != 0 or "1" not in select_one.stdout:
+        if select_one.returncode != 0 or select_one.stdout.strip() != "1":
             self.fail(
                 "datastores",
                 "SELECT 1 did not succeed inside the PostgreSQL container",
@@ -668,7 +900,7 @@ class MonitoringSmokeTest:
             "socopilot",
             "-tAc",
             "SELECT extversion FROM pg_extension WHERE extname='vector'",
-            timeout=90.0,
+            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
             check=False,
             stage="datastores",
         )
@@ -687,7 +919,7 @@ class MonitoringSmokeTest:
             "redis",
             "redis-cli",
             "ping",
-            timeout=60.0,
+            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
             check=False,
             stage="datastores",
         )
@@ -700,23 +932,18 @@ class MonitoringSmokeTest:
             )
         self.ok("Redis answered PING")
 
+    # -- API ----------------------------------------------------------------
+
     def step_api(self) -> None:
+        deadline = Deadline(self.args.timeout, "api")
         self.stage("API: process liveness, exposition content and honest health")
 
-        deadline = time.monotonic() + self.args.timeout
-        status, body = 0, ""
-        while time.monotonic() < deadline:
-            status, body = http_get(f"{API_BASE}/metrics", timeout=10.0)
-            if status == 200:
-                break
-            time.sleep(3.0)
-        if status != 200:
-            self.fail(
-                "api",
-                f"GET /metrics returned HTTP {status}",
-                body=bounded(self.redact(body)),
-                remedy="Check `docker compose logs api` for the project.",
-            )
+        status, body = self.poll_http(
+            f"{API_BASE}/metrics",
+            deadline,
+            stage="api",
+            accept=lambda code, text: code == 200,
+        )
         if "# HELP" not in body or "# TYPE" not in body:
             self.fail(
                 "api",
@@ -726,10 +953,13 @@ class MonitoringSmokeTest:
             )
         self.ok("GET /metrics returns HTTP 200 with Prometheus exposition content")
 
-        for endpoint in ("/api/v1/health", "/api/v1/ready"):
-            status, body = http_get(f"{API_BASE}{endpoint}", timeout=20.0)
+        for endpoint in API_PROBE_ROUTES:
+            status, body = http_get(
+                f"{API_BASE}{endpoint}", timeout=deadline.budget(HTTP_TIMEOUT_SECONDS)
+            )
+            deadline.assert_fresh()
             document = parse_json(body)
-            if not isinstance(document, dict) or "checks" not in document:
+            if not isinstance(document, dict) or not isinstance(document.get("checks"), dict):
                 self.fail(
                     "api",
                     f"GET {endpoint} did not return the health document",
@@ -737,10 +967,11 @@ class MonitoringSmokeTest:
                     body=bounded(self.redact(body)),
                     remedy="Inspect the API logs for the project.",
                 )
-            checks = document.get("checks") or {}
+            checks = document["checks"]
             database = str(checks.get("database"))
             redis = str(checks.get("redis"))
             celery = str(checks.get("celery"))
+            overall = str(document.get("status"))
 
             if database != "ok":
                 self.fail(
@@ -758,108 +989,376 @@ class MonitoringSmokeTest:
                     body=bounded(self.redact(body)),
                     remedy="The API could not reach Redis.",
                 )
+
+            # The API answers HTTP 503 with status 'down' as soon as one
+            # subsystem is not ok, and HTTP 200 with status 'ok' only when
+            # every subsystem is ok. Both relationships are part of the
+            # contract and are checked here.
             if celery == "ok":
-                # No worker was started by this project, so a celery answer can
-                # only come from a worker that shares the broker. Flag it, but
-                # do not fail the test: it does not invalidate what is being
-                # proven here.
-                print(
-                    f"[warn] GET {endpoint} reports celery=ok although no worker "
-                    "was started in this project - an external worker shares the broker.",
-                    flush=True,
+                if overall != "ok" or status != 200:
+                    self.fail(
+                        "api",
+                        f"GET {endpoint} reports every subsystem ok but status="
+                        f"'{overall}' with HTTP {status} (expected 'ok' with HTTP 200)",
+                        http_status=status,
+                        body=bounded(self.redact(body)),
+                    )
+                self.ok(
+                    f"GET {endpoint} -> HTTP 200, status='ok', database=ok, redis=ok, "
+                    "celery=ok - the application is fully ready"
                 )
-            self.ok(
-                f"GET {endpoint} -> HTTP {status}, status='{document.get('status')}', "
-                f"database=ok, redis=ok, celery={celery} (expected in core mode)"
-            )
+            else:
+                if overall != "down" or status != 503:
+                    self.fail(
+                        "api",
+                        f"GET {endpoint} reports celery={celery} but status='{overall}' "
+                        f"with HTTP {status} (expected 'down' with HTTP 503)",
+                        http_status=status,
+                        body=bounded(self.redact(body)),
+                        remedy=(
+                            "No worker runs in this project, so the API must report the "
+                            "core-mode contract: HTTP 503 with status 'down'."
+                        ),
+                    )
+                self.ok(
+                    f"GET {endpoint} -> HTTP 503, status='down', database=ok, redis=ok, "
+                    f"celery={celery} - the expected core-mode answer, the application is "
+                    "NOT fully ready"
+                )
 
-    def step_prometheus(self) -> None:
-        self.stage("Prometheus: scrape target up")
+    # -- Prometheus ---------------------------------------------------------
 
-        deadline = time.monotonic() + self.args.timeout
-        last: Any = None
-        while time.monotonic() < deadline:
-            status, body = http_get(
-                f"{PROMETHEUS_BASE}/api/v1/query?"
-                + urllib.parse.urlencode({"query": 'up{job="socopilot-api"}'}),
-                timeout=15.0,
-            )
-            if status == 200:
-                document = parse_json(body)
-                last = document
-                if isinstance(document, dict) and document.get("status") == "success":
-                    results = (document.get("data") or {}).get("result") or []
-                    if results:
-                        value = results[0].get("value") or [None, None]
-                        if str(value[1]) == "1":
-                            self.ok('Prometheus reports up{job="socopilot-api"} == 1')
-                            return
-            time.sleep(3.0)
-
-        self.fail(
-            "prometheus",
-            'Prometheus never reported up{job="socopilot-api"} == 1',
-            last_response=bounded(json.dumps(last) if last is not None else "", 1500),
-            remedy="Check the Prometheus container logs and the scrape configuration.",
-        )
-
-    def step_http_metric_has_data(self) -> None:
-        self.stage("Prometheus: an HTTP metric series carries data")
-
-        # Generate real traffic. The instrumentator counts every instrumented
-        # route, so the health routes are driven on purpose: the series must
-        # be non-empty because of real API traffic, not only because the
-        # metrics endpoint itself was scraped.
-        for _ in range(5):
-            http_get(f"{API_BASE}/api/v1/health", timeout=20.0)
-            http_get(f"{API_BASE}/api/v1/ready", timeout=20.0)
-
-        query = "http_requests_total"
-        deadline = time.monotonic() + self.args.timeout
-        last: Any = None
-        while time.monotonic() < deadline:
-            status, body = http_get(
-                f"{PROMETHEUS_BASE}/api/v1/query?" + urllib.parse.urlencode({"query": query}),
-                timeout=15.0,
-            )
-            if status == 200:
-                document = parse_json(body)
-                last = document
-                if isinstance(document, dict) and document.get("status") == "success":
-                    results = (document.get("data") or {}).get("result") or []
-                    if results:
-                        self.ok(
-                            f"Prometheus holds a non-empty {query} series "
-                            f"({len(results)} series) after real traffic"
-                        )
-                        return
-            time.sleep(3.0)
-
-        self.fail(
-            "prometheus",
-            f"no {query} series carried data after generating traffic",
-            last_response=bounded(json.dumps(last) if last is not None else "", 1500),
-            remedy="Allow one scrape interval (15s) to elapse, then re-run the smoke test.",
-        )
-
-    def step_grafana(self) -> None:
-        self.stage("Grafana: health, datasource and dashboards")
-
-        status, body = http_get(f"{GRAFANA_BASE}/api/health", timeout=20.0)
+    def query_prometheus(self, query: str, deadline: Deadline) -> float:
+        """Run an instant query and return the single scalar it produced."""
+        url = f"{PROMETHEUS_BASE}/api/v1/query?" + urllib.parse.urlencode({"query": query})
+        status, body = http_get(url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS))
+        deadline.assert_fresh()
         if status != 200:
             self.fail(
-                "grafana",
-                f"GET /api/health returned HTTP {status}",
+                "prometheus",
+                f"the Prometheus query returned HTTP {status}",
+                query=query,
                 body=bounded(self.redact(body)),
-                remedy="Check `docker compose logs grafana` for the project.",
             )
+        document = parse_json(body)
+        if not isinstance(document, dict) or document.get("status") != "success":
+            self.fail(
+                "prometheus",
+                "the Prometheus query did not succeed",
+                query=query,
+                body=bounded(self.redact(body)),
+            )
+        results = (document.get("data") or {}).get("result") or []
+        if not results:
+            return 0.0
+        value = results[0].get("value") or []
+        if len(value) < 2:
+            return 0.0
+        try:
+            return float(value[1])
+        except (TypeError, ValueError):
+            return 0.0
+
+    def prometheus_api_job(self) -> str:
+        """The scrape job that collects the API's exposition.
+
+        The job name is read from the tracked Prometheus configuration
+        instead of being hard-coded, so the traffic proof is constrained to
+        the job that really scrapes `api:8000/metrics`.
+        """
+        path = self.repo_root / "infra" / "prometheus" / "prometheus.yml"
+        try:
+            content = path.read_text(encoding="utf-8")
+        except OSError as error:
+            self.fail(
+                "prometheus",
+                f"the Prometheus configuration {path} could not be read",
+                path=str(path),
+                error=str(error),
+            )
+
+        # A tiny, targeted reader: the file is a flat list of scrape jobs,
+        # and only the job that scrapes the API's /metrics matters here.
+        job: str | None = None
+        current: str | None = None
+        for raw in content.splitlines():
+            stripped = raw.strip()
+            if stripped.startswith("- "):
+                stripped = stripped[2:].strip()
+            if stripped.startswith("job_name:"):
+                current = stripped.split(":", 1)[1].strip().strip("'\"")
+                continue
+            if stripped.startswith("metrics_path:"):
+                metrics_path = stripped.split(":", 1)[1].strip().strip("'\"")
+                if metrics_path == "/metrics" and current:
+                    job = current
+                continue
+            if stripped.startswith("targets:") and current:
+                targets = stripped.split(":", 1)[1]
+                if "api:8000" in targets:
+                    job = current
+                current = None
+
+        if not job:
+            self.fail(
+                "prometheus",
+                "the Prometheus configuration does not scrape api:8000/metrics",
+                path=str(path),
+                remedy=(
+                    "The traffic proof is constrained to the job that scrapes the API's "
+                    "exposition endpoint."
+                ),
+            )
+        return job
+
+    def step_prometheus(self) -> None:
+        deadline = Deadline(self.args.timeout, "prometheus")
+        self.stage("Prometheus: scrape target up")
+
+        job = self.prometheus_api_job()
+        query = f'up{{job="{job}"}}'
+        last: Any = None
+        while True:
+            if deadline.expired():
+                self.fail(
+                    "prometheus",
+                    f'Prometheus never reported up{{job="{job}"}} == 1 '
+                    f"within {deadline.seconds:g}s",
+                    last_response=bounded(json.dumps(last) if last is not None else "", 1500),
+                    remedy="Check the Prometheus container logs and the scrape configuration.",
+                )
+            url = f"{PROMETHEUS_BASE}/api/v1/query?" + urllib.parse.urlencode({"query": query})
+            status, body = http_get(url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS))
+            if status == 200:
+                document = parse_json(body)
+                last = document
+                if isinstance(document, dict) and document.get("status") == "success":
+                    results = (document.get("data") or {}).get("result") or []
+                    if results:
+                        value = results[0].get("value") or [None, "0"]
+                        if len(value) > 1 and str(value[1]) == "1":
+                            self.ok(f'Prometheus reports up{{job="{job}"}} == 1')
+                            return
+            deadline.sleep(POLL_INTERVAL_SECONDS)
+
+    def discover_http_metric(self, deadline: Deadline) -> tuple[str, list[str]]:
+        """The request counter and the health route handlers, read from the
+        actual instrumentator exposition.
+
+        Nothing is assumed: the metric name and the handler label values are
+        taken from what the API really exposes, so a counter that only
+        carries the /metrics route can never satisfy the traffic check.
+        """
+        status, body = http_get(
+            f"{API_BASE}/metrics", timeout=deadline.budget(HTTP_TIMEOUT_SECONDS)
+        )
+        deadline.assert_fresh()
+        if status != 200:
+            self.fail(
+                "prometheus",
+                f"GET /metrics returned HTTP {status}",
+                body=bounded(self.redact(body)),
+            )
+
+        metric_names: set[str] = set()
+        handlers: set[str] = set()
+        for line in body.splitlines():
+            if not line.startswith("http_requests") or "{" not in line:
+                continue
+            metric_names.add(line.split("{", 1)[0].strip())
+            match = re.search(r'handler="([^"]*)"', line)
+            if match:
+                handlers.add(match.group(1))
+
+        # prometheus_client also exposes the `_created` bookkeeping series of
+        # a counter. Only the `_total` series counts requests.
+        counters = {name for name in metric_names if name.endswith("_total")}
+        if not counters:
+            self.fail(
+                "prometheus",
+                "the API exposition carries no http_requests counter",
+                remedy="Check that prometheus_fastapi_instrumentator is still mounted.",
+            )
+
+        missing = [route for route in API_PROBE_ROUTES if route not in handlers]
+        if missing:
+            self.fail(
+                "prometheus",
+                "the API exposition carries no counter for the verified health route(s)",
+                missing=missing,
+                handlers=sorted(handlers),
+                remedy=(
+                    "The traffic check is constrained to the health/readiness routes, so "
+                    "their counters must exist in the exposition."
+                ),
+            )
+        return min(counters), list(API_PROBE_ROUTES)
+
+    def step_http_metric_has_data(self) -> None:
+        deadline = Deadline(self.args.timeout, "prometheus")
+        self.stage("Prometheus: the health route counter grows with real traffic")
+
+        metric, routes = self.discover_http_metric(deadline)
+        job = self.prometheus_api_job()
+        pattern = "|".join(re.escape(route) for route in routes)
+        query = f'sum({metric}{{job="{job}",handler=~"{pattern}"}})'
+        self.ok(f"the request counter is {metric} with the handlers {routes}")
+
+        before = self.query_prometheus(query, deadline)
+        self.ok(f"the counter for {routes} is {before} before the traffic burst")
+
+        # Real traffic to the very routes the counter is constrained to.
+        for _ in range(5):
+            for route in routes:
+                http_get(f"{API_BASE}{route}", timeout=deadline.budget(HTTP_TIMEOUT_SECONDS))
+                deadline.assert_fresh()
+        self.ok(f"sent 5 request(s) to each of {routes}")
+
+        # Prometheus scrapes the API on its own interval; wait for the counter
+        # to grow, bounded by the stage deadline.
+        after = before
+        while True:
+            if deadline.expired():
+                self.fail(
+                    "prometheus",
+                    f"the counter for {routes} did not grow within {deadline.seconds:g}s",
+                    query=query,
+                    before=before,
+                    after=after,
+                    remedy=(
+                        "Allow one Prometheus scrape interval to elapse and re-run the smoke test."
+                    ),
+                )
+            deadline.sleep(POLL_INTERVAL_SECONDS)
+            after = self.query_prometheus(query, deadline)
+            if after > before:
+                self.ok(
+                    f"the counter for {routes} grew from {before} to {after} after the "
+                    "traffic burst"
+                )
+                return
+
+    # -- Grafana ------------------------------------------------------------
+
+    def dashboard_expressions(self) -> list[str]:
+        """Extract every PromQL expression from the provisioned dashboard JSON.
+
+        A file that cannot be parsed, or whose structure is not what a
+        Grafana dashboard looks like, is a failure - never a silent skip.
+        """
+        expressions: list[str] = []
+        json_dir = self.repo_root / "infra" / "grafana" / "provisioning" / "dashboards" / "json"
+        files = sorted(json_dir.glob("*.json"))
+        if not files:
+            self.fail(
+                "grafana",
+                f"no dashboard JSON was found in {json_dir}",
+                path=str(json_dir),
+            )
+        for path in files:
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except OSError as error:
+                self.fail(
+                    "grafana",
+                    f"the dashboard file {path} could not be read",
+                    path=str(path),
+                    error=str(error),
+                )
+            document = parse_json(raw)
+            if document is None:
+                self.fail(
+                    "grafana",
+                    f"the dashboard file {path} is not valid JSON",
+                    path=str(path),
+                )
+            if not isinstance(document, dict):
+                self.fail(
+                    "grafana",
+                    f"the dashboard file {path} is not a JSON object",
+                    path=str(path),
+                )
+            expressions.extend(self._panel_expressions(path, document.get("panels")))
+        return expressions
+
+    def _panel_expressions(self, path: Path, panels: Any, *, nested: bool = False) -> list[str]:
+        if panels is None:
+            return []
+        if not isinstance(panels, list):
+            label = "the nested 'panels'" if nested else "the 'panels'"
+            self.fail(
+                "grafana",
+                f"{label} of {path} is not a list",
+                path=str(path),
+            )
+
+        found: list[str] = []
+        for index, panel in enumerate(panels):
+            if not isinstance(panel, dict):
+                self.fail(
+                    "grafana",
+                    f"panel {index} of {path} is not a JSON object",
+                    path=str(path),
+                    panel=index,
+                )
+            targets = panel.get("targets")
+            if targets is not None:
+                if not isinstance(targets, list):
+                    self.fail(
+                        "grafana",
+                        f"the 'targets' of panel {index} of {path} is not a list",
+                        path=str(path),
+                        panel=index,
+                    )
+                for target_index, target in enumerate(targets):
+                    if not isinstance(target, dict):
+                        self.fail(
+                            "grafana",
+                            f"target {target_index} of panel {index} of {path} is not a "
+                            "JSON object",
+                            path=str(path),
+                            panel=index,
+                            target=target_index,
+                        )
+                    expression = target.get("expr")
+                    if expression is None:
+                        continue
+                    if not isinstance(expression, str) or not expression.strip():
+                        self.fail(
+                            "grafana",
+                            f"target {target_index} of panel {index} of {path} has an "
+                            "empty or non-string 'expr'",
+                            path=str(path),
+                            panel=index,
+                            target=target_index,
+                        )
+                    found.append(expression)
+            child_panels = panel.get("panels")
+            if child_panels is not None:
+                found.extend(self._panel_expressions(path, child_panels, nested=True))
+        return found
+
+    def step_grafana(self) -> None:
+        deadline = Deadline(self.args.timeout, "grafana")
+        self.stage("Grafana: health, datasource and dashboards")
+
+        # Grafana needs a moment after a detached `up`; a single request
+        # right after the startup would fail on a connection refusal.
+        status, body = self.poll_http(
+            f"{GRAFANA_BASE}/api/health",
+            deadline,
+            stage="grafana",
+            accept=lambda code, text: code == 200,
+            interval=GRAFANA_POLL_INTERVAL_SECONDS,
+        )
         self.ok("Grafana /api/health returns HTTP 200")
 
         status, body = http_get(
             f"{GRAFANA_BASE}/api/datasources/uid/{DATASOURCE_UID}",
-            timeout=20.0,
+            timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
             basic_auth=self.grafana_auth,
         )
+        deadline.assert_fresh()
         datasource = parse_json(body)
         if status != 200 or not isinstance(datasource, dict):
             self.fail(
@@ -881,9 +1380,10 @@ class MonitoringSmokeTest:
         for uid in DASHBOARD_UIDS:
             status, body = http_get(
                 f"{GRAFANA_BASE}/api/dashboards/uid/{uid}",
-                timeout=20.0,
+                timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
                 basic_auth=self.grafana_auth,
             )
+            deadline.assert_fresh()
             document = parse_json(body)
             if status != 200 or not isinstance(document, dict):
                 self.fail(
@@ -907,9 +1407,16 @@ class MonitoringSmokeTest:
                 f"{GRAFANA_BASE}/api/datasources/proxy/uid/{DATASOURCE_UID}/api/v1/query?"
                 + urllib.parse.urlencode({"query": expression})
             )
-            status, body = http_get(url, timeout=30.0, basic_auth=self.grafana_auth)
+            status, body = http_get(
+                url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS), basic_auth=self.grafana_auth
+            )
+            deadline.assert_fresh()
             document = parse_json(body)
-            if status != 200 or not isinstance(document, dict) or document.get("status") != "success":
+            if (
+                status != 200
+                or not isinstance(document, dict)
+                or document.get("status") != "success"
+            ):
                 self.fail(
                     "grafana",
                     "a dashboard expression did not execute through the Grafana datasource",
@@ -923,30 +1430,10 @@ class MonitoringSmokeTest:
             "Grafana datasource proxy"
         )
 
-    def dashboard_expressions(self) -> list[str]:
-        """Extract every PromQL expression from the provisioned dashboard JSON."""
-        expressions: list[str] = []
-        json_dir = (
-            self.repo_root / "infra" / "grafana" / "provisioning" / "dashboards" / "json"
-        )
-        for path in sorted(json_dir.glob("*.json")):
-            document = parse_json(path.read_text(encoding="utf-8"))
-            if not isinstance(document, dict):
-                continue
-            stack = list(document.get("panels") or [])
-            while stack:
-                panel = stack.pop()
-                if not isinstance(panel, dict):
-                    continue
-                for target in panel.get("targets") or []:
-                    if isinstance(target, dict) and target.get("expr"):
-                        expressions.append(str(target["expr"]))
-                stack.extend(panel.get("panels") or [])
-        return expressions
-
     # -- failure diagnostics ------------------------------------------------
 
     def diagnostics(self) -> None:
+        deadline = Deadline(self.args.timeout, "diagnostics")
         print()
         print("=" * 78, flush=True)
         print("SMOKE TEST FAILED - diagnostics", flush=True)
@@ -965,9 +1452,9 @@ class MonitoringSmokeTest:
                 "--filter",
                 f"label=com.docker.compose.project={self.project}",
                 "--format",
-                "{{.Names}}\t{{.Label \"com.docker.compose.service\"}}\t{{.State}}\t{{.Status}}",
+                '{{.Names}}\t{{.Label "com.docker.compose.service"}}\t{{.State}}\t{{.Status}}',
             ],
-            timeout=60.0,
+            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
         )
         print(bounded(self.redact(result.output), 3000) or "(none)", flush=True)
 
@@ -979,7 +1466,7 @@ class MonitoringSmokeTest:
                 str(BOUNDED_LOG_LINES),
                 service,
                 profiles=(MONITORING_PROFILE,),
-                timeout=60.0,
+                timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
                 check=False,
             )
             if logs.output.strip():
@@ -1007,11 +1494,16 @@ class MonitoringSmokeTest:
 
         self.stage("cleanup: removing only the smoke project")
 
+        # The teardown gets its own fresh budget: it runs after a stage
+        # deadline may already have expired, and it must still be able to
+        # remove what this run created.
+        deadline = Deadline(self.args.timeout, "cleanup")
+
         result = self.compose(
             "down",
             "--remove-orphans",
             profiles=(MONITORING_PROFILE,),
-            timeout=300.0,
+            timeout=deadline.budget(TEARDOWN_TIMEOUT_SECONDS),
             check=False,
         )
         torn_down = result.returncode == 0
@@ -1041,7 +1533,7 @@ class MonitoringSmokeTest:
                 "--format",
                 "{{.Name}}",
             ],
-            timeout=60.0,
+            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
         )
         remaining = [line.strip() for line in volumes.stdout.splitlines() if line.strip()]
         if remaining:
@@ -1065,7 +1557,7 @@ class MonitoringSmokeTest:
         self.step_grafana()
         # Re-check the inventory at the very end: the whole run must have
         # created nothing beyond the core monitoring topology.
-        self.step_container_inventory()
+        self.step_container_inventory(Deadline(self.args.timeout, "start"))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1088,20 +1580,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="repository-root environment file used for Compose interpolation",
     )
     parser.add_argument(
-        "--grafana-env",
-        default=str(GRAFANA_ENV_FILE),
-        help="Grafana-only environment file",
-    )
-    parser.add_argument(
         "--project",
         default="",
         help="Compose project name (default: a unique socopilot-d1-smoke-* name)",
     )
     parser.add_argument(
         "--timeout",
-        type=float,
-        default=180.0,
-        help="per-stage deadline in seconds (default: 180)",
+        type=validate_timeout,
+        default=600.0,
+        help=(
+            "the deadline of every stage in seconds (default: 600). It must be a "
+            "finite number greater than zero."
+        ),
     )
     parser.add_argument(
         "--keep",
@@ -1126,13 +1616,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         test.run_all()
     except SmokeFailure as failure:
         print(file=sys.stderr)
-        print(f"FAILED at stage '{failure.stage}': {failure.message}", file=sys.stderr)
+        print(
+            f"FAILED at stage '{failure.stage}': {test.redact(failure.message)}",
+            file=sys.stderr,
+        )
         for key, value in failure.detail.items():
             print(f"  {key}: {test.redact(str(value))}", file=sys.stderr)
         try:
             test.diagnostics()
         except Exception as error:  # noqa: BLE001 - diagnostics must never mask the cause
-            print(f"  (diagnostics failed: {type(error).__name__}: {error})", file=sys.stderr)
+            print(
+                f"  (diagnostics failed: {type(error).__name__}: {test.redact(str(error))})",
+                file=sys.stderr,
+            )
         exit_code = 1
     except KeyboardInterrupt:
         print(file=sys.stderr)
@@ -1140,7 +1636,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         exit_code = 130
     except Exception as error:  # noqa: BLE001 - an unexpected error must still tear down
         print(file=sys.stderr)
-        print(f"FAILED with an unexpected {type(error).__name__}: {error}", file=sys.stderr)
+        print(
+            f"FAILED with an unexpected {type(error).__name__}: {test.redact(str(error))}",
+            file=sys.stderr,
+        )
         exit_code = 1
     finally:
         # The teardown always runs, whatever happened above, so a failed run

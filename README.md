@@ -86,7 +86,11 @@ This repository is linked to GitHub:
 
 ### Prerequisites
 
-- Docker Desktop or Docker Engine + Compose v2
+- Docker Desktop or Docker Engine + **Docker Compose v2.24.0 or later**
+  (`docker/docker-compose.yml` uses the long `env_file` syntax with
+  `required: false`; that syntax arrived with compose-go v2.0.0-beta.3, which
+  ships in Docker Compose v2.24.0. Older Compose builds reject the file.)
+  `scripts/smoke_monitoring.py` checks this version before it starts anything.
 - Node.js 20+ for frontend development
 - Python 3.12 for backend dev/test
 - 8 GB+ RAM recommended for model support
@@ -185,6 +189,11 @@ docker compose \
 > fails with
 > `service "ollama" is required by "worker-processing" but is disabled`.
 > Always pass both flags together, as above. The core stack needs neither.
+>
+> Naming a service on the command line activates only the profile that
+> carries **that** service; it never activates the profile of a dependency.
+> Naming `worker-processing` alone therefore still leaves `ollama` in the
+> inactive `ai` profile and the start fails with the same message.
 
 **Full application plus monitoring:**
 
@@ -225,34 +234,75 @@ network.
 that optional services always exist:
 
 - **API process liveness** — `GET /metrics` must answer HTTP 200.
-- **PostgreSQL health** — `pg_isready` inside the `postgres` container.
-- **Redis health** — `redis-cli ping` inside the `redis` container.
+- **PostgreSQL health** — `pg_isready` inside the `postgres` container. This
+  check is **required**: a failure is reported as a failure, not as a warning.
+- **Redis health** — `redis-cli ping` inside the `redis` container. Also
+  **required**.
 - **Celery availability** — a real `celery inspect ping` against a worker
   container that is actually running.
 - **Overall API readiness** — the actual status and JSON body of
   `GET /api/v1/health` and `GET /api/v1/ready`.
 - **Monitoring health** — optional; only checked with `-Monitoring`.
 
+**Pass the project name that you actually started.** Every probe in the
+script is scoped to the selected Compose project: the published host ports
+are resolved with `docker compose --project-name <name> port <service>
+<container-port>`, so another stack that happens to listen on port 8000 can
+never make this project pass. The script's default is `socopilot`, which
+matches the "full application stack" command above; if you started the core
+plus monitoring stack under `socopilot-core`, run
+
+```powershell
+.\scripts\verify.ps1 -Core -Monitoring -ProjectName socopilot-core
+```
+
 `/api/v1/health` checks the database, Redis **and** Celery. Without the
-`workers` profile it answers HTTP 503 with `checks.celery` reporting an error.
-That is the honest answer for a core-only stack: `verify.ps1` reports the
-celery condition explicitly and does **not** call the application ready. It
-also does not disguise the 503 as readiness by probing a different endpoint.
+`workers` profile it answers HTTP 503 with `checks.celery` reporting an error
+and `status` = `down`. That is the honest answer for a core-only stack:
+`verify.ps1` reports the celery condition explicitly and does **not** call
+the application ready. It also does not disguise the 503 as readiness by
+probing a different endpoint. The script enforces the full contract of both
+endpoints:
+
+- every subsystem `ok` → `status` = `ok` **and** HTTP 200;
+- Celery unavailable while database and Redis are `ok` → `status` = `down`
+  **and** HTTP 503 (the core-only contract).
+
+Any deviation from that contract is a **failure**, so the script exits
+non-zero; a core-only stack is never reported as ready.
 
 ### 4. Smoke-test the monitoring path
 
 `scripts/smoke_monitoring.py` starts the core API plus monitoring in an
 **isolated** Compose project (`socopilot-d1-smoke-<suffix>`), proves that
 PostgreSQL, Redis, the API, Prometheus and Grafana come up, that the
-`up{job="socopilot-api"}` target is scraped, that a real HTTP metric series
-carries data, that both dashboards load and that all six dashboard PromQL
-expressions execute through the Grafana datasource proxy — and that **no
-Ollama, model-pull or worker container was ever created**. It then removes
-only its own project, without deleting any volume.
+`up{job="socopilot-api"}` target is scraped, that the request counter of the
+verified health route really grows with generated traffic, that both
+dashboards load and that all six dashboard PromQL expressions execute
+through the Grafana datasource proxy — and that **no Ollama, model-pull or
+worker container was ever created**. It then removes only its own project,
+without deleting any volume.
 
 ```bash
 python scripts/smoke_monitoring.py
 ```
+
+`--timeout` is the deadline of **every** stage, not a global budget: each
+stage gets its own finite allowance, every subprocess, HTTP request, sleep
+and polling loop inside it is bounded by the time that is left, and a result
+that arrives after the deadline is rejected. The value must be a finite
+number greater than zero; zero, negative, `nan` and `inf` are refused
+outright. When a stage runs out of time, the run fails and names the stage.
+
+The run refuses to start on an unsupported Docker Compose: v2.24.0 or later
+is required, because the Compose model uses the long `env_file` syntax with
+`required: false`.
+
+The Grafana credentials are read from the **resolved Compose model**
+(`docker compose config --format json`), not from a hand-written dotenv
+parser, so the values it authenticates with are exactly the ones the
+container receives. The values are never printed, and every diagnostic,
+Compose output, HTTP body and exception message is redacted.
 
 It requires a free set of host ports (5432, 6379, 8000, 9090, 3001); if one is
 occupied it fails safely and never stops the process that owns it.
@@ -262,8 +312,7 @@ name is claimed before anything is started: if the chosen project already
 exists — including a development stack such as `socopilot-core` — the run
 stops without touching it. The teardown runs `down` **without** `--volumes`,
 so the named volumes survive, and a failed teardown is reported as a failed
-run rather than as success. Every credential value it reads is redacted from
-anything it prints.
+run rather than as success.
 
 ### 5. Run frontend locally
 
@@ -326,12 +375,15 @@ CI is configured in `.github/workflows/ci.yml` with the following jobs:
   `continue-on-error: true` — a green run does not validate that step.
 - `infra-static`: validates the Compose model against the official
   compose-spec JSON Schema (pinned to an exact upstream commit), parses every
-  dashboard PromQL expression with `promql-parser` — the Rust engine
-  Prometheus itself uses — checks the Prometheus scrape configuration, and runs
+  dashboard PromQL expression with `promql-parser` — a Rust-backed PromQL
+  parser for Python; it is **not** the Go parser Prometheus itself uses —
+  checks the Prometheus scrape configuration, and runs
   the Stage D1 static checks in `tests/test_stage_d1_infra.py`. The job starts
   **no container at all**: the Stage D1 brief forbids adding a Docker runtime
   CI job, so nothing in it shells out to `docker`. It downloads no embedding
-  model and touches no database.
+  model and touches no database. Its checkout disables credential
+  persistence (`persist-credentials: false`), because the job only reads
+  tracked files; the other jobs are unchanged.
 
 This is a strong starting point; keep the workflow updated if the package manager or test commands change.
 
@@ -345,15 +397,21 @@ Grafana dashboards. It is deliberately narrow:
 - Prometheus scrapes exactly one target: `api:8000/metrics`, the exposition
   endpoint that `prometheus_fastapi_instrumentator` already exposed. No new
   application metric was invented for this.
+- **Worker activity is not collected.** The only scrape target is the API
+  container; the worker containers (`worker-ingest`, `worker-processing`,
+  `worker-enrichment`, `celery-beat`) expose no endpoint that Prometheus
+  scrapes, and no worker-metric aggregation exists. Aggregating worker
+  metrics is deliberately out of scope for this stage.
 - The two dashboards are the existing `socopilot-overview` and
   `socopilot-phase2` JSON files, with their existing six PromQL expressions.
 - **No PostgreSQL exporter, no Pushgateway, no service or database
   observability.** There is no database-pressure monitoring here: nothing
   collects PostgreSQL metrics, so no panel shows them.
-- **Phase 2 panels may legitimately be empty in a core-only stack.** The
-  enrichment, IOC-extraction and dedup counters are incremented by worker code
-  paths that a core-only stack does not run. An empty panel means *no data was
-  produced*, not that the metric is broken — and a successful PromQL response
+- **Phase 2 panels may legitimately be empty, and an empty panel proves
+  nothing about enrichment.** The enrichment, IOC-extraction and dedup
+  counters are incremented by worker code paths, and worker activity is not
+  collected at all — so an empty panel may simply mean *no data was ever
+  scraped*, not that no enrichment happened. A successful PromQL response
   with an empty result proves only that the expression executes.
 - **No alert thresholds, no tenant-level labels.** No tenant UUID, alert ID,
   user ID or IOC value is ever used as a metric label.

@@ -1016,13 +1016,20 @@ jobs:
     # downloads NO embedding model and touches NO database. It renders the
     # Compose model in-process, validates it against the official
     # compose-spec JSON Schema, parses the Prometheus configuration and parses
-    # every dashboard PromQL expression with the Prometheus PromQL parser
-    # (promql-parser is the Rust engine Prometheus itself uses). The Stage D1
-    # brief explicitly forbids adding a Docker runtime CI job, so nothing in
-    # this job shells out to `docker`.
+    # every dashboard PromQL expression with promql-parser (a Rust-backed
+    # PromQL parser for Python; it is NOT the Go parser Prometheus itself
+    # uses). The Stage D1 brief explicitly forbids adding a Docker runtime CI
+    # job, so nothing in this job shells out to `docker`.
+    #
+    # The checkout below disables credential persistence. This job only reads
+    # tracked files, so the job-scoped token never has to stay on disk. The
+    # other jobs are untouched: they need the persisted credential for their
+    # own reasons and this change must not alter them.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"

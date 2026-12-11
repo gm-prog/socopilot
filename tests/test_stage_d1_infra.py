@@ -3785,3 +3785,75 @@ def test_the_contract_harness_publishes_a_failure_as_a_check_annotation() -> Non
         "a failed scenario has to be published as a check annotation: the "
         "job log is not reachable from every client"
     )
+
+
+# ---------------------------------------------------------------------------
+# Stage D1 seventh pass: the container inventory must not outlive its stage
+# ---------------------------------------------------------------------------
+#
+# `docker ps` is bounded by the time that was left when it started, so it can
+# still answer inside the last moments of the stage. An answer that arrives
+# after the deadline is a timeout, not a topology: the smoke test must not
+# report a successful container inventory that it received too late.
+
+
+# The container inventory of a healthy monitoring-only startup: the three
+# requested services plus the two datastores they depend on. It is a VALID
+# inventory - it is neither empty nor does it contain a forbidden service -
+# so only the freshness of the answer can reject it.
+VALID_INVENTORY = "api\ngrafana\npostgres\nprometheus\nredis\n"
+
+
+def test_a_container_inventory_that_arrives_after_the_deadline_is_a_timeout(
+    smoke_module, monkeypatch
+) -> None:
+    """A late `docker ps` must not be reported as a successful topology."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    deadline = smoke_module.Deadline(30.0, "start")
+
+    def fake_run(argv, **kwargs):
+        # The command consumed the whole remaining budget of the stage and
+        # still answered successfully.
+        deadline.started -= deadline.seconds + 1.0
+        return smoke_module.CommandResult(argv, 0, VALID_INVENTORY, "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.step_container_inventory(deadline)
+
+    assert excinfo.value.stage == "start", (
+        "the failure has to name the stage whose deadline was missed"
+    )
+    assert "deadline" in str(excinfo.value), (
+        f"the failure has to say that the deadline was missed: {excinfo.value}"
+    )
+    assert not [message for message in instance.evidence if "containers created" in message], (
+        f"a late inventory must not be recorded as a success: {instance.evidence!r}"
+    )
+
+
+def test_a_container_inventory_inside_the_deadline_is_accepted(
+    smoke_module, monkeypatch
+) -> None:
+    """The control case: the very same inventory is accepted while the stage lasts."""
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    deadline = smoke_module.Deadline(30.0, "start")
+
+    def fake_run(argv, **kwargs):
+        return smoke_module.CommandResult(argv, 0, VALID_INVENTORY, "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    instance.step_container_inventory(deadline)
+
+    recorded = list(instance.evidence)
+    assert len(recorded) == 1, (
+        f"the inventory must be recorded exactly once, got {recorded!r}"
+    )
+    message = recorded[0]
+    assert message.startswith("containers created: "), message
+    for service in ("api", "grafana", "postgres", "prometheus", "redis"):
+        assert f"'{service}'" in message, (
+            f"the evidence has to name the service '{service}': {message!r}"
+        )

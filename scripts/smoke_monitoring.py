@@ -1130,6 +1130,12 @@ class MonitoringSmokeTest:
                 "could not list the containers of the smoke project",
                 output=bounded(self.redact(result.output), 1000),
             )
+        # The listing must still be inside the stage: a `docker ps` that
+        # returns after the deadline is a timeout, not a success. The
+        # command is bounded by the time that was left when it started, so
+        # a slow daemon can still answer inside the last moments of the
+        # stage - and that answer must not be accepted as a topology.
+        deadline.assert_fresh()
         created = {line.strip() for line in result.stdout.splitlines() if line.strip()}
 
         leaked = created & FORBIDDEN_SERVICES

@@ -1,0 +1,517 @@
+# D1 Local Candidate Patch Manifest
+
+## Baseline and provenance
+
+- Baseline commit: `9b58754fbd864fd7ac2c3fa442322b8bd0e31925`
+- Baseline parent: `66652b07483efdb3fcb08923ef458c21e976ddff`
+- Baseline state observed: detached `HEAD`
+- GitHub audit commit: `00916897259bd3561495ef6626ad0289f50c76ae`
+- Patch scope: D1-owned implementation and regression tests only. The extracted candidate preserves baseline line endings and file modes; unrelated line-ending churn in the dirty worktree is excluded.
+
+## Included files
+
+| Repository-relative path | Change |
+|---|---|
+| `backend/requirements.txt` | Remove the unused `sentence-transformers` dependency. |
+| `docker/docker-compose.yml` | Add configurable loopback host-port overrides for PostgreSQL, Redis, and Grafana while retaining their container ports and default host ports. |
+| `scripts/smoke_monitoring.py` | Add explicit subprocess timeout metadata and robust UTF-8 decoding; configurable host-port validation; exact Compose project-name and prebuilt API-image modes; separated external-image pull and API build stages; and build-free startup. |
+| `tests/test_stage_d1_infra.py` | Add regression coverage for configurable ports, port validation, project/image reuse, phase ordering and command construction, timeout diagnostics, and invalid subprocess output. |
+
+## Excluded worktree changes
+
+The following substantive tracked changes were unrelated semantic-search artifacts and are excluded:
+
+- `review-artifacts/semantic-search-contract-m4-2-1/validation-gates.sh`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/benchmark.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/negative_controls.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe_plan_stats.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe_precision.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe_uuid_order.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/reproduce_base_vs_head.sh`
+
+An additional 424 modified tracked paths contained only end-of-line whitespace differences and no other textual changes; all are excluded. The four included files also had unrelated CRLF churn, which was normalized to the baseline LF convention in the extracted candidate. The exact 424-path inventory is in Appendix A.
+
+All 17 untracked local reports are excluded:
+
+- `BUILD_RUNTIME_SEPARATION_REPORT.md`
+- `D1_API_BUILD_AFTER_DEPENDENCY_REMOVAL_REPORT.md`
+- `D1_BUILD_TIMEOUT_AND_WORKER_RESTART_REPORT.md`
+- `D1_FINAL_RUNTIME_EVIDENCE_AUDIT.md`
+- `D1_FINAL_RUNTIME_HARNESS_COMPATIBILITY_REPORT.md`
+- `D1_GRAFANA_PORT_OVERRIDE_REPORT.md`
+- `D1_LIVE_WORKER_MOUNT_INVESTIGATION.md`
+- `D1_PHASE_SEPARATION_TEST_COVERAGE_REPORT.md`
+- `D1_RUNTIME_FINAL_PREFLIGHT_2_REPORT.md`
+- `D1_RUNTIME_FINAL_READINESS_REPORT.md`
+- `D1_RUNTIME_SMOKE_REPORT_20261217T095656Z.md`
+- `D1_RUNTIME_SMOKE_REPORT_20261217T104244Z.md`
+- `D1_WORKER_IMPORT_ROOT_CAUSE_FINAL.md`
+- `DOCKER_WSL_CONNECTIVITY_DIAGNOSIS_REPORT.md`
+- `VERIFICATION_FINAL_D1_RUNTIME_REPORT.md`
+- `VERIFICATION_NATIVE_WSL_REPORT.md`
+- `VERIFICATION_WORKTREE_REPAIR_AND_NATIVE_TEST_REPORT.md`
+
+No environment files, secrets, raw logs, or local reports are included.
+The patch contains one synthetic test-only password placeholder used with mocked Grafana requests; it is not a real credential.
+
+## Patch and candidate fingerprints
+
+- Patch SHA-256: `2561e206361ce8e3e643bdc5e2cb0cf4653d3655394fdaba07413e529995dc3e`
+- Extracted candidate SHA-256 fingerprints:
+  - `backend/requirements.txt`: `f37b9df9c721e4c9273d762a6099a2e7cbece057f75dca57b2e03cbeeaf31861`
+  - `docker/docker-compose.yml`: `cd301f7197b0055fa8264d01bc0b84a5722d2068b6203e1f64c3e49014223e10`
+  - `scripts/smoke_monitoring.py`: `bc4e856a5d8767ae9db72c330fcfd4b289d5b5d1ca25e975c40d7315ca4a8917`
+  - `tests/test_stage_d1_infra.py`: `2d6865fcbadf4c56d8023b54e070b36b632b830207ce501f57e4bd7bc01c76b2`
+
+## Reproducibility verification
+
+- A clean isolated worktree was created at the exact baseline commit.
+- `git apply --check D1_LOCAL_CANDIDATE.patch`: **PASS**.
+- `git apply D1_LOCAL_CANDIDATE.patch`: **PASS**.
+- Byte-for-byte comparisons against the extracted candidate files: **PASS** for all four included paths.
+- The reconstructed worktree contained exactly those four modified paths and no added files.
+- Baseline file modes were preserved: `100644`, `100644`, `100755`, and `100644`, respectively.
+
+## Reported test and build evidence
+
+These are results reported in local evidence files, not tests or builds independently reproduced for this publication:
+
+- `D1_PHASE_SEPARATION_TEST_COVERAGE_REPORT.md` reports running `python3 -m pytest -q -rs tests/test_stage_d1_infra.py -p no:cacheprovider`: 220 outcomes, 216 passed, 4 skipped, 0 failed, 0 errors; three pytest configuration warnings. It also reports `python3 -m compileall -q scripts/smoke_monitoring.py tests/test_stage_d1_infra.py` passed.
+- The same report says `/usr/bin/git diff --check` failed because of CRLF/trailing-whitespace differences across the already-dirty worktree.
+- `VERIFICATION_NATIVE_WSL_REPORT.md` reports an earlier run with 210 collected/passed tests and four skips; this differs from the later 220-outcome report. Neither result was independently reproduced here.
+- `D1_API_BUILD_AFTER_DEPENDENCY_REMOVAL_REPORT.md` reports an API image build succeeded with exit code 0 in 60 seconds. Reported tag: `socopilot-d1-api-build-20261217-api:latest`; reported image ID: `sha256:827d580833785797a6b294573a16cc88d009459b8ca29a0c19c4ee11c434ffd0`.
+
+## Reported runtime evidence and limitations
+
+- `D1_RUNTIME_SMOKE_REPORT_20261217T104244Z.md` records an earlier smoke attempt that failed during the 300-second API build timeout, before service startup or runtime checks.
+- `D1_RUNTIME_FINAL_PREFLIGHT_2_REPORT.md` later reports the smoke harness passed using the prebuilt API image and checked PostgreSQL, Redis, API, Prometheus, and Grafana. `D1_FINAL_RUNTIME_EVIDENCE_AUDIT.md` says the report retained neither raw harness output nor the exact shell exit status; the success is reported evidence, not independently verified here.
+- The runtime used bind mounts for `backend/app`, `backend/alembic`, and `backend/static` from the dirty worktree. Consequently, it did not test only the prebuilt image contents.
+- The reports state API readiness returned HTTP 503 with Celery unavailable; the harness accepted this as expected core mode. Worker-backed readiness was not established.
+- Docker Desktop VM free capacity and bind-mount ownership remained unverified in the reports. The earlier failed runtime attempt and the later reported pass are both retained as provenance rather than reconciled into a reproduced result.
+
+## Appendix A — end-of-line-only excluded paths
+
+- `.coderabbit.yaml`
+- `.dockerignore`
+- `.env.example`
+- `.github/copilot-instructions.md`
+- `.gitignore`
+- `AGENTS.md`
+- `Makefile`
+- `README.md`
+- `backend/.dockerignore`
+- `backend/Dockerfile`
+- `backend/alembic.ini`
+- `backend/alembic/env.py`
+- `backend/alembic/script.py.mako`
+- `backend/alembic/versions/001_initial_schema.py`
+- `backend/alembic/versions/002_phase1_ingest_tables.py`
+- `backend/alembic/versions/003_phase2_enrichment_search.py`
+- `backend/alembic/versions/004_phase3_cases.py`
+- `backend/alembic/versions/140da2551283_add_embedding_column.py`
+- `backend/alembic/versions/2b544f803696_add_hnsw_index_normalized_alerts.py`
+- `backend/alembic/versions/69cbf2ae4837_add_investigation_events.py`
+- `backend/alembic/versions/82d5e030f361_add_investigation_events.py`
+- `backend/alembic/versions/a9c3f27e51d4_add_missing_indexes_for_model_parity.py`
+- `backend/alembic/versions/b7e2d4a91c60_enrichment_idempotency_outbox.py`
+- `backend/alembic/versions/c3e8b7d40a71_enrichment_outbox_recovery.py`
+- `backend/alembic/versions/d4e7b1a92c58_add_alert_embeddings_embedding_v.py`
+- `backend/alembic/versions/e7c2a91b4d30_enrichment_durable_retry_recovery.py`
+- `backend/alembic/versions/e9588ba7264a_refactor_models_to_use_tenant_mixin.py`
+- `backend/app/__init__.py`
+- `backend/app/api/__init__.py`
+- `backend/app/api/investigation.py`
+- `backend/app/api/v1/__init__.py`
+- `backend/app/api/v1/alerts.py`
+- `backend/app/api/v1/auth.py`
+- `backend/app/api/v1/cases.py`
+- `backend/app/api/v1/copilot.py`
+- `backend/app/api/v1/enrichment.py`
+- `backend/app/api/v1/health.py`
+- `backend/app/api/v1/ingest.py`
+- `backend/app/api/v1/investigation.py`
+- `backend/app/api/v1/iocs.py`
+- `backend/app/api/v1/replay.py`
+- `backend/app/api/v1/router.py`
+- `backend/app/api/v1/search.py`
+- `backend/app/api/v1/system.py`
+- `backend/app/api/v1/websocket.py`
+- `backend/app/api/ws/alerts.py`
+- `backend/app/cases/__init__.py`
+- `backend/app/cases/repository.py`
+- `backend/app/connectors/__init__.py`
+- `backend/app/connectors/generic_json.py`
+- `backend/app/core/__init__.py`
+- `backend/app/core/config.py`
+- `backend/app/core/dependencies.py`
+- `backend/app/core/logging.py`
+- `backend/app/core/metrics.py`
+- `backend/app/core/prompt_security.py`
+- `backend/app/core/rate_limit.py`
+- `backend/app/core/telemetry_utils.py`
+- `backend/app/core/trace.py`
+- `backend/app/correlation/__init__.py`
+- `backend/app/correlation/engine.py`
+- `backend/app/db/__init__.py`
+- `backend/app/db/base.py`
+- `backend/app/db/mixins.py`
+- `backend/app/db/models/__init__.py`
+- `backend/app/db/models/alert.py`
+- `backend/app/db/models/alert_embedding.py`
+- `backend/app/db/models/alert_ioc.py`
+- `backend/app/db/models/audit.py`
+- `backend/app/db/models/case.py`
+- `backend/app/db/models/case_alert.py`
+- `backend/app/db/models/correlation_state.py`
+- `backend/app/db/models/enrichment.py`
+- `backend/app/db/models/ingest_dlq.py`
+- `backend/app/db/models/ingest_failure.py`
+- `backend/app/db/models/investigation_event.py`
+- `backend/app/db/models/normalized_alert.py`
+- `backend/app/db/models/pipeline.py`
+- `backend/app/db/models/raw_event.py`
+- `backend/app/db/models/tenant.py`
+- `backend/app/db/models/user.py`
+- `backend/app/db/repositories/__init__.py`
+- `backend/app/db/repositories/ingest.py`
+- `backend/app/db/repositories/tenant.py`
+- `backend/app/db/seed.py`
+- `backend/app/db/session.py`
+- `backend/app/db/sync_session.py`
+- `backend/app/dedup/__init__.py`
+- `backend/app/dedup/engine.py`
+- `backend/app/dedup/fingerprint.py`
+- `backend/app/detection/__init__.py`
+- `backend/app/detection/engine.py`
+- `backend/app/detection/rules/default.yaml`
+- `backend/app/dlq/__init__.py`
+- `backend/app/dlq/service.py`
+- `backend/app/enrichment/__init__.py`
+- `backend/app/enrichment/dispatcher.py`
+- `backend/app/enrichment/providers/__init__.py`
+- `backend/app/enrichment/providers/abuseipdb.py`
+- `backend/app/enrichment/providers/base.py`
+- `backend/app/enrichment/providers/greynoise.py`
+- `backend/app/enrichment/providers/shodan.py`
+- `backend/app/enrichment/providers/virustotal.py`
+- `backend/app/extraction/__init__.py`
+- `backend/app/extraction/extractor.py`
+- `backend/app/extraction/patterns.py`
+- `backend/app/ingest/__init__.py`
+- `backend/app/ingest/event_service.py`
+- `backend/app/ingest/service.py`
+- `backend/app/integrations/__init__.py`
+- `backend/app/integrations/elasticsearch/__init__.py`
+- `backend/app/integrations/elasticsearch/client.py`
+- `backend/app/integrations/ollama/__init__.py`
+- `backend/app/integrations/ollama/client.py`
+- `backend/app/integrations/opensearch/__init__.py`
+- `backend/app/integrations/opensearch/client.py`
+- `backend/app/integrations/ti_providers/__init__.py`
+- `backend/app/integrations/ti_providers/base.py`
+- `backend/app/main.py`
+- `backend/app/middleware/__init__.py`
+- `backend/app/middleware/correlation.py`
+- `backend/app/middleware/pii_redaction.py`
+- `backend/app/middleware/trace_middleware.py`
+- `backend/app/mitre/__init__.py`
+- `backend/app/mitre/mapping.py`
+- `backend/app/normalization/__init__.py`
+- `backend/app/normalization/normalizer.py`
+- `backend/app/normalization/severity.py`
+- `backend/app/normalization/source.py`
+- `backend/app/ops/__init__.py`
+- `backend/app/ops/enrichment_redrive.py`
+- `backend/app/pipelines/__init__.py`
+- `backend/app/pipelines/ingest_chain.py`
+- `backend/app/pipelines/post_ingest.py`
+- `backend/app/realtime/alerts.py`
+- `backend/app/replay/__init__.py`
+- `backend/app/replay/service.py`
+- `backend/app/routes/investigation.py`
+- `backend/app/schemas/__init__.py`
+- `backend/app/schemas/alerts.py`
+- `backend/app/schemas/auth.py`
+- `backend/app/schemas/cases.py`
+- `backend/app/schemas/health.py`
+- `backend/app/schemas/ingest.py`
+- `backend/app/schemas/phase2.py`
+- `backend/app/services/__init__.py`
+- `backend/app/services/alerts/gateway.py`
+- `backend/app/services/audit.py`
+- `backend/app/services/embedding.py`
+- `backend/app/services/enrichment_instrumented.py`
+- `backend/app/services/ollama_client.py`
+- `backend/app/services/reindex.py`
+- `backend/app/services/v2_persist.py`
+- `backend/app/services/vector_backfill.py`
+- `backend/app/vector/__init__.py`
+- `backend/app/vector/exact.py`
+- `backend/app/vector/store.py`
+- `backend/app/workers/__init__.py`
+- `backend/app/workers/celery_app.py`
+- `backend/app/workers/tasks/INGEST_RULES.md`
+- `backend/app/workers/tasks/__init__.py`
+- `backend/app/workers/tasks/enrichment.py`
+- `backend/app/workers/tasks/health.py`
+- `backend/app/workers/tasks/ingest.py`
+- `backend/app/workers/tasks/ingest_pipeline.py`
+- `backend/app/workers/tasks/phase2.py`
+- `backend/app/workers/worker_db_lifecycle.py`
+- `backend/guard_tests/test_enrichment_guard.py`
+- `backend/pyproject.toml`
+- `backend/scripts/add_alert_idempotency.sql`
+- `backend/scripts/add_replay_unique_constraint.sql`
+- `backend/scripts/add_replay_uniqueness_guard.sh`
+- `backend/scripts/backfill_typed_vectors.py`
+- `backend/scripts/check_ingest_guard.sh`
+- `backend/scripts/check_no_repo_alert_writes.sh`
+- `backend/scripts/dashboard.sh`
+- `backend/scripts/enforce_phase2.sh`
+- `backend/scripts/enforce_single_write.sh`
+- `backend/scripts/export_openapi.py`
+- `backend/scripts/load_test.py`
+- `backend/scripts/reindex_embeddings.py`
+- `backend/scripts/replay_lock.sql`
+- `backend/scripts/safe_format.sh`
+- `backend/scripts/seed_admin.py`
+- `backend/test_support/enrichment_guard.py`
+- `backend/tests/conftest.py`
+- `backend/tests/test_alert_workflow_concurrency.py`
+- `backend/tests/test_alert_workflow_db.py`
+- `backend/tests/test_alerts_api.py`
+- `backend/tests/test_cases_api.py`
+- `backend/tests/test_connector.py`
+- `backend/tests/test_copilot_api.py`
+- `backend/tests/test_core_ingest_status.py`
+- `backend/tests/test_dedup.py`
+- `backend/tests/test_e2e_ingest_pipeline.py`
+- `backend/tests/test_embedding_contract.py`
+- `backend/tests/test_embedding_reindex_db.py`
+- `backend/tests/test_enrichment.py`
+- `backend/tests/test_enrichment_execution.py`
+- `backend/tests/test_enrichment_idempotency.py`
+- `backend/tests/test_enrichment_migration.py`
+- `backend/tests/test_enrichment_providers.py`
+- `backend/tests/test_enrichment_real_broker.py`
+- `backend/tests/test_enrichment_recovery.py`
+- `backend/tests/test_extraction.py`
+- `backend/tests/test_extraction_extended.py`
+- `backend/tests/test_health.py`
+- `backend/tests/test_ingest_api.py`
+- `backend/tests/test_mitre_detection.py`
+- `backend/tests/test_model_migration_parity.py`
+- `backend/tests/test_normalization.py`
+- `backend/tests/test_openapi_health_contract.py`
+- `backend/tests/test_opensearch.py`
+- `backend/tests/test_phase2_pipeline.py`
+- `backend/tests/test_pii_redaction.py`
+- `backend/tests/test_schemas_ingest.py`
+- `backend/tests/test_security.py`
+- `backend/tests/test_security_p0_db.py`
+- `backend/tests/test_security_p0_roles.py`
+- `backend/tests/test_semantic_search_exact_db.py`
+- `backend/tests/test_severity_scoring.py`
+- `backend/tests/test_tenant_search_isolation.py`
+- `backend/tests/test_typed_vector_backfill_runner_db.py`
+- `backend/tests/test_typed_vector_storage_db.py`
+- `backend/tests/test_worker_db_config.py`
+- `backend/tests/test_worker_db_session_lifecycle.py`
+- `backend/tests/test_workflow.py`
+- `backend/tests/test_ws_alerts_root.py`
+- `backend/tests/test_ws_leak.py`
+- `backend/tests/test_ws_negotiation.py`
+- `docker-compose.yml`
+- `docker/.dockerignore`
+- `docker/docker-compose-api-fixed.yml`
+- `docker/docker-compose-fixed.yml`
+- `docker/docker-compose.dev.yml`
+- `docker/fix-compose.sh`
+- `docker/fix-db-full.sh`
+- `docker/grafana.env.example`
+- `docker/images/frontend.Dockerfile`
+- `docker/ingest.py`
+- `docker/ingest_chain.py`
+- `docker/init-db.sql`
+- `docker/nginx/frontend.conf`
+- `docker/requirements.txt`
+- `docker/reset-db-full.sh`
+- `docker/schemas.py`
+- `docker/scripts/entrypoint-api.sh`
+- `docker/send_test.py`
+- `docker/service.py`
+- `docker/test_event.json`
+- `docker/test_ingestion_guard.py`
+- `docker/test_pipeline.py`
+- `docker/test_trigger.py`
+- `docker/worker.Dockerfile`
+- `docs/README.md`
+- `docs/architecture.md`
+- `docs/phase2-architecture.md`
+- `docs/typed-vector-backfill-runbook.md`
+- `frontend/.env.development`
+- `frontend/package-lock.json`
+- `frontend/package.json`
+- `frontend/postcss.config.js`
+- `frontend/src/App.tsx`
+- `frontend/src/api/alerts.ts`
+- `frontend/src/api/auth.test.ts`
+- `frontend/src/api/auth.ts`
+- `frontend/src/api/authCredential.ts`
+- `frontend/src/api/authOperation.ts`
+- `frontend/src/api/authOrder.ts`
+- `frontend/src/api/client.ts`
+- `frontend/src/api/copilot.ts`
+- `frontend/src/auth-boundaries.test.tsx`
+- `frontend/src/auth-isolation.test.tsx`
+- `frontend/src/auth-sequencing.test.tsx`
+- `frontend/src/components/AlertDetailDrawer.test.tsx`
+- `frontend/src/components/AlertDetailDrawer.tsx`
+- `frontend/src/components/Layout.copilot.test.tsx`
+- `frontend/src/components/Layout.tsx`
+- `frontend/src/components/ThreatGrid.tsx`
+- `frontend/src/components/auth/ProtectedRoute.tsx`
+- `frontend/src/components/dashboard/IncidentConsole.test.tsx`
+- `frontend/src/context/AuthContext.tsx`
+- `frontend/src/data/mockAlerts.ts`
+- `frontend/src/hooks/useAlertsStream.pageSize.test.tsx`
+- `frontend/src/hooks/useAlertsStream.principalFetchIsolation.test.tsx`
+- `frontend/src/hooks/useAlertsStream.ts`
+- `frontend/src/pages/Alerts.test.tsx`
+- `frontend/src/pages/Alerts.tsx`
+- `frontend/src/pages/Login.tsx`
+- `frontend/src/pages/NeptuneConsole.tsx`
+- `frontend/src/pages/Status.tsx`
+- `frontend/src/schemas/alert.ts`
+- `frontend/src/store/alertPrincipalIsolation.test.tsx`
+- `frontend/src/store/alertStore.ts`
+- `frontend/src/store/feedUtils.ts`
+- `frontend/src/store/tenantScope.ts`
+- `frontend/src/store/useUIStore.ts`
+- `frontend/src/styles/alerts-queue.css`
+- `frontend/src/tests/authTestUtils.ts`
+- `frontend/src/types/alert.ts`
+- `frontend/src/utils/alertUtils.ts`
+- `frontend/src/utils/badgeStyles.ts`
+- `frontend/tsconfig.node.json`
+- `infra/grafana/provisioning/dashboards/dashboard.yml`
+- `infra/grafana/provisioning/dashboards/json/soc-overview.json`
+- `infra/grafana/provisioning/dashboards/json/soc-phase2.json`
+- `infra/grafana/provisioning/datasources/datasource.yml`
+- `infra/prometheus/prometheus.yml`
+- `openapi.json`
+- `pytest.ini`
+- `review-artifacts/alert-stream-fetch-isolation-m4-1-5/EVIDENCE.md`
+- `review-artifacts/alert-stream-fetch-isolation-m4-1-5/INVESTIGATION.md`
+- `review-artifacts/alert-stream-fetch-isolation-m4-1-5/control-NC-1-no-generation-scoping.txt`
+- `review-artifacts/alert-stream-fetch-isolation-m4-1-5/control-NC-2-unconditional-finalizer.txt`
+- `review-artifacts/alert-stream-fetch-isolation-m4-1-5/control-NC-3-no-generation-response-guard.txt`
+- `review-artifacts/alert-stream-fetch-isolation-m4-1-5/control-NC-4-no-same-generation-dedupe.txt`
+- `review-artifacts/alert-stream-fetch-isolation-m4-1-5/green-run-candidate.txt`
+- `review-artifacts/alert-stream-fetch-isolation-m4-1-5/red-run-6ff8e50.txt`
+- `review-artifacts/alert-stream-fetch-isolation-m4-1-5/validation-gates.txt`
+- `review-artifacts/auth-isolation-m4-1-3/EVIDENCE.md`
+- `review-artifacts/auth-isolation-m4-1-3/INVESTIGATION.md`
+- `review-artifacts/auth-isolation-m4-1-3/green-run.txt`
+- `review-artifacts/auth-isolation-m4-1-3/negative-controls-output.txt`
+- `review-artifacts/auth-isolation-m4-1-3/negative-controls.py`
+- `review-artifacts/auth-isolation-m4-1-3/red-run-d824a86.txt`
+- `review-artifacts/auth-isolation-m4-1-4/EVIDENCE.md`
+- `review-artifacts/auth-isolation-m4-1-4/INVESTIGATION.md`
+- `review-artifacts/auth-isolation-m4-1-4/green-run.txt`
+- `review-artifacts/auth-isolation-m4-1-4/negative-controls-output.txt`
+- `review-artifacts/auth-isolation-m4-1-4/negative-controls.py`
+- `review-artifacts/auth-isolation-m4-1-4/red-run-8be647a.txt`
+- `review-artifacts/auth-sequencing-m4-1-2/EVIDENCE.md`
+- `review-artifacts/auth-sequencing-m4-1-2/INVESTIGATION.md`
+- `review-artifacts/auth-sequencing-m4-1-2/negative-controls-output.txt`
+- `review-artifacts/auth-sequencing-m4-1-2/negative-controls.py`
+- `review-artifacts/auth-sequencing-m4-1-2/red-run-47e0798.txt`
+- `review-artifacts/enrichment-idempotency-939c874/MANIFEST.md`
+- `review-artifacts/enrichment-idempotency-939c874/SHA256SUMS`
+- `review-artifacts/enrichment-idempotency-939c874/enrichment-idempotency-939c874.patch`
+- `review-artifacts/semantic-search-contract-m4-2-1/EVIDENCE.md`
+- `review-artifacts/semantic-search-contract-m4-2-1/INVESTIGATION.md`
+- `review-artifacts/semantic-search-contract-m4-2-1/REINDEX_RUNBOOK.md`
+- `review-artifacts/semantic-search-contract-m4-2-1/green-run-candidate.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/green-run-followup-contract.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/green-run-followup-full-suite.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/green-run-followup-reindex.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/green-run-followup-tenant-isolation.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/green-run-full-suite.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/green-run-reindex.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/negative-controls/negative-controls-output.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/negative-controls/negative-controls.py`
+- `review-artifacts/semantic-search-contract-m4-2-1/red-run-b2192d8.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/red-run-followup-parent-source.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/validation-gates-baseline.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/validation-gates-candidate.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/validation-gates-followup.txt`
+- `review-artifacts/semantic-search-contract-m4-2-1/validation-gates.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/EVIDENCE.md`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/PR_BODY.md`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/apply_evidence_tables.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/apply_probe_tables.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/base-vs-head/base.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/base-vs-head/comparison.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/base-vs-head/environment.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/base-vs-head/head.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/benchmark-results.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/negative-controls/NC-B1-the-tenant-fence.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/negative-controls/NC-B2-the-rollout-rule.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/negative-controls/NC-B3-the-zero-vector-rule.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/negative-controls/NC-B4-the-tie-break.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/negative-controls/NC-B5-the-dimension-rule.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/negative-controls/NC-B6-the-join-before-the-limit.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/application-plan-probe.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/multi-1000-10.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/multi-1000-5.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/multi-1000-50.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/multi-10000-10.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/multi-10000-5.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/multi-10000-50.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/partial-1000-10.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/partial-1000-5.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/partial-1000-50.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/partial-10000-10.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/partial-10000-5.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/partial-10000-50.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/root-cause-probe.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/skewed-1000-10.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/skewed-1000-5.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/skewed-1000-50.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/skewed-10000-10.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/skewed-10000-5.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/skewed-10000-50.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/skewed-120000-10.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/skewed-50000-10.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/skewed-50000-50.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/stale-statistics-probe.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/ties-1000-10.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/ties-1000-5.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/ties-1000-50.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/ties-10000-10.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/ties-10000-5.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/ties-10000-50.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/plans/wire-format-probe.json`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe-offset-fence.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe-plan-stats.txt`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe_application_plan.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe_generic_plan.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe_offset_fence.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe_prepared.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe_root_cause.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe_stale_statistics.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/probe_wire_format.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/render_evidence_tables.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/render_probe_comparison.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/render_root_cause.py`
+- `review-artifacts/semantic-search-exact-sql-m4-2-2-2/test_benchmark.py`
+- `scripts/dev.ps1`
+- `scripts/rebuild-backend.ps1`
+- `scripts/rebuild-frontend.ps1`
+- `scripts/rebuild-phase2.ps1`
+- `scripts/test-phase1.ps1`
+- `scripts/tests/verify_contract.tests.ps1`
+- `scripts/verify.ps1`
+- `tests/test_auth.py`

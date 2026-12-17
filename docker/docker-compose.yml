@@ -45,7 +45,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     ports:
-    - 127.0.0.1:5432:5432
+    - "127.0.0.1:${SOCOPILOT_POSTGRES_HOST_PORT:-5432}:5432"
     environment:
       POSTGRES_USER: socopilot
       POSTGRES_PASSWORD: socopilot_dev
@@ -65,7 +65,7 @@ services:
   redis:
     image: redis:alpine
     ports:
-    - 127.0.0.1:6379:6379
+    - "127.0.0.1:${SOCOPILOT_REDIS_HOST_PORT:-6379}:6379"
     command: redis-server --appendonly yes
     healthcheck:
       test:
@@ -122,6 +122,7 @@ services:
     restart: "no"
 
   api:
+    image: ${SOCOPILOT_API_IMAGE:-socopilot-api:latest}
     build:
       context: ..
       dockerfile: docker/images/api.Dockerfile
@@ -433,7 +434,7 @@ services:
     - path: ./grafana.env
       required: false
     ports:
-    - 127.0.0.1:3001:3000
+    - "127.0.0.1:${SOCOPILOT_GRAFANA_HOST_PORT:-3001}:3000"
     volumes:
     - grafana_data:/var/lib/grafana
     # The provisioning tree carries the datasources, the dashboard provider

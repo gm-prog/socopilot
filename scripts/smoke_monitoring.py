@@ -74,15 +74,20 @@ FORBIDDEN_SERVICES = {
     "opensearch",
 }
 
-# Host ports the core monitoring topology is expected to publish.
-EXPECTED_PORTS = {5432, 6379, 8000, 9090, 3001}
+# Fixed host ports the core monitoring topology is expected to publish.
+API_HOST_PORT = 8000
+PROMETHEUS_HOST_PORT = 9090
 
 DASHBOARD_UIDS = ("socopilot-overview", "socopilot-phase2")
 DATASOURCE_UID = "socopilot-prometheus"
 
-API_BASE = "http://127.0.0.1:8000"
-PROMETHEUS_BASE = "http://127.0.0.1:9090"
-GRAFANA_BASE = "http://127.0.0.1:3001"
+GRAFANA_BASE = "http://127.0.0.1:{port}"
+POSTGRES_HOST_PORT_ENV = "SOCOPILOT_POSTGRES_HOST_PORT"
+DEFAULT_POSTGRES_HOST_PORT = 5432
+REDIS_HOST_PORT_ENV = "SOCOPILOT_REDIS_HOST_PORT"
+DEFAULT_REDIS_HOST_PORT = 6379
+GRAFANA_HOST_PORT_ENV = "SOCOPILOT_GRAFANA_HOST_PORT"
+DEFAULT_GRAFANA_HOST_PORT = 3001
 
 # The health and readiness routes the traffic proof is constrained to. The
 # instrumentator labels the counter with the matched route path, so these
@@ -112,6 +117,10 @@ COMMAND_TIMEOUT_SECONDS = 60.0
 HTTP_TIMEOUT_SECONDS = 30.0
 POLL_INTERVAL_SECONDS = 3.0
 GRAFANA_POLL_INTERVAL_SECONDS = 3.0
+
+# Time budgets for the separated phases (measured in Phase 3-4).
+PULL_TIMEOUT_SECONDS = 300.0
+BUILD_TIMEOUT_SECONDS = 300.0
 
 
 # --------------------------------------------------------------------------
@@ -215,6 +224,8 @@ class CommandResult:
     returncode: int
     stdout: str
     stderr: str
+    timed_out: bool = False
+    timeout_seconds: float | None = None
 
     @property
     def output(self) -> str:
@@ -242,29 +253,32 @@ def run(
     timeout: float = 120.0,
     cwd: Path | None = None,
     input_text: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> CommandResult:
     """Run a command and capture its output. Never raises on a non-zero exit."""
     try:
         completed = subprocess.run(
             list(argv),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             cwd=str(cwd) if cwd else None,
             input=input_text,
+            env=env,
             check=False,
         )
     except FileNotFoundError as exc:
-        return CommandResult(argv, 127, "", str(exc))
+        return CommandResult(argv, 127, "", str(exc), timed_out=False, timeout_seconds=None)
     except subprocess.TimeoutExpired as exc:
-        out = exc.stdout or ""
-        err = exc.stderr or ""
+        out = exc.stdout if exc.stdout is not None else ""
+        err = exc.stderr if exc.stderr is not None else ""
         if isinstance(out, bytes):
-            out = out.decode("utf-8", "replace")
+            out = out.decode("utf-8", errors="replace")
         if isinstance(err, bytes):
-            err = err.decode("utf-8", "replace")
-        return CommandResult(argv, 124, out, f"{err}\n[timeout after {timeout}s]")
-    return CommandResult(argv, completed.returncode, completed.stdout or "", completed.stderr or "")
+            err = err.decode("utf-8", errors="replace")
+        return CommandResult(argv, 124, out, err, timed_out=True, timeout_seconds=timeout)
+    return CommandResult(argv, completed.returncode, completed.stdout or "", completed.stderr or "", timed_out=False, timeout_seconds=None)
 
 
 # The environment keys whose VALUES are credentials. Compose renders them
@@ -622,6 +636,27 @@ def parse_host_port(mapping: Any) -> int | None:
     return None
 
 
+def validate_host_port(value: str, environment_name: str) -> int:
+    """Validate a host port environment setting before any Docker command."""
+    message = (
+        f"{environment_name} must be an ASCII decimal TCP port from 1 to 65535"
+    )
+    if not value or not value.isascii() or not value.isdecimal():
+        raise ValueError(message)
+    normalized = value.lstrip("0") or "0"
+    if len(normalized) > 5:
+        raise ValueError(message)
+    port = int(normalized)
+    if not 1 <= port <= 65535:
+        raise ValueError(message)
+    return port
+
+
+def validate_grafana_host_port(value: str) -> int:
+    """Validate the shared Grafana host port environment setting."""
+    return validate_host_port(value, GRAFANA_HOST_PORT_ENV)
+
+
 def parse_compose_ps(output: str) -> dict[str, dict[str, str]]:
     """Parse `docker compose ps --format "{{.Service}}\\t{{.State}}\\t{{.Health}}"`.
 
@@ -663,6 +698,31 @@ def port_is_in_use(port: int, host: str = "127.0.0.1") -> bool:
 
 class MonitoringSmokeTest:
     def __init__(self, args: argparse.Namespace) -> None:
+        self.postgres_host_port = validate_host_port(
+            os.environ.get(
+                POSTGRES_HOST_PORT_ENV, str(DEFAULT_POSTGRES_HOST_PORT)
+            ),
+            POSTGRES_HOST_PORT_ENV,
+        )
+        self.redis_host_port = validate_host_port(
+            os.environ.get(REDIS_HOST_PORT_ENV, str(DEFAULT_REDIS_HOST_PORT)),
+            REDIS_HOST_PORT_ENV,
+        )
+        self.grafana_host_port = validate_grafana_host_port(
+            os.environ.get(
+                GRAFANA_HOST_PORT_ENV, str(DEFAULT_GRAFANA_HOST_PORT)
+            )
+        )
+        self.api_base = f"http://127.0.0.1:{API_HOST_PORT}"
+        self.prometheus_base = f"http://127.0.0.1:{PROMETHEUS_HOST_PORT}"
+        self.grafana_base = GRAFANA_BASE.format(port=self.grafana_host_port)
+        self.expected_ports = {
+            self.postgres_host_port,
+            self.redis_host_port,
+            API_HOST_PORT,
+            PROMETHEUS_HOST_PORT,
+            self.grafana_host_port,
+        }
         self.args = args
         self.repo_root = Path(args.repo_root).resolve()
         self.compose_file = Path(args.compose_file).resolve()
@@ -671,13 +731,14 @@ class MonitoringSmokeTest:
         # attribute this constructor reads has to be produced by the parser
         # below. Reading a name the parser does not produce raises an
         # AttributeError before the first stage ran.
-        # The project name is ALWAYS unique: the requested value is only a
-        # PREFIX and a per-invocation suffix is appended. Two concurrent
-        # runs therefore never share a project, and a user-supplied prefix
-        # can never collide with a development stack.
-        self.project = (
+        # An explicit project name is reserved for intentional reuse of a
+        # project-derived prebuilt image. Otherwise, each run remains unique.
+        self.project = args.project_name or (
             f"{args.project or DEFAULT_PROJECT_PREFIX}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         )
+        self.api_image = args.api_image or f"{self.project}-api:latest"
+        self.compose_env = os.environ.copy()
+        self.compose_env["SOCOPILOT_API_IMAGE"] = self.api_image
         self.compose_model: dict[str, Any] = {}
         self.services: dict[str, Any] = {}
         self.grafana_auth: tuple[str, str] | None = None
@@ -746,7 +807,7 @@ class MonitoringSmokeTest:
         stage: str = "",
     ) -> CommandResult:
         argv = self.compose_cmd(*args, profiles=profiles)
-        result = run(argv, timeout=timeout, cwd=self.repo_root)
+        result = run(argv, timeout=timeout, cwd=self.repo_root, env=self.compose_env)
         if check and result.returncode != 0:
             # The diagnostic carries the stage, the CATEGORY of the command
             # and its exit code - and NOT the output of the command.
@@ -767,6 +828,8 @@ class MonitoringSmokeTest:
                     "command_category": args[0] if args else "compose",
                     "exit_code": result.returncode,
                     "output": SUPPRESSED_OUTPUT_NOTE,
+                    "timed_out": result.timed_out,
+                    "timeout_seconds": result.timeout_seconds,
                 },
             )
         return result
@@ -872,15 +935,12 @@ class MonitoringSmokeTest:
         project. That is only safe for a project this run created: applying
         it to a running development stack would stop and remove it.
 
-        The project name is unique per invocation (the requested value is a
-        PREFIX and a per-invocation suffix is appended), so two concurrent
-        runs can never share it. This check is the safety net for the
-        remaining case: a name that already carries resources.
+        By default, the project name is unique per invocation. An explicit
+        --project-name can intentionally select a fixed name, so this check
+        refuses to touch any containers or networks already carrying it.
 
-        Containers and networks are the resources `down` removes, so their
-        presence is a hard stop. A volume is NOT a hard stop: the teardown
-        runs `down` WITHOUT `--volumes`, so a leftover volume is preserved
-        and can never be removed by this run.
+        Containers, networks, and volumes are all a hard stop. Volumes are
+        retained during cleanup, so reusing a project name would reuse state.
         """
         containers = self._project_resources(
             ["docker", "ps", "-a", "--format", "{{.ID}}"], deadline
@@ -888,19 +948,43 @@ class MonitoringSmokeTest:
         networks = self._project_resources(
             ["docker", "network", "ls", "--format", "{{.Name}}"], deadline
         )
+        volumes = self._project_resources(
+            ["docker", "volume", "ls", "--format", "{{.Name}}"], deadline
+        )
 
-        if containers or networks:
+        if containers or networks or volumes:
             self.fail(
                 "preflight",
                 f"the Compose project '{self.project}' already exists",
                 containers=bounded(containers, 500),
                 networks=bounded(networks, 500),
+                volumes=bounded(volumes, 500),
                 remedy=(
                     "The smoke test only creates and removes a project of its own. "
-                    "Remove that project first, or pass a different --project prefix."
+                    "Remove that project first, or pass a different --project/--project-name."
                 ),
             )
         self.ok(f"the project '{self.project}' does not exist yet")
+
+    def step_prebuilt_api_image(self, deadline: Deadline) -> None:
+        """Fail closed unless the selected project's API image is local."""
+        if not self.args.skip_api_build:
+            return
+        self.stage(f"preflight: verifying local API image {self.api_image}")
+        result = run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", self.api_image],
+            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            self.fail(
+                "preflight",
+                f"the requested local API image '{self.api_image}' is unavailable",
+                remedy=(
+                    "Build the API image with the selected Compose project name, or "
+                    "omit --skip-api-build to let the harness build it."
+                ),
+            )
+        self.ok(f"the local API image '{self.api_image}' is available")
 
     def _project_resources(self, argv: Sequence[str], deadline: Deadline) -> str:
         """The resources of this project that carry its Compose label."""
@@ -939,6 +1023,7 @@ class MonitoringSmokeTest:
 
         self.step_compose_version(deadline)
         self.step_project_ownership(deadline)
+        self.step_prebuilt_api_image(deadline)
 
         result = self.compose(
             "config",
@@ -963,7 +1048,14 @@ class MonitoringSmokeTest:
             )
         self.compose_model = model
         self.services = model.get("services") or {}
-        self.ok("Compose configuration renders")
+        resolved_api_image = str((self.services.get("api") or {}).get("image") or "")
+        if resolved_api_image and resolved_api_image != self.api_image:
+            self.fail(
+                "preflight",
+                "the resolved API image does not match the selected image",
+                remedy="Use one --api-image value and ensure Compose interpolation is not overridden.",
+            )
+        self.ok("Compose configuration renders with the selected API image")
 
         # The Grafana credentials are read from the RESOLVED Compose model,
         # not from a hand-written dotenv parser: Compose owns the quoting,
@@ -973,12 +1065,26 @@ class MonitoringSmokeTest:
 
         self.step_dependency_graph()
 
+        effective_ports = self.service_host_ports()
+        self.postgres_host_port = effective_ports["postgres"]
+        self.redis_host_port = effective_ports["redis"]
+        self.grafana_host_port = effective_ports["grafana"]
+        self.grafana_base = GRAFANA_BASE.format(port=self.grafana_host_port)
+        effective_host_ports = {
+            "PostgreSQL": self.postgres_host_port,
+            "Redis": self.redis_host_port,
+            "API": API_HOST_PORT,
+            "Prometheus": PROMETHEUS_HOST_PORT,
+            "Grafana": self.grafana_host_port,
+        }
+        self.validate_distinct_host_ports(effective_host_ports)
+        self.expected_ports = set(effective_host_ports.values())
         expected_ports = self.published_ports()
-        if expected_ports != EXPECTED_PORTS:
+        if expected_ports != self.expected_ports:
             self.fail(
                 "preflight",
                 "the selected topology does not publish the expected host ports",
-                expected=sorted(EXPECTED_PORTS),
+                expected=sorted(self.expected_ports),
                 actual=sorted(expected_ports),
                 remedy="Reconcile docker/docker-compose.yml with the documented topology.",
             )
@@ -998,6 +1104,44 @@ class MonitoringSmokeTest:
         self.ok(f"host ports {sorted(expected_ports)} are free")
 
         self.ok(f"Compose project name: {self.project}")
+
+    def step_pull_images(self, deadline: Deadline) -> None:
+        """Pull external images needed for the monitoring topology.
+
+        This stage pulls the PostgreSQL, Redis, Prometheus and Grafana images
+        from their registries. The API image is handled separately by the
+        build or local-image verification stages, so it is not included here.
+        """
+        self.stage("pull: external images for postgres, redis, prometheus, grafana")
+        self.compose(
+            "pull",
+            "postgres",
+            "redis",
+            "prometheus",
+            "grafana",
+            profiles=(MONITORING_PROFILE,),
+            timeout=deadline.budget(PULL_TIMEOUT_SECONDS),
+            stage="pull",
+        )
+        deadline.assert_fresh()
+        self.ok("external images pulled")
+
+    def step_build_api(self, deadline: Deadline) -> None:
+        """Build the API image separately.
+
+        This stage builds the API container image from the tracked Dockerfile.
+        No `--no-cache` is used so that existing layers are leveraged when
+        running repetitively.
+        """
+        self.stage("build: API image from Dockerfile")
+        self.compose(
+            "build",
+            "api",
+            timeout=deadline.budget(BUILD_TIMEOUT_SECONDS),
+            stage="build",
+        )
+        deadline.assert_fresh()
+        self.ok("API image built")
 
     def step_grafana_credentials(self) -> None:
         """Take the Grafana credentials from the resolved Compose model."""
@@ -1076,6 +1220,42 @@ class MonitoringSmokeTest:
             )
         self.ok(f"dependency closure is exactly {sorted(selected)} - no ai, no workers")
 
+    def validate_distinct_host_ports(self, ports_by_service: dict[str, int]) -> None:
+        """Reject ambiguous host bindings before any pull/build/start operation."""
+        owners: dict[int, list[str]] = {}
+        for service, port in ports_by_service.items():
+            owners.setdefault(port, []).append(service)
+        conflicts = {
+            str(port): services
+            for port, services in owners.items()
+            if len(services) > 1
+        }
+        if conflicts:
+            summary = "; ".join(
+                f"port {port}: {', '.join(services)}"
+                for port, services in conflicts.items()
+            )
+            self.fail(
+                "preflight",
+                f"host port collision(s): {summary}",
+                conflicts=conflicts,
+                remedy="Configure a distinct host port for each core service.",
+            )
+
+    def service_host_ports(self) -> dict[str, int]:
+        """Return validated host ports from Compose's resolved model."""
+        result: dict[str, int] = {}
+        for service, variable in (("postgres", POSTGRES_HOST_PORT_ENV),
+                                  ("redis", REDIS_HOST_PORT_ENV),
+                                  ("grafana", GRAFANA_HOST_PORT_ENV)):
+            mappings = (self.services.get(service) or {}).get("ports") or []
+            host = next((parse_host_port(item) for item in mappings
+                         if parse_host_port(item) is not None), None)
+            if host is None:
+                self.fail("preflight", f"the {service} host port is unresolved")
+            result[service] = validate_host_port(str(host), variable)
+        return result
+
     def published_ports(self) -> set[int]:
         """The host ports published by the selected core topology."""
         ports: set[int] = set()
@@ -1099,6 +1279,9 @@ class MonitoringSmokeTest:
         self.owns_project = True
         self.compose(
             "up",
+            "--no-build",
+            "--pull",
+            "never",
             "-d",
             *REQUESTED_SERVICES,
             profiles=(MONITORING_PROFILE,),
@@ -1106,7 +1289,9 @@ class MonitoringSmokeTest:
             stage="start",
         )
         deadline.assert_fresh()
-        self.ok(f"docker compose up -d {' '.join(REQUESTED_SERVICES)} accepted")
+        self.ok(
+            f"docker compose up --no-build --pull never -d {' '.join(REQUESTED_SERVICES)} accepted"
+        )
 
         self.step_container_inventory(deadline)
 
@@ -1276,7 +1461,7 @@ class MonitoringSmokeTest:
         self.stage("API: process liveness, exposition content and honest health")
 
         status, body = self.poll_http(
-            f"{API_BASE}/metrics",
+            f"{self.api_base}/metrics",
             deadline,
             stage="api",
             accept=lambda code, text: code == 200,
@@ -1292,7 +1477,7 @@ class MonitoringSmokeTest:
 
         for endpoint in API_PROBE_ROUTES:
             status, body = http_get(
-                f"{API_BASE}{endpoint}",
+                f"{self.api_base}{endpoint}",
                 timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
                 deadline=deadline,
             )
@@ -1369,7 +1554,7 @@ class MonitoringSmokeTest:
 
     def query_prometheus(self, query: str, deadline: Deadline) -> float:
         """Run an instant query and return the single scalar it produced."""
-        url = f"{PROMETHEUS_BASE}/api/v1/query?" + urllib.parse.urlencode({"query": query})
+        url = f"{self.prometheus_base}/api/v1/query?" + urllib.parse.urlencode({"query": query})
         status, body = http_get(
             url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS), deadline=deadline
         )
@@ -1492,7 +1677,7 @@ class MonitoringSmokeTest:
                     last_response=bounded(json.dumps(last) if last is not None else "", 1500),
                     remedy="Check the Prometheus container logs and the scrape configuration.",
                 )
-            url = f"{PROMETHEUS_BASE}/api/v1/query?" + urllib.parse.urlencode({"query": query})
+            url = f"{self.prometheus_base}/api/v1/query?" + urllib.parse.urlencode({"query": query})
             status, body = http_get(
                 url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS), deadline=deadline
             )
@@ -1520,7 +1705,7 @@ class MonitoringSmokeTest:
         carries the /metrics route can never satisfy the traffic check.
         """
         status, body = http_get(
-            f"{API_BASE}/metrics",
+            f"{self.api_base}/metrics",
             timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
             deadline=deadline,
         )
@@ -1587,7 +1772,7 @@ class MonitoringSmokeTest:
         for _ in range(5):
             for route in routes:
                 burst_status, _ = http_get(
-                    f"{API_BASE}{route}",
+                    f"{self.api_base}{route}",
                     timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
                     deadline=deadline,
                 )
@@ -1750,7 +1935,7 @@ class MonitoringSmokeTest:
         # Grafana needs a moment after a detached `up`; a single request
         # right after the startup would fail on a connection refusal.
         status, body = self.poll_http(
-            f"{GRAFANA_BASE}/api/health",
+            f"{self.grafana_base}/api/health",
             deadline,
             stage="grafana",
             accept=lambda code, text: code == 200,
@@ -1759,7 +1944,7 @@ class MonitoringSmokeTest:
         self.ok("Grafana /api/health returns HTTP 200")
 
         status, body = http_get(
-            f"{GRAFANA_BASE}/api/datasources/uid/{DATASOURCE_UID}",
+            f"{self.grafana_base}/api/datasources/uid/{DATASOURCE_UID}",
             timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
             basic_auth=self.grafana_auth,
             deadline=deadline,
@@ -1803,7 +1988,7 @@ class MonitoringSmokeTest:
 
         for uid in DASHBOARD_UIDS:
             status, body = http_get(
-                f"{GRAFANA_BASE}/api/dashboards/uid/{uid}",
+                f"{self.grafana_base}/api/dashboards/uid/{uid}",
                 timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
                 basic_auth=self.grafana_auth,
                 deadline=deadline,
@@ -1829,7 +2014,7 @@ class MonitoringSmokeTest:
             )
         for expression in expressions:
             url = (
-                f"{GRAFANA_BASE}/api/datasources/proxy/uid/{DATASOURCE_UID}/api/v1/query?"
+                f"{self.grafana_base}/api/datasources/proxy/uid/{DATASOURCE_UID}/api/v1/query?"
                 + urllib.parse.urlencode({"query": expression})
             )
             status, body = http_get(
@@ -2010,6 +2195,15 @@ class MonitoringSmokeTest:
 
     def run_all(self) -> None:
         self.step_preflight()
+        self.step_pull_images(
+            Deadline(self.args.timeout, "pull"),
+        )
+        if self.args.skip_api_build:
+            self.ok(f"reusing the local API image '{self.api_image}' without building")
+        else:
+            self.step_build_api(
+                Deadline(self.args.timeout, "build"),
+            )
         self.step_start()
         self.step_wait_healthy()
         self.step_datastores()
@@ -2041,13 +2235,35 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(ROOT_ENV_FILE),
         help="repository-root environment file used for Compose interpolation",
     )
-    parser.add_argument(
+    project_options = parser.add_mutually_exclusive_group()
+    project_options.add_argument(
         "--project",
         default="",
         help=(
             "prefix of the Compose project name (default: socopilot-d1-smoke). A "
             "per-invocation suffix is always appended, so the project name is never "
             "shared with another run or with a development stack."
+        ),
+    )
+    project_options.add_argument(
+        "--project-name",
+        default="",
+        help=(
+            "use this exact Compose project name instead of a generated unique name; "
+            "required to reuse the matching project-derived API image."
+        ),
+    )
+    parser.add_argument(
+        "--api-image",
+        default="",
+        help="explicit API image reference to build/use; independent of the runtime project name",
+    )
+    parser.add_argument(
+        "--skip-api-build",
+        action="store_true",
+        help=(
+            "reuse the selected --api-image (or generated project image) locally; "
+            "fail before startup if it is absent."
         ),
     )
     parser.add_argument(
@@ -2069,6 +2285,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    try:
+        test = MonitoringSmokeTest(args)
+    except ValueError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+
     if not shutil.which("docker"):
         print(
             "ERROR: the `docker` command is not available on this machine.",
@@ -2076,7 +2298,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 2
 
-    test = MonitoringSmokeTest(args)
     exit_code = 0
     try:
         test.run_all()

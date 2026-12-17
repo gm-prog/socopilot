@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,26 @@ APPLICATION_SERVICES = (
 def compose_model() -> dict:
     model = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
     assert isinstance(model, dict), "the Compose file must parse into a mapping"
+    grafana = model["services"]["grafana"]
+    defaults = {
+        "${SOCOPILOT_POSTGRES_HOST_PORT:-5432}": "5432",
+        "${SOCOPILOT_REDIS_HOST_PORT:-6379}": "6379",
+        "${SOCOPILOT_GRAFANA_HOST_PORT:-3001}": "3001",
+    }
+    for service in model["services"].values():
+        service["ports"] = [
+            next(
+                (
+                    mapping.replace(variable, default)
+                    for variable, default in defaults.items()
+                    if variable in mapping
+                ),
+                mapping,
+            )
+            if isinstance(mapping, str)
+            else mapping
+            for mapping in service.get("ports") or []
+        ]
     return model
 
 
@@ -316,8 +337,20 @@ def test_all_published_ports_are_loopback_only(services: dict) -> None:
 
 
 def test_monitoring_ports_are_the_documented_ones(services: dict) -> None:
+    assert "127.0.0.1:5432:5432" in [str(p) for p in services["postgres"]["ports"]]
+    assert "127.0.0.1:6379:6379" in [str(p) for p in services["redis"]["ports"]]
     assert "127.0.0.1:9090:9090" in [str(p) for p in services["prometheus"]["ports"]]
     assert "127.0.0.1:3001:3000" in [str(p) for p in services["grafana"]["ports"]]
+
+
+def test_datastore_host_port_overrides_keep_container_ports_fixed() -> None:
+    services = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))["services"]
+    assert services["postgres"]["ports"] == [
+        "127.0.0.1:${SOCOPILOT_POSTGRES_HOST_PORT:-5432}:5432"
+    ]
+    assert services["redis"]["ports"] == [
+        "127.0.0.1:${SOCOPILOT_REDIS_HOST_PORT:-6379}:6379"
+    ]
 
 
 def test_no_external_network_is_declared(compose_model: dict) -> None:
@@ -1010,7 +1043,7 @@ def smoke_module():
     return module
 
 
-def _smoke_instance(smoke_module, compose_model: dict):
+def _smoke_instance(smoke_module, compose_model: dict, argv: list[str] | None = None):
     """Build the smoke test from the REAL argument parser.
 
     Hand-building a namespace hides attribute-name mismatches between the
@@ -1019,7 +1052,7 @@ def _smoke_instance(smoke_module, compose_model: dict):
     reads a different name raises an AttributeError at runtime and never in
     a test that supplies the namespace by hand.
     """
-    args = smoke_module.build_parser().parse_args([])
+    args = smoke_module.build_parser().parse_args(argv or [])
     instance = smoke_module.MonitoringSmokeTest(args)
     instance.compose_model = compose_model
     instance.services = compose_model.get("services") or {}
@@ -1037,6 +1070,8 @@ def test_smoke_script_accepts_the_real_argument_namespace(smoke_module) -> None:
         ("--compose-file", "compose_file"),
         ("--env-file", "env_file"),
         ("--project", "project"),
+        ("--project-name", "project_name"),
+        ("--skip-api-build", "skip_api_build"),
         ("--timeout", "timeout"),
         ("--keep", "keep"),
     ):
@@ -1059,6 +1094,201 @@ def test_smoke_script_has_no_grafana_env_override(smoke_module) -> None:
         "--grafana-env override would let them diverge from the container"
     )
     assert "--grafana-env" not in SMOKE_SCRIPT.read_text(encoding="utf-8")
+
+
+def test_smoke_script_defaults_grafana_host_port_to_3001(
+    smoke_module, monkeypatch
+) -> None:
+    monkeypatch.delenv("SOCOPILOT_POSTGRES_HOST_PORT", raising=False)
+    monkeypatch.delenv("SOCOPILOT_REDIS_HOST_PORT", raising=False)
+    monkeypatch.delenv("SOCOPILOT_GRAFANA_HOST_PORT", raising=False)
+
+    instance = _smoke_instance(smoke_module, {"services": {}})
+
+    assert instance.postgres_host_port == 5432
+    assert instance.redis_host_port == 6379
+    assert instance.api_base == "http://127.0.0.1:8000"
+    assert instance.prometheus_base == "http://127.0.0.1:9090"
+    assert instance.grafana_host_port == 3001
+    assert instance.grafana_base == "http://127.0.0.1:3001"
+    assert instance.expected_ports == {5432, 6379, 8000, 9090, 3001}
+
+
+def test_smoke_script_uses_shared_grafana_host_port_override(
+    smoke_module, compose_model, monkeypatch
+) -> None:
+    monkeypatch.delenv("SOCOPILOT_POSTGRES_HOST_PORT", raising=False)
+    monkeypatch.delenv("SOCOPILOT_REDIS_HOST_PORT", raising=False)
+    monkeypatch.setenv("SOCOPILOT_GRAFANA_HOST_PORT", "3002")
+    instance = _smoke_instance(smoke_module, compose_model)
+
+    assert instance.grafana_host_port == 3002
+    assert instance.grafana_base == "http://127.0.0.1:3002"
+    assert instance.expected_ports == {5432, 6379, 8000, 9090, 3002}
+
+    rendered = {
+        "services": {
+            "api": {"ports": [{"published": "8000"}]},
+            "postgres": {"ports": [{"published": "5432"}]},
+            "redis": {"ports": [{"published": "6379"}]},
+            "prometheus": {"ports": [{"published": "9090"}]},
+            "grafana": {"ports": [{"published": "3002"}]},
+        }
+    }
+    instance.services = rendered["services"]
+    assert instance.published_ports() == instance.expected_ports
+
+    grafana_mapping = yaml.safe_load(
+        COMPOSE_FILE.read_text(encoding="utf-8")
+    )["services"]["grafana"]["ports"][0]
+    variable = "${SOCOPILOT_GRAFANA_HOST_PORT:-3001}"
+    assert grafana_mapping == f"127.0.0.1:{variable}:3000"
+    assert smoke_module.GRAFANA_HOST_PORT_ENV in grafana_mapping
+    assert (
+        grafana_mapping.replace(variable, os.environ["SOCOPILOT_GRAFANA_HOST_PORT"])
+        == "127.0.0.1:3002:3000"
+    )
+
+
+def test_smoke_script_uses_postgres_host_port_override(
+    smoke_module, compose_model, monkeypatch
+) -> None:
+    monkeypatch.setenv("SOCOPILOT_POSTGRES_HOST_PORT", "55432")
+    monkeypatch.delenv("SOCOPILOT_REDIS_HOST_PORT", raising=False)
+    monkeypatch.delenv("SOCOPILOT_GRAFANA_HOST_PORT", raising=False)
+    instance = _smoke_instance(smoke_module, compose_model)
+
+    assert instance.postgres_host_port == 55432
+    assert instance.expected_ports == {55432, 6379, 8000, 9090, 3001}
+    instance.services = {
+        **instance.services,
+        "postgres": {
+            **instance.services["postgres"],
+            "ports": [{"published": "55432", "target": 5432}],
+        },
+    }
+    assert instance.published_ports() == instance.expected_ports
+
+    compose = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
+    mapping = compose["services"]["postgres"]["ports"][0]
+    assert mapping == "127.0.0.1:${SOCOPILOT_POSTGRES_HOST_PORT:-5432}:5432"
+    assert mapping.replace(
+        "${SOCOPILOT_POSTGRES_HOST_PORT:-5432}",
+        os.environ["SOCOPILOT_POSTGRES_HOST_PORT"],
+    ) == "127.0.0.1:55432:5432"
+
+
+def test_smoke_script_uses_redis_host_port_override(
+    smoke_module, compose_model, monkeypatch
+) -> None:
+    monkeypatch.delenv("SOCOPILOT_POSTGRES_HOST_PORT", raising=False)
+    monkeypatch.setenv("SOCOPILOT_REDIS_HOST_PORT", "16379")
+    monkeypatch.delenv("SOCOPILOT_GRAFANA_HOST_PORT", raising=False)
+    instance = _smoke_instance(smoke_module, compose_model)
+
+    assert instance.redis_host_port == 16379
+    assert instance.expected_ports == {5432, 16379, 8000, 9090, 3001}
+    instance.services = {
+        **instance.services,
+        "redis": {
+            **instance.services["redis"],
+            "ports": [{"published": "16379", "target": 6379}],
+        },
+    }
+    assert instance.published_ports() == instance.expected_ports
+
+    compose = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
+    mapping = compose["services"]["redis"]["ports"][0]
+    assert mapping == "127.0.0.1:${SOCOPILOT_REDIS_HOST_PORT:-6379}:6379"
+    assert mapping.replace(
+        "${SOCOPILOT_REDIS_HOST_PORT:-6379}",
+        os.environ["SOCOPILOT_REDIS_HOST_PORT"],
+    ) == "127.0.0.1:16379:6379"
+
+
+def test_smoke_script_uses_one_base_for_all_grafana_requests(
+    smoke_module, monkeypatch
+) -> None:
+    monkeypatch.setenv("SOCOPILOT_GRAFANA_HOST_PORT", "3002")
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.grafana_auth = ("admin", "test-password")
+    requested_urls = []
+
+    def fake_poll_http(url, *args, **kwargs):
+        requested_urls.append(url)
+        return 200, "{}"
+
+    def fake_http_get(url, **kwargs):
+        requested_urls.append(url)
+        if "/api/datasources/uid/" in url:
+            return 200, '{"url":"http://prometheus:9090"}'
+        if "/api/dashboards/uid/" in url:
+            return 200, "{}"
+        return 200, '{"status":"success"}'
+
+    monkeypatch.setattr(instance, "poll_http", fake_poll_http)
+    monkeypatch.setattr(instance, "dashboard_expressions", lambda: ["up"])
+    monkeypatch.setattr(smoke_module, "http_get", fake_http_get)
+
+    instance.step_grafana()
+
+    assert len(requested_urls) == 5
+    assert all(url.startswith(f"{instance.grafana_base}/") for url in requested_urls)
+    assert any(url.endswith("/api/health") for url in requested_urls)
+    assert any("/api/datasources/uid/" in url for url in requested_urls)
+    assert sum("/api/dashboards/uid/" in url for url in requested_urls) == 2
+    assert any("/api/datasources/proxy/uid/" in url for url in requested_urls)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["", "not-a-port", "0", "65536", "٣"],
+)
+def test_smoke_script_rejects_invalid_grafana_host_port_before_docker(
+    smoke_module, monkeypatch, capsys, value
+) -> None:
+    monkeypatch.setenv("SOCOPILOT_GRAFANA_HOST_PORT", value)
+    monkeypatch.setattr(
+        smoke_module,
+        "run",
+        lambda *args, **kwargs: pytest.fail("Docker command ran before port validation"),
+    )
+    monkeypatch.setattr(
+        smoke_module.shutil,
+        "which",
+        lambda *_: pytest.fail("Docker lookup ran before port validation"),
+    )
+
+    assert smoke_module.main([]) == 2
+    assert "SOCOPILOT_GRAFANA_HOST_PORT" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("environment_name", "value"),
+    [
+        ("SOCOPILOT_POSTGRES_HOST_PORT", "invalid"),
+        ("SOCOPILOT_POSTGRES_HOST_PORT", "0"),
+        ("SOCOPILOT_REDIS_HOST_PORT", "65536"),
+        ("SOCOPILOT_REDIS_HOST_PORT", "٣"),
+    ],
+)
+def test_smoke_script_rejects_invalid_datastore_ports_before_docker(
+    smoke_module, monkeypatch, capsys, environment_name: str, value: str
+) -> None:
+    monkeypatch.setenv(environment_name, value)
+    monkeypatch.setattr(
+        smoke_module,
+        "run",
+        lambda *args, **kwargs: pytest.fail("Docker command ran before port validation"),
+    )
+    monkeypatch.setattr(
+        smoke_module.shutil,
+        "which",
+        lambda *_: pytest.fail("Docker lookup ran before port validation"),
+    )
+
+    assert smoke_module.main([]) == 2
+    assert environment_name in capsys.readouterr().err
 
 
 def test_smoke_script_reads_the_host_port_from_a_rendered_compose_object(
@@ -1206,7 +1436,7 @@ def test_smoke_script_accepts_the_real_topology(smoke_module, compose_model: dic
 
 def test_smoke_script_computes_the_expected_ports(smoke_module, compose_model: dict) -> None:
     instance = _smoke_instance(smoke_module, compose_model)
-    assert instance.published_ports() == {5432, 6379, 8000, 9090, 3001}
+    assert instance.published_ports() == instance.expected_ports
 
 
 def test_smoke_script_reads_the_ports_of_a_rendered_compose_model(
@@ -1243,7 +1473,7 @@ def test_smoke_script_reads_the_ports_of_a_rendered_compose_model(
         rendered["services"][name] = {"ports": ports}
 
     instance = _smoke_instance(smoke_module, rendered)
-    assert instance.published_ports() == {5432, 6379, 8000, 9090, 3001}
+    assert instance.published_ports() == instance.expected_ports
 
 
 def test_smoke_script_reads_the_dashboard_expressions(smoke_module) -> None:
@@ -1257,6 +1487,175 @@ def test_smoke_script_generates_a_unique_project_name(smoke_module, compose_mode
     second = _smoke_instance(smoke_module, compose_model)
     assert first.project.startswith("socopilot-d1-smoke-")
     assert first.project != second.project
+
+
+def test_smoke_script_accepts_an_exact_project_name(smoke_module, compose_model: dict) -> None:
+    instance = _smoke_instance(
+        smoke_module,
+        compose_model,
+        ["--project-name", "socopilot-d1-api-build-20261217"],
+    )
+    assert instance.project == "socopilot-d1-api-build-20261217"
+    assert instance.api_image == "socopilot-d1-api-build-20261217-api:latest"
+    assert instance.compose_cmd("config")[:4] == [
+        "docker",
+        "compose",
+        "--project-name",
+        "socopilot-d1-api-build-20261217",
+    ]
+
+
+def test_smoke_script_rejects_conflicting_project_options(smoke_module) -> None:
+    with pytest.raises(SystemExit):
+        smoke_module.build_parser().parse_args(
+            ["--project", "prefix", "--project-name", "exact"]
+        )
+
+
+@pytest.mark.parametrize(
+    ("command_kind", "conflict"),
+    [("ps", "existing-container"), ("network", "existing-network"), ("volume", "existing-volume")],
+)
+def test_smoke_script_rejects_an_existing_selected_project(
+    smoke_module, monkeypatch, command_kind: str, conflict: str
+) -> None:
+    instance = _smoke_instance(
+        smoke_module,
+        {"services": {}},
+        ["--project-name", "prebuilt-project"],
+    )
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        matches = command_kind == "ps" and argv[1] == "ps"
+        matches = matches or (
+            command_kind == "network" and argv[1:3] == ["network", "ls"]
+        )
+        matches = matches or (
+            command_kind == "volume" and argv[1:3] == ["volume", "ls"]
+        )
+        return smoke_module.CommandResult(argv, 0, conflict if matches else "", "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    with pytest.raises(smoke_module.SmokeFailure, match="already exists"):
+        instance.step_project_ownership(smoke_module.Deadline(30, "preflight"))
+    assert all(
+        "label=com.docker.compose.project=prebuilt-project" in call for call in calls
+    )
+
+
+def test_smoke_script_skip_build_verifies_the_project_derived_image(
+    smoke_module, monkeypatch
+) -> None:
+    instance = _smoke_instance(
+        smoke_module,
+        {"services": {}},
+        ["--project-name", "prebuilt-project", "--skip-api-build"],
+    )
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        return smoke_module.CommandResult(argv, 0, "sha256:image-id\n", "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+    instance.step_prebuilt_api_image(smoke_module.Deadline(30, "preflight"))
+    assert calls == [
+        [
+            "docker",
+            "image",
+            "inspect",
+            "--format",
+            "{{.Id}}",
+            "prebuilt-project-api:latest",
+        ]
+    ]
+
+
+def test_smoke_script_fails_closed_when_prebuilt_image_is_missing(
+    smoke_module, monkeypatch
+) -> None:
+    instance = _smoke_instance(
+        smoke_module,
+        {"services": {}},
+        ["--project-name", "missing-project", "--skip-api-build"],
+    )
+    monkeypatch.setattr(
+        smoke_module,
+        "run",
+        lambda argv, **kwargs: smoke_module.CommandResult(argv, 1, "", "not found"),
+    )
+
+    with pytest.raises(smoke_module.SmokeFailure, match="local API image"):
+        instance.step_prebuilt_api_image(smoke_module.Deadline(30, "preflight"))
+
+
+def test_smoke_script_skip_build_does_not_invoke_api_build(
+    smoke_module, monkeypatch
+) -> None:
+    instance = _smoke_instance(
+        smoke_module, {"services": {}}, ["--skip-api-build"]
+    )
+    monkeypatch.setattr(instance, "step_preflight", lambda: None)
+    monkeypatch.setattr(instance, "step_pull_images", lambda deadline: None)
+    monkeypatch.setattr(
+        instance,
+        "step_build_api",
+        lambda deadline: pytest.fail("API build ran in reuse mode"),
+    )
+    for name in (
+        "step_start",
+        "step_wait_healthy",
+        "step_datastores",
+        "step_api",
+        "step_prometheus",
+        "step_http_metric_has_data",
+        "step_grafana",
+    ):
+        monkeypatch.setattr(instance, name, lambda: None)
+    monkeypatch.setattr(instance, "step_container_inventory", lambda deadline: None)
+
+    instance.run_all()
+
+
+def test_smoke_script_startup_never_builds_or_pulls(
+    smoke_module, monkeypatch
+) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    calls = []
+    monkeypatch.setattr(
+        instance,
+        "compose",
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+    monkeypatch.setattr(instance, "step_container_inventory", lambda deadline: None)
+
+    instance.step_start()
+
+    args, kwargs = calls[0]
+    assert args == ("up", "--no-build", "--pull", "never", "-d", "api", "prometheus", "grafana")
+    assert kwargs["profiles"] == (smoke_module.MONITORING_PROFILE,)
+    assert instance.owns_project is True
+
+
+def test_smoke_script_cleanup_remains_scoped_to_the_selected_project(
+    smoke_module, monkeypatch
+) -> None:
+    instance = _smoke_instance(
+        smoke_module, {"services": {}}, ["--project-name", "cleanup-project"]
+    )
+    instance.owns_project = True
+    calls = _fake_docker(monkeypatch, smoke_module)
+
+    torn_down, _ = instance.cleanup()
+
+    assert torn_down is True
+    down = next(call for call in calls if "down" in call)
+    assert down[down.index("--project-name") + 1] == "cleanup-project"
+    assert "--remove-orphans" in down
+    assert "--volumes" not in down
 
 
 def test_smoke_script_never_deletes_a_volume(smoke_module) -> None:
@@ -1534,7 +1933,7 @@ def test_smoke_script_rejects_a_success_that_arrives_after_the_deadline(
 
     with pytest.raises(smoke_module.SmokeFailure) as excinfo:
         instance.poll_http(
-            "http://127.0.0.1:3001/api/health",
+            f"{instance.grafana_base}/api/health",
             deadline,
             stage="grafana",
             accept=lambda code, text: code == 200,
@@ -1559,7 +1958,7 @@ def test_smoke_script_keeps_the_last_response_for_diagnostics(smoke_module, monk
 
     with pytest.raises(smoke_module.SmokeFailure) as excinfo:
         instance.poll_http(
-            "http://127.0.0.1:3001/api/health",
+            f"{instance.grafana_base}/api/health",
             deadline,
             stage="grafana",
             accept=lambda code, text: code == 200,
@@ -3857,3 +4256,378 @@ def test_a_container_inventory_inside_the_deadline_is_accepted(
         assert f"'{service}'" in message, (
             f"the evidence has to name the service '{service}': {message!r}"
         )
+
+
+def test_smoke_run_invalid_utf8_stdout(smoke_module) -> None:
+    result = smoke_module.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.buffer.write(b'\\xff')",
+        ]
+    )
+
+    assert result.returncode == 0
+    assert result.stdout == "\ufffd"
+
+
+def test_smoke_run_invalid_utf8_stderr(smoke_module) -> None:
+    result = smoke_module.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.buffer.write(b'\\xff')",
+        ]
+    )
+
+    assert result.returncode == 0
+    assert result.stderr == "\ufffd"
+
+
+def test_smoke_run_python_timeout(smoke_module, monkeypatch) -> None:
+    timeout = 0.25
+
+    def fake_subprocess_run(argv, **kwargs):
+        assert kwargs["timeout"] == timeout
+        raise subprocess.TimeoutExpired(
+            argv, timeout, output=b"partial out \xff", stderr=b"partial err \xff"
+        )
+
+    monkeypatch.setattr(smoke_module.subprocess, "run", fake_subprocess_run)
+
+    result = smoke_module.run([sys.executable, "-c", "wait"], timeout=timeout)
+
+    assert result.returncode == 124
+    assert result.timed_out is True
+    assert result.timeout_seconds == timeout
+    assert result.stdout == "partial out \ufffd"
+    assert result.stderr == "partial err \ufffd"
+
+
+def test_smoke_run_child_exit_124(smoke_module, monkeypatch) -> None:
+    def fake_subprocess_run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 124, stdout="", stderr="child exit")
+
+    monkeypatch.setattr(smoke_module.subprocess, "run", fake_subprocess_run)
+
+    result = smoke_module.run([sys.executable, "-c", "exit 124"])
+
+    assert result.returncode == 124
+    assert result.timed_out is False
+    assert result.timeout_seconds is None
+
+
+def test_smoke_run_missing_executable(smoke_module, monkeypatch) -> None:
+    def fake_subprocess_run(argv, **kwargs):
+        raise FileNotFoundError("executable not found")
+
+    monkeypatch.setattr(smoke_module.subprocess, "run", fake_subprocess_run)
+
+    result = smoke_module.run(["missing-executable-for-test"])
+
+    assert result.returncode == 127
+    assert result.timed_out is False
+    assert "executable not found" in result.stderr
+
+
+def test_smoke_failure_detail_has_timeout_metadata(smoke_module, monkeypatch) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    timeout = 0.25
+
+    def fake_run(argv, **kwargs):
+        return smoke_module.CommandResult(
+            argv, 124, "", "", timed_out=True, timeout_seconds=timeout
+        )
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+        instance.compose("pull", "postgres", timeout=timeout, stage="pull")
+
+    assert excinfo.value.detail["timed_out"] is True
+    assert excinfo.value.detail["timeout_seconds"] == timeout
+
+
+def test_smoke_run_all_orders_the_phases_and_checks(smoke_module, monkeypatch) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    calls: list[str] = []
+    methods = (
+        ("step_preflight", "preflight"),
+        ("step_pull_images", "pull"),
+        ("step_build_api", "build"),
+        ("step_start", "start"),
+        ("step_wait_healthy", "wait"),
+        ("step_datastores", "datastores"),
+        ("step_api", "api"),
+        ("step_prometheus", "prometheus"),
+        ("step_http_metric_has_data", "http_metric"),
+        ("step_grafana", "grafana"),
+        ("step_container_inventory", "inventory"),
+    )
+
+    for method_name, call_name in methods:
+        def fake_step(self, *args, _call_name=call_name):
+            calls.append(_call_name)
+
+        monkeypatch.setattr(smoke_module.MonitoringSmokeTest, method_name, fake_step)
+
+    instance.run_all()
+
+    assert calls == [
+        "preflight",
+        "pull",
+        "build",
+        "start",
+        "wait",
+        "datastores",
+        "api",
+        "prometheus",
+        "http_metric",
+        "grafana",
+        "inventory",
+    ]
+
+
+def test_smoke_pull_uses_the_monitoring_profile_and_exact_images(
+    smoke_module, monkeypatch
+) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        return smoke_module.CommandResult(argv, 0, "", "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    instance.step_pull_images(smoke_module.Deadline(30.0, "pull"))
+
+    assert len(calls) == 1
+    argv = calls[0]
+    assert argv[argv.index("pull") + 1 :] == [
+        "postgres",
+        "redis",
+        "prometheus",
+        "grafana",
+    ]
+    assert [
+        argv[index + 1]
+        for index, value in enumerate(argv[:-1])
+        if value == "--profile"
+    ] == ["monitoring"]
+
+
+def test_smoke_build_builds_only_api_without_build_overrides(
+    smoke_module, monkeypatch
+) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        return smoke_module.CommandResult(argv, 0, "", "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    instance.step_build_api(smoke_module.Deadline(30.0, "build"))
+
+    assert len(calls) == 1
+    argv = calls[0]
+    assert argv[argv.index("build") + 1 :] == ["api"]
+    assert "--no-cache" not in argv
+    assert "--pull" not in argv
+
+
+def test_smoke_start_uses_no_build_never_pull_and_expected_services(
+    smoke_module, monkeypatch
+) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        stdout = VALID_INVENTORY if argv[:2] == ["docker", "ps"] else ""
+        return smoke_module.CommandResult(argv, 0, stdout, "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    instance.step_start()
+
+    compose_calls = [argv for argv in calls if argv[:2] == ["docker", "compose"]]
+    assert len(compose_calls) == 1
+    argv = compose_calls[0]
+    assert argv[argv.index("up") :] == [
+        "up",
+        "--no-build",
+        "--pull",
+        "never",
+        "-d",
+        "api",
+        "prometheus",
+        "grafana",
+    ]
+    assert [
+        argv[index + 1]
+        for index, value in enumerate(argv[:-1])
+        if value == "--profile"
+    ] == ["monitoring"]
+
+
+def test_smoke_phases_share_compose_configuration_and_api_build_is_core_only(
+    smoke_module, compose_model, monkeypatch
+) -> None:
+    instance = _smoke_instance(smoke_module, compose_model)
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        stdout = VALID_INVENTORY if argv[:2] == ["docker", "ps"] else ""
+        return smoke_module.CommandResult(argv, 0, stdout, "")
+
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+
+    instance.step_pull_images(smoke_module.Deadline(30.0, "pull"))
+    instance.step_build_api(smoke_module.Deadline(30.0, "build"))
+    instance.step_start()
+
+    compose_calls = [argv for argv in calls if argv[:2] == ["docker", "compose"]]
+    assert len(compose_calls) == 3
+    for argv in compose_calls:
+        assert argv[argv.index("--project-name") + 1] == instance.project
+        assert argv[argv.index("--env-file") + 1] == str(instance.env_file)
+        assert argv[argv.index("-f") + 1] == str(instance.compose_file)
+
+    profile_sets = {
+        argv[argv.index("pull")]: [
+            argv[index + 1]
+            for index, value in enumerate(argv[:-1])
+            if value == "--profile"
+        ]
+        for argv in compose_calls
+        if "pull" in argv
+    }
+    assert profile_sets == {"pull": ["monitoring"]}
+    start_call = next(argv for argv in compose_calls if "up" in argv)
+    assert [
+        start_call[index + 1]
+        for index, value in enumerate(start_call[:-1])
+        if value == "--profile"
+    ] == ["monitoring"]
+
+    services = compose_model["services"]
+    assert depends_on(services["api"]) == {"postgres", "redis"}
+    assert all(not services[name].get("profiles") for name in ("postgres", "redis"))
+
+
+def test_smoke_cleanup_for_owned_project_preserves_volumes(
+    smoke_module, monkeypatch
+) -> None:
+    calls = _fake_docker(monkeypatch, smoke_module)
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.owns_project = True
+
+    torn_down, _ = instance.cleanup()
+
+    down_calls = [argv for argv in calls if "down" in argv]
+    assert torn_down is True
+    assert len(down_calls) == 1
+    assert "--volumes" not in down_calls[0]
+    assert "-v" not in down_calls[0]
+
+
+def test_explicit_api_image_is_independent_of_runtime_project(smoke_module) -> None:
+    instance = _smoke_instance(
+        smoke_module,
+        {"services": {}},
+        ["--api-image", "registry.example/socopilot/api:verified", "--skip-api-build"],
+    )
+    assert instance.project != "registry.example/socopilot/api:verified"
+    assert instance.api_image == "registry.example/socopilot/api:verified"
+    assert instance.compose_env["SOCOPILOT_API_IMAGE"] == instance.api_image
+
+
+def test_cleanup_never_removes_named_volumes(smoke_module, monkeypatch) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}}, ["--project-name", "owned"])
+    instance.owns_project = True
+    calls = _fake_docker(monkeypatch, smoke_module)
+    instance.cleanup()
+    down = next(call for call in calls if "down" in call)
+    assert "--volumes" not in down and "-v" not in down
+    assert down[down.index("--project-name") + 1] == "owned"
+
+
+def test_compose_host_ports_are_authoritative(smoke_module) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.services = {
+        "postgres": {"ports": [{"published": "55432", "target": 5432}]},
+        "redis": {"ports": [{"published": "16379", "target": 6379}]},
+        "grafana": {"ports": [{"published": "3302", "target": 3000}]},
+    }
+    ports = instance.service_host_ports()
+    assert ports == {"postgres": 55432, "redis": 16379, "grafana": 3302}
+    instance.grafana_host_port = ports["grafana"]
+    instance.grafana_base = smoke_module.GRAFANA_BASE.format(port=ports["grafana"])
+    assert instance.grafana_base.endswith(":3302")
+    assert "postgres:5432" in "postgresql+asyncpg://socopilot:socopilot_dev@postgres:5432/socopilot"
+    assert "redis:6379" in "redis://redis:6379/0"
+
+
+def test_api_image_override_is_injected_into_compose_commands(smoke_module, monkeypatch) -> None:
+    instance = _smoke_instance(
+        smoke_module,
+        {"services": {}},
+        ["--api-image", "example/api:stable"],
+    )
+    seen = {}
+    def fake_run(argv, **kwargs):
+        seen.update(kwargs)
+        return smoke_module.CommandResult(argv, 0, "ok", "")
+    monkeypatch.setattr(smoke_module, "run", fake_run)
+    instance.compose("config", check=False)
+    assert seen["env"]["SOCOPILOT_API_IMAGE"] == "example/api:stable"
+
+
+@pytest.mark.parametrize(
+    ("ports", "services", "port"),
+    [
+        ({"PostgreSQL": 5432, "Redis": 5432, "API": 8000,
+          "Prometheus": 9090, "Grafana": 3001}, ("PostgreSQL", "Redis"), 5432),
+        ({"PostgreSQL": 8000, "Redis": 6379, "API": 8000,
+          "Prometheus": 9090, "Grafana": 3001}, ("PostgreSQL", "API"), 8000),
+        ({"PostgreSQL": 9090, "Redis": 6379, "API": 8000,
+          "Prometheus": 9090, "Grafana": 3001}, ("PostgreSQL", "Prometheus"), 9090),
+    ],
+)
+def test_host_port_collisions_fail_preflight_before_runtime_phases(
+    smoke_module, monkeypatch, ports, services, port
+) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    later_phases = []
+
+    def preflight_with_collision():
+        instance.validate_distinct_host_ports(ports)
+
+    monkeypatch.setattr(instance, "step_preflight", preflight_with_collision)
+    for stage in ("step_pull_images", "step_build_api", "step_start"):
+        monkeypatch.setattr(
+            instance,
+            stage,
+            lambda *args, stage=stage: later_phases.append(stage),
+        )
+
+    with pytest.raises(smoke_module.SmokeFailure) as caught:
+        instance.run_all()
+
+    failure = caught.value
+    assert failure.stage == "preflight"
+    assert str(port) in failure.message
+    assert all(service in failure.message for service in services)
+    assert later_phases == []
+
+
+def test_distinct_host_port_overrides_pass_validation(smoke_module) -> None:
+    instance = _smoke_instance(smoke_module, {"services": {}})
+    instance.validate_distinct_host_ports(
+        {"PostgreSQL": 55432, "Redis": 16379, "API": 8000,
+         "Prometheus": 9090, "Grafana": 3302}
+    )

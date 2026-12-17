@@ -1,0 +1,1517 @@
+diff --git a/backend/requirements.txt b/backend/requirements.txt
+index 7e90c59..c671eae 100644
+--- a/backend/requirements.txt
++++ b/backend/requirements.txt
+@@ -21,7 +21,6 @@ uvicorn[standard]>=0.32.0
+ sqlalchemy[asyncio]>=2.0.36
+ asyncpg>=0.30.0
+ pgvector
+-sentence-transformers
+ pytest>=8.0.0
+ pytest-asyncio>=0.24.0
+ anyio>=4.0.0
+diff --git a/docker/docker-compose.yml b/docker/docker-compose.yml
+index c53b9c6..f89e484 100644
+--- a/docker/docker-compose.yml
++++ b/docker/docker-compose.yml
+@@ -45,7 +45,7 @@ services:
+   postgres:
+     image: pgvector/pgvector:pg16
+     ports:
+-    - 127.0.0.1:5432:5432
++    - "127.0.0.1:${SOCOPILOT_POSTGRES_HOST_PORT:-5432}:5432"
+     environment:
+       POSTGRES_USER: socopilot
+       POSTGRES_PASSWORD: socopilot_dev
+@@ -65,7 +65,7 @@ services:
+   redis:
+     image: redis:alpine
+     ports:
+-    - 127.0.0.1:6379:6379
++    - "127.0.0.1:${SOCOPILOT_REDIS_HOST_PORT:-6379}:6379"
+     command: redis-server --appendonly yes
+     healthcheck:
+       test:
+@@ -122,6 +122,7 @@ services:
+     restart: "no"
+ 
+   api:
++    image: ${SOCOPILOT_API_IMAGE:-socopilot-api:latest}
+     build:
+       context: ..
+       dockerfile: docker/images/api.Dockerfile
+@@ -433,7 +434,7 @@ services:
+     - path: ./grafana.env
+       required: false
+     ports:
+-    - 127.0.0.1:3001:3000
++    - "127.0.0.1:${SOCOPILOT_GRAFANA_HOST_PORT:-3001}:3000"
+     volumes:
+     - grafana_data:/var/lib/grafana
+     # The provisioning tree carries the datasources, the dashboard provider
+diff --git a/scripts/smoke_monitoring.py b/scripts/smoke_monitoring.py
+index 8b88dab..2deaad1 100755
+--- a/scripts/smoke_monitoring.py
++++ b/scripts/smoke_monitoring.py
+@@ -74,15 +74,20 @@ FORBIDDEN_SERVICES = {
+     "opensearch",
+ }
+ 
+-# Host ports the core monitoring topology is expected to publish.
+-EXPECTED_PORTS = {5432, 6379, 8000, 9090, 3001}
++# Fixed host ports the core monitoring topology is expected to publish.
++API_HOST_PORT = 8000
++PROMETHEUS_HOST_PORT = 9090
+ 
+ DASHBOARD_UIDS = ("socopilot-overview", "socopilot-phase2")
+ DATASOURCE_UID = "socopilot-prometheus"
+ 
+-API_BASE = "http://127.0.0.1:8000"
+-PROMETHEUS_BASE = "http://127.0.0.1:9090"
+-GRAFANA_BASE = "http://127.0.0.1:3001"
++GRAFANA_BASE = "http://127.0.0.1:{port}"
++POSTGRES_HOST_PORT_ENV = "SOCOPILOT_POSTGRES_HOST_PORT"
++DEFAULT_POSTGRES_HOST_PORT = 5432
++REDIS_HOST_PORT_ENV = "SOCOPILOT_REDIS_HOST_PORT"
++DEFAULT_REDIS_HOST_PORT = 6379
++GRAFANA_HOST_PORT_ENV = "SOCOPILOT_GRAFANA_HOST_PORT"
++DEFAULT_GRAFANA_HOST_PORT = 3001
+ 
+ # The health and readiness routes the traffic proof is constrained to. The
+ # instrumentator labels the counter with the matched route path, so these
+@@ -113,6 +118,10 @@ HTTP_TIMEOUT_SECONDS = 30.0
+ POLL_INTERVAL_SECONDS = 3.0
+ GRAFANA_POLL_INTERVAL_SECONDS = 3.0
+ 
++# Time budgets for the separated phases (measured in Phase 3-4).
++PULL_TIMEOUT_SECONDS = 300.0
++BUILD_TIMEOUT_SECONDS = 300.0
++
+ 
+ # --------------------------------------------------------------------------
+ # Small helpers
+@@ -215,6 +224,8 @@ class CommandResult:
+     returncode: int
+     stdout: str
+     stderr: str
++    timed_out: bool = False
++    timeout_seconds: float | None = None
+ 
+     @property
+     def output(self) -> str:
+@@ -242,29 +253,32 @@ def run(
+     timeout: float = 120.0,
+     cwd: Path | None = None,
+     input_text: str | None = None,
++    env: dict[str, str] | None = None,
+ ) -> CommandResult:
+     """Run a command and capture its output. Never raises on a non-zero exit."""
+     try:
+         completed = subprocess.run(
+             list(argv),
+             capture_output=True,
+-            text=True,
++            encoding="utf-8",
++            errors="replace",
+             timeout=timeout,
+             cwd=str(cwd) if cwd else None,
+             input=input_text,
++            env=env,
+             check=False,
+         )
+     except FileNotFoundError as exc:
+-        return CommandResult(argv, 127, "", str(exc))
++        return CommandResult(argv, 127, "", str(exc), timed_out=False, timeout_seconds=None)
+     except subprocess.TimeoutExpired as exc:
+-        out = exc.stdout or ""
+-        err = exc.stderr or ""
++        out = exc.stdout if exc.stdout is not None else ""
++        err = exc.stderr if exc.stderr is not None else ""
+         if isinstance(out, bytes):
+-            out = out.decode("utf-8", "replace")
++            out = out.decode("utf-8", errors="replace")
+         if isinstance(err, bytes):
+-            err = err.decode("utf-8", "replace")
+-        return CommandResult(argv, 124, out, f"{err}\n[timeout after {timeout}s]")
+-    return CommandResult(argv, completed.returncode, completed.stdout or "", completed.stderr or "")
++            err = err.decode("utf-8", errors="replace")
++        return CommandResult(argv, 124, out, err, timed_out=True, timeout_seconds=timeout)
++    return CommandResult(argv, completed.returncode, completed.stdout or "", completed.stderr or "", timed_out=False, timeout_seconds=None)
+ 
+ 
+ # The environment keys whose VALUES are credentials. Compose renders them
+@@ -622,6 +636,27 @@ def parse_host_port(mapping: Any) -> int | None:
+     return None
+ 
+ 
++def validate_host_port(value: str, environment_name: str) -> int:
++    """Validate a host port environment setting before any Docker command."""
++    message = (
++        f"{environment_name} must be an ASCII decimal TCP port from 1 to 65535"
++    )
++    if not value or not value.isascii() or not value.isdecimal():
++        raise ValueError(message)
++    normalized = value.lstrip("0") or "0"
++    if len(normalized) > 5:
++        raise ValueError(message)
++    port = int(normalized)
++    if not 1 <= port <= 65535:
++        raise ValueError(message)
++    return port
++
++
++def validate_grafana_host_port(value: str) -> int:
++    """Validate the shared Grafana host port environment setting."""
++    return validate_host_port(value, GRAFANA_HOST_PORT_ENV)
++
++
+ def parse_compose_ps(output: str) -> dict[str, dict[str, str]]:
+     """Parse `docker compose ps --format "{{.Service}}\\t{{.State}}\\t{{.Health}}"`.
+ 
+@@ -663,6 +698,31 @@ def port_is_in_use(port: int, host: str = "127.0.0.1") -> bool:
+ 
+ class MonitoringSmokeTest:
+     def __init__(self, args: argparse.Namespace) -> None:
++        self.postgres_host_port = validate_host_port(
++            os.environ.get(
++                POSTGRES_HOST_PORT_ENV, str(DEFAULT_POSTGRES_HOST_PORT)
++            ),
++            POSTGRES_HOST_PORT_ENV,
++        )
++        self.redis_host_port = validate_host_port(
++            os.environ.get(REDIS_HOST_PORT_ENV, str(DEFAULT_REDIS_HOST_PORT)),
++            REDIS_HOST_PORT_ENV,
++        )
++        self.grafana_host_port = validate_grafana_host_port(
++            os.environ.get(
++                GRAFANA_HOST_PORT_ENV, str(DEFAULT_GRAFANA_HOST_PORT)
++            )
++        )
++        self.api_base = f"http://127.0.0.1:{API_HOST_PORT}"
++        self.prometheus_base = f"http://127.0.0.1:{PROMETHEUS_HOST_PORT}"
++        self.grafana_base = GRAFANA_BASE.format(port=self.grafana_host_port)
++        self.expected_ports = {
++            self.postgres_host_port,
++            self.redis_host_port,
++            API_HOST_PORT,
++            PROMETHEUS_HOST_PORT,
++            self.grafana_host_port,
++        }
+         self.args = args
+         self.repo_root = Path(args.repo_root).resolve()
+         self.compose_file = Path(args.compose_file).resolve()
+@@ -671,13 +731,14 @@ class MonitoringSmokeTest:
+         # attribute this constructor reads has to be produced by the parser
+         # below. Reading a name the parser does not produce raises an
+         # AttributeError before the first stage ran.
+-        # The project name is ALWAYS unique: the requested value is only a
+-        # PREFIX and a per-invocation suffix is appended. Two concurrent
+-        # runs therefore never share a project, and a user-supplied prefix
+-        # can never collide with a development stack.
+-        self.project = (
++        # An explicit project name is reserved for intentional reuse of a
++        # project-derived prebuilt image. Otherwise, each run remains unique.
++        self.project = args.project_name or (
+             f"{args.project or DEFAULT_PROJECT_PREFIX}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+         )
++        self.api_image = args.api_image or f"{self.project}-api:latest"
++        self.compose_env = os.environ.copy()
++        self.compose_env["SOCOPILOT_API_IMAGE"] = self.api_image
+         self.compose_model: dict[str, Any] = {}
+         self.services: dict[str, Any] = {}
+         self.grafana_auth: tuple[str, str] | None = None
+@@ -746,7 +807,7 @@ class MonitoringSmokeTest:
+         stage: str = "",
+     ) -> CommandResult:
+         argv = self.compose_cmd(*args, profiles=profiles)
+-        result = run(argv, timeout=timeout, cwd=self.repo_root)
++        result = run(argv, timeout=timeout, cwd=self.repo_root, env=self.compose_env)
+         if check and result.returncode != 0:
+             # The diagnostic carries the stage, the CATEGORY of the command
+             # and its exit code - and NOT the output of the command.
+@@ -767,6 +828,8 @@ class MonitoringSmokeTest:
+                     "command_category": args[0] if args else "compose",
+                     "exit_code": result.returncode,
+                     "output": SUPPRESSED_OUTPUT_NOTE,
++                    "timed_out": result.timed_out,
++                    "timeout_seconds": result.timeout_seconds,
+                 },
+             )
+         return result
+@@ -872,15 +935,12 @@ class MonitoringSmokeTest:
+         project. That is only safe for a project this run created: applying
+         it to a running development stack would stop and remove it.
+ 
+-        The project name is unique per invocation (the requested value is a
+-        PREFIX and a per-invocation suffix is appended), so two concurrent
+-        runs can never share it. This check is the safety net for the
+-        remaining case: a name that already carries resources.
++        By default, the project name is unique per invocation. An explicit
++        --project-name can intentionally select a fixed name, so this check
++        refuses to touch any containers or networks already carrying it.
+ 
+-        Containers and networks are the resources `down` removes, so their
+-        presence is a hard stop. A volume is NOT a hard stop: the teardown
+-        runs `down` WITHOUT `--volumes`, so a leftover volume is preserved
+-        and can never be removed by this run.
++        Containers, networks, and volumes are all a hard stop. Volumes are
++        retained during cleanup, so reusing a project name would reuse state.
+         """
+         containers = self._project_resources(
+             ["docker", "ps", "-a", "--format", "{{.ID}}"], deadline
+@@ -888,20 +948,44 @@ class MonitoringSmokeTest:
+         networks = self._project_resources(
+             ["docker", "network", "ls", "--format", "{{.Name}}"], deadline
+         )
++        volumes = self._project_resources(
++            ["docker", "volume", "ls", "--format", "{{.Name}}"], deadline
++        )
+ 
+-        if containers or networks:
++        if containers or networks or volumes:
+             self.fail(
+                 "preflight",
+                 f"the Compose project '{self.project}' already exists",
+                 containers=bounded(containers, 500),
+                 networks=bounded(networks, 500),
++                volumes=bounded(volumes, 500),
+                 remedy=(
+                     "The smoke test only creates and removes a project of its own. "
+-                    "Remove that project first, or pass a different --project prefix."
++                    "Remove that project first, or pass a different --project/--project-name."
+                 ),
+             )
+         self.ok(f"the project '{self.project}' does not exist yet")
+ 
++    def step_prebuilt_api_image(self, deadline: Deadline) -> None:
++        """Fail closed unless the selected project's API image is local."""
++        if not self.args.skip_api_build:
++            return
++        self.stage(f"preflight: verifying local API image {self.api_image}")
++        result = run(
++            ["docker", "image", "inspect", "--format", "{{.Id}}", self.api_image],
++            timeout=deadline.budget(COMMAND_TIMEOUT_SECONDS),
++        )
++        if result.returncode != 0 or not result.stdout.strip():
++            self.fail(
++                "preflight",
++                f"the requested local API image '{self.api_image}' is unavailable",
++                remedy=(
++                    "Build the API image with the selected Compose project name, or "
++                    "omit --skip-api-build to let the harness build it."
++                ),
++            )
++        self.ok(f"the local API image '{self.api_image}' is available")
++
+     def _project_resources(self, argv: Sequence[str], deadline: Deadline) -> str:
+         """The resources of this project that carry its Compose label."""
+         result = run(
+@@ -939,6 +1023,7 @@ class MonitoringSmokeTest:
+ 
+         self.step_compose_version(deadline)
+         self.step_project_ownership(deadline)
++        self.step_prebuilt_api_image(deadline)
+ 
+         result = self.compose(
+             "config",
+@@ -963,7 +1048,14 @@ class MonitoringSmokeTest:
+             )
+         self.compose_model = model
+         self.services = model.get("services") or {}
+-        self.ok("Compose configuration renders")
++        resolved_api_image = str((self.services.get("api") or {}).get("image") or "")
++        if resolved_api_image and resolved_api_image != self.api_image:
++            self.fail(
++                "preflight",
++                "the resolved API image does not match the selected image",
++                remedy="Use one --api-image value and ensure Compose interpolation is not overridden.",
++            )
++        self.ok("Compose configuration renders with the selected API image")
+ 
+         # The Grafana credentials are read from the RESOLVED Compose model,
+         # not from a hand-written dotenv parser: Compose owns the quoting,
+@@ -973,12 +1065,26 @@ class MonitoringSmokeTest:
+ 
+         self.step_dependency_graph()
+ 
++        effective_ports = self.service_host_ports()
++        self.postgres_host_port = effective_ports["postgres"]
++        self.redis_host_port = effective_ports["redis"]
++        self.grafana_host_port = effective_ports["grafana"]
++        self.grafana_base = GRAFANA_BASE.format(port=self.grafana_host_port)
++        effective_host_ports = {
++            "PostgreSQL": self.postgres_host_port,
++            "Redis": self.redis_host_port,
++            "API": API_HOST_PORT,
++            "Prometheus": PROMETHEUS_HOST_PORT,
++            "Grafana": self.grafana_host_port,
++        }
++        self.validate_distinct_host_ports(effective_host_ports)
++        self.expected_ports = set(effective_host_ports.values())
+         expected_ports = self.published_ports()
+-        if expected_ports != EXPECTED_PORTS:
++        if expected_ports != self.expected_ports:
+             self.fail(
+                 "preflight",
+                 "the selected topology does not publish the expected host ports",
+-                expected=sorted(EXPECTED_PORTS),
++                expected=sorted(self.expected_ports),
+                 actual=sorted(expected_ports),
+                 remedy="Reconcile docker/docker-compose.yml with the documented topology.",
+             )
+@@ -999,6 +1105,44 @@ class MonitoringSmokeTest:
+ 
+         self.ok(f"Compose project name: {self.project}")
+ 
++    def step_pull_images(self, deadline: Deadline) -> None:
++        """Pull external images needed for the monitoring topology.
++
++        This stage pulls the PostgreSQL, Redis, Prometheus and Grafana images
++        from their registries. The API image is handled separately by the
++        build or local-image verification stages, so it is not included here.
++        """
++        self.stage("pull: external images for postgres, redis, prometheus, grafana")
++        self.compose(
++            "pull",
++            "postgres",
++            "redis",
++            "prometheus",
++            "grafana",
++            profiles=(MONITORING_PROFILE,),
++            timeout=deadline.budget(PULL_TIMEOUT_SECONDS),
++            stage="pull",
++        )
++        deadline.assert_fresh()
++        self.ok("external images pulled")
++
++    def step_build_api(self, deadline: Deadline) -> None:
++        """Build the API image separately.
++
++        This stage builds the API container image from the tracked Dockerfile.
++        No `--no-cache` is used so that existing layers are leveraged when
++        running repetitively.
++        """
++        self.stage("build: API image from Dockerfile")
++        self.compose(
++            "build",
++            "api",
++            timeout=deadline.budget(BUILD_TIMEOUT_SECONDS),
++            stage="build",
++        )
++        deadline.assert_fresh()
++        self.ok("API image built")
++
+     def step_grafana_credentials(self) -> None:
+         """Take the Grafana credentials from the resolved Compose model."""
+         grafana = self.services.get("grafana") or {}
+@@ -1076,6 +1220,42 @@ class MonitoringSmokeTest:
+             )
+         self.ok(f"dependency closure is exactly {sorted(selected)} - no ai, no workers")
+ 
++    def validate_distinct_host_ports(self, ports_by_service: dict[str, int]) -> None:
++        """Reject ambiguous host bindings before any pull/build/start operation."""
++        owners: dict[int, list[str]] = {}
++        for service, port in ports_by_service.items():
++            owners.setdefault(port, []).append(service)
++        conflicts = {
++            str(port): services
++            for port, services in owners.items()
++            if len(services) > 1
++        }
++        if conflicts:
++            summary = "; ".join(
++                f"port {port}: {', '.join(services)}"
++                for port, services in conflicts.items()
++            )
++            self.fail(
++                "preflight",
++                f"host port collision(s): {summary}",
++                conflicts=conflicts,
++                remedy="Configure a distinct host port for each core service.",
++            )
++
++    def service_host_ports(self) -> dict[str, int]:
++        """Return validated host ports from Compose's resolved model."""
++        result: dict[str, int] = {}
++        for service, variable in (("postgres", POSTGRES_HOST_PORT_ENV),
++                                  ("redis", REDIS_HOST_PORT_ENV),
++                                  ("grafana", GRAFANA_HOST_PORT_ENV)):
++            mappings = (self.services.get(service) or {}).get("ports") or []
++            host = next((parse_host_port(item) for item in mappings
++                         if parse_host_port(item) is not None), None)
++            if host is None:
++                self.fail("preflight", f"the {service} host port is unresolved")
++            result[service] = validate_host_port(str(host), variable)
++        return result
++
+     def published_ports(self) -> set[int]:
+         """The host ports published by the selected core topology."""
+         ports: set[int] = set()
+@@ -1099,6 +1279,9 @@ class MonitoringSmokeTest:
+         self.owns_project = True
+         self.compose(
+             "up",
++            "--no-build",
++            "--pull",
++            "never",
+             "-d",
+             *REQUESTED_SERVICES,
+             profiles=(MONITORING_PROFILE,),
+@@ -1106,7 +1289,9 @@ class MonitoringSmokeTest:
+             stage="start",
+         )
+         deadline.assert_fresh()
+-        self.ok(f"docker compose up -d {' '.join(REQUESTED_SERVICES)} accepted")
++        self.ok(
++            f"docker compose up --no-build --pull never -d {' '.join(REQUESTED_SERVICES)} accepted"
++        )
+ 
+         self.step_container_inventory(deadline)
+ 
+@@ -1276,7 +1461,7 @@ class MonitoringSmokeTest:
+         self.stage("API: process liveness, exposition content and honest health")
+ 
+         status, body = self.poll_http(
+-            f"{API_BASE}/metrics",
++            f"{self.api_base}/metrics",
+             deadline,
+             stage="api",
+             accept=lambda code, text: code == 200,
+@@ -1292,7 +1477,7 @@ class MonitoringSmokeTest:
+ 
+         for endpoint in API_PROBE_ROUTES:
+             status, body = http_get(
+-                f"{API_BASE}{endpoint}",
++                f"{self.api_base}{endpoint}",
+                 timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
+                 deadline=deadline,
+             )
+@@ -1369,7 +1554,7 @@ class MonitoringSmokeTest:
+ 
+     def query_prometheus(self, query: str, deadline: Deadline) -> float:
+         """Run an instant query and return the single scalar it produced."""
+-        url = f"{PROMETHEUS_BASE}/api/v1/query?" + urllib.parse.urlencode({"query": query})
++        url = f"{self.prometheus_base}/api/v1/query?" + urllib.parse.urlencode({"query": query})
+         status, body = http_get(
+             url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS), deadline=deadline
+         )
+@@ -1492,7 +1677,7 @@ class MonitoringSmokeTest:
+                     last_response=bounded(json.dumps(last) if last is not None else "", 1500),
+                     remedy="Check the Prometheus container logs and the scrape configuration.",
+                 )
+-            url = f"{PROMETHEUS_BASE}/api/v1/query?" + urllib.parse.urlencode({"query": query})
++            url = f"{self.prometheus_base}/api/v1/query?" + urllib.parse.urlencode({"query": query})
+             status, body = http_get(
+                 url, timeout=deadline.budget(HTTP_TIMEOUT_SECONDS), deadline=deadline
+             )
+@@ -1520,7 +1705,7 @@ class MonitoringSmokeTest:
+         carries the /metrics route can never satisfy the traffic check.
+         """
+         status, body = http_get(
+-            f"{API_BASE}/metrics",
++            f"{self.api_base}/metrics",
+             timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
+             deadline=deadline,
+         )
+@@ -1587,7 +1772,7 @@ class MonitoringSmokeTest:
+         for _ in range(5):
+             for route in routes:
+                 burst_status, _ = http_get(
+-                    f"{API_BASE}{route}",
++                    f"{self.api_base}{route}",
+                     timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
+                     deadline=deadline,
+                 )
+@@ -1750,7 +1935,7 @@ class MonitoringSmokeTest:
+         # Grafana needs a moment after a detached `up`; a single request
+         # right after the startup would fail on a connection refusal.
+         status, body = self.poll_http(
+-            f"{GRAFANA_BASE}/api/health",
++            f"{self.grafana_base}/api/health",
+             deadline,
+             stage="grafana",
+             accept=lambda code, text: code == 200,
+@@ -1759,7 +1944,7 @@ class MonitoringSmokeTest:
+         self.ok("Grafana /api/health returns HTTP 200")
+ 
+         status, body = http_get(
+-            f"{GRAFANA_BASE}/api/datasources/uid/{DATASOURCE_UID}",
++            f"{self.grafana_base}/api/datasources/uid/{DATASOURCE_UID}",
+             timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
+             basic_auth=self.grafana_auth,
+             deadline=deadline,
+@@ -1803,7 +1988,7 @@ class MonitoringSmokeTest:
+ 
+         for uid in DASHBOARD_UIDS:
+             status, body = http_get(
+-                f"{GRAFANA_BASE}/api/dashboards/uid/{uid}",
++                f"{self.grafana_base}/api/dashboards/uid/{uid}",
+                 timeout=deadline.budget(HTTP_TIMEOUT_SECONDS),
+                 basic_auth=self.grafana_auth,
+                 deadline=deadline,
+@@ -1829,7 +2014,7 @@ class MonitoringSmokeTest:
+             )
+         for expression in expressions:
+             url = (
+-                f"{GRAFANA_BASE}/api/datasources/proxy/uid/{DATASOURCE_UID}/api/v1/query?"
++                f"{self.grafana_base}/api/datasources/proxy/uid/{DATASOURCE_UID}/api/v1/query?"
+                 + urllib.parse.urlencode({"query": expression})
+             )
+             status, body = http_get(
+@@ -2010,6 +2195,15 @@ class MonitoringSmokeTest:
+ 
+     def run_all(self) -> None:
+         self.step_preflight()
++        self.step_pull_images(
++            Deadline(self.args.timeout, "pull"),
++        )
++        if self.args.skip_api_build:
++            self.ok(f"reusing the local API image '{self.api_image}' without building")
++        else:
++            self.step_build_api(
++                Deadline(self.args.timeout, "build"),
++            )
+         self.step_start()
+         self.step_wait_healthy()
+         self.step_datastores()
+@@ -2041,7 +2235,8 @@ def build_parser() -> argparse.ArgumentParser:
+         default=str(ROOT_ENV_FILE),
+         help="repository-root environment file used for Compose interpolation",
+     )
+-    parser.add_argument(
++    project_options = parser.add_mutually_exclusive_group()
++    project_options.add_argument(
+         "--project",
+         default="",
+         help=(
+@@ -2050,6 +2245,27 @@ def build_parser() -> argparse.ArgumentParser:
+             "shared with another run or with a development stack."
+         ),
+     )
++    project_options.add_argument(
++        "--project-name",
++        default="",
++        help=(
++            "use this exact Compose project name instead of a generated unique name; "
++            "required to reuse the matching project-derived API image."
++        ),
++    )
++    parser.add_argument(
++        "--api-image",
++        default="",
++        help="explicit API image reference to build/use; independent of the runtime project name",
++    )
++    parser.add_argument(
++        "--skip-api-build",
++        action="store_true",
++        help=(
++            "reuse the selected --api-image (or generated project image) locally; "
++            "fail before startup if it is absent."
++        ),
++    )
+     parser.add_argument(
+         "--timeout",
+         type=validate_timeout,
+@@ -2069,6 +2285,12 @@ def build_parser() -> argparse.ArgumentParser:
+ 
+ def main(argv: Sequence[str] | None = None) -> int:
+     args = build_parser().parse_args(argv)
++    try:
++        test = MonitoringSmokeTest(args)
++    except ValueError as error:
++        print(f"ERROR: {error}", file=sys.stderr)
++        return 2
++
+     if not shutil.which("docker"):
+         print(
+             "ERROR: the `docker` command is not available on this machine.",
+@@ -2076,7 +2298,6 @@ def main(argv: Sequence[str] | None = None) -> int:
+         )
+         return 2
+ 
+-    test = MonitoringSmokeTest(args)
+     exit_code = 0
+     try:
+         test.run_all()
+diff --git a/tests/test_stage_d1_infra.py b/tests/test_stage_d1_infra.py
+index 8a28dcb..33f787b 100644
+--- a/tests/test_stage_d1_infra.py
++++ b/tests/test_stage_d1_infra.py
+@@ -17,6 +17,7 @@ import json
+ import os
+ import re
+ import subprocess
++import sys
+ from pathlib import Path
+ 
+ import pytest
+@@ -83,6 +84,26 @@ APPLICATION_SERVICES = (
+ def compose_model() -> dict:
+     model = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
+     assert isinstance(model, dict), "the Compose file must parse into a mapping"
++    grafana = model["services"]["grafana"]
++    defaults = {
++        "${SOCOPILOT_POSTGRES_HOST_PORT:-5432}": "5432",
++        "${SOCOPILOT_REDIS_HOST_PORT:-6379}": "6379",
++        "${SOCOPILOT_GRAFANA_HOST_PORT:-3001}": "3001",
++    }
++    for service in model["services"].values():
++        service["ports"] = [
++            next(
++                (
++                    mapping.replace(variable, default)
++                    for variable, default in defaults.items()
++                    if variable in mapping
++                ),
++                mapping,
++            )
++            if isinstance(mapping, str)
++            else mapping
++            for mapping in service.get("ports") or []
++        ]
+     return model
+ 
+ 
+@@ -316,10 +337,22 @@ def test_all_published_ports_are_loopback_only(services: dict) -> None:
+ 
+ 
+ def test_monitoring_ports_are_the_documented_ones(services: dict) -> None:
++    assert "127.0.0.1:5432:5432" in [str(p) for p in services["postgres"]["ports"]]
++    assert "127.0.0.1:6379:6379" in [str(p) for p in services["redis"]["ports"]]
+     assert "127.0.0.1:9090:9090" in [str(p) for p in services["prometheus"]["ports"]]
+     assert "127.0.0.1:3001:3000" in [str(p) for p in services["grafana"]["ports"]]
+ 
+ 
++def test_datastore_host_port_overrides_keep_container_ports_fixed() -> None:
++    services = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))["services"]
++    assert services["postgres"]["ports"] == [
++        "127.0.0.1:${SOCOPILOT_POSTGRES_HOST_PORT:-5432}:5432"
++    ]
++    assert services["redis"]["ports"] == [
++        "127.0.0.1:${SOCOPILOT_REDIS_HOST_PORT:-6379}:6379"
++    ]
++
++
+ def test_no_external_network_is_declared(compose_model: dict) -> None:
+     assert "networks" not in compose_model, (
+         "the stack must use the default Compose project network, not an external one"
+@@ -1010,7 +1043,7 @@ def smoke_module():
+     return module
+ 
+ 
+-def _smoke_instance(smoke_module, compose_model: dict):
++def _smoke_instance(smoke_module, compose_model: dict, argv: list[str] | None = None):
+     """Build the smoke test from the REAL argument parser.
+ 
+     Hand-building a namespace hides attribute-name mismatches between the
+@@ -1019,7 +1052,7 @@ def _smoke_instance(smoke_module, compose_model: dict):
+     reads a different name raises an AttributeError at runtime and never in
+     a test that supplies the namespace by hand.
+     """
+-    args = smoke_module.build_parser().parse_args([])
++    args = smoke_module.build_parser().parse_args(argv or [])
+     instance = smoke_module.MonitoringSmokeTest(args)
+     instance.compose_model = compose_model
+     instance.services = compose_model.get("services") or {}
+@@ -1037,6 +1070,8 @@ def test_smoke_script_accepts_the_real_argument_namespace(smoke_module) -> None:
+         ("--compose-file", "compose_file"),
+         ("--env-file", "env_file"),
+         ("--project", "project"),
++        ("--project-name", "project_name"),
++        ("--skip-api-build", "skip_api_build"),
+         ("--timeout", "timeout"),
+         ("--keep", "keep"),
+     ):
+@@ -1061,6 +1096,201 @@ def test_smoke_script_has_no_grafana_env_override(smoke_module) -> None:
+     assert "--grafana-env" not in SMOKE_SCRIPT.read_text(encoding="utf-8")
+ 
+ 
++def test_smoke_script_defaults_grafana_host_port_to_3001(
++    smoke_module, monkeypatch
++) -> None:
++    monkeypatch.delenv("SOCOPILOT_POSTGRES_HOST_PORT", raising=False)
++    monkeypatch.delenv("SOCOPILOT_REDIS_HOST_PORT", raising=False)
++    monkeypatch.delenv("SOCOPILOT_GRAFANA_HOST_PORT", raising=False)
++
++    instance = _smoke_instance(smoke_module, {"services": {}})
++
++    assert instance.postgres_host_port == 5432
++    assert instance.redis_host_port == 6379
++    assert instance.api_base == "http://127.0.0.1:8000"
++    assert instance.prometheus_base == "http://127.0.0.1:9090"
++    assert instance.grafana_host_port == 3001
++    assert instance.grafana_base == "http://127.0.0.1:3001"
++    assert instance.expected_ports == {5432, 6379, 8000, 9090, 3001}
++
++
++def test_smoke_script_uses_shared_grafana_host_port_override(
++    smoke_module, compose_model, monkeypatch
++) -> None:
++    monkeypatch.delenv("SOCOPILOT_POSTGRES_HOST_PORT", raising=False)
++    monkeypatch.delenv("SOCOPILOT_REDIS_HOST_PORT", raising=False)
++    monkeypatch.setenv("SOCOPILOT_GRAFANA_HOST_PORT", "3002")
++    instance = _smoke_instance(smoke_module, compose_model)
++
++    assert instance.grafana_host_port == 3002
++    assert instance.grafana_base == "http://127.0.0.1:3002"
++    assert instance.expected_ports == {5432, 6379, 8000, 9090, 3002}
++
++    rendered = {
++        "services": {
++            "api": {"ports": [{"published": "8000"}]},
++            "postgres": {"ports": [{"published": "5432"}]},
++            "redis": {"ports": [{"published": "6379"}]},
++            "prometheus": {"ports": [{"published": "9090"}]},
++            "grafana": {"ports": [{"published": "3002"}]},
++        }
++    }
++    instance.services = rendered["services"]
++    assert instance.published_ports() == instance.expected_ports
++
++    grafana_mapping = yaml.safe_load(
++        COMPOSE_FILE.read_text(encoding="utf-8")
++    )["services"]["grafana"]["ports"][0]
++    variable = "${SOCOPILOT_GRAFANA_HOST_PORT:-3001}"
++    assert grafana_mapping == f"127.0.0.1:{variable}:3000"
++    assert smoke_module.GRAFANA_HOST_PORT_ENV in grafana_mapping
++    assert (
++        grafana_mapping.replace(variable, os.environ["SOCOPILOT_GRAFANA_HOST_PORT"])
++        == "127.0.0.1:3002:3000"
++    )
++
++
++def test_smoke_script_uses_postgres_host_port_override(
++    smoke_module, compose_model, monkeypatch
++) -> None:
++    monkeypatch.setenv("SOCOPILOT_POSTGRES_HOST_PORT", "55432")
++    monkeypatch.delenv("SOCOPILOT_REDIS_HOST_PORT", raising=False)
++    monkeypatch.delenv("SOCOPILOT_GRAFANA_HOST_PORT", raising=False)
++    instance = _smoke_instance(smoke_module, compose_model)
++
++    assert instance.postgres_host_port == 55432
++    assert instance.expected_ports == {55432, 6379, 8000, 9090, 3001}
++    instance.services = {
++        **instance.services,
++        "postgres": {
++            **instance.services["postgres"],
++            "ports": [{"published": "55432", "target": 5432}],
++        },
++    }
++    assert instance.published_ports() == instance.expected_ports
++
++    compose = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
++    mapping = compose["services"]["postgres"]["ports"][0]
++    assert mapping == "127.0.0.1:${SOCOPILOT_POSTGRES_HOST_PORT:-5432}:5432"
++    assert mapping.replace(
++        "${SOCOPILOT_POSTGRES_HOST_PORT:-5432}",
++        os.environ["SOCOPILOT_POSTGRES_HOST_PORT"],
++    ) == "127.0.0.1:55432:5432"
++
++
++def test_smoke_script_uses_redis_host_port_override(
++    smoke_module, compose_model, monkeypatch
++) -> None:
++    monkeypatch.delenv("SOCOPILOT_POSTGRES_HOST_PORT", raising=False)
++    monkeypatch.setenv("SOCOPILOT_REDIS_HOST_PORT", "16379")
++    monkeypatch.delenv("SOCOPILOT_GRAFANA_HOST_PORT", raising=False)
++    instance = _smoke_instance(smoke_module, compose_model)
++
++    assert instance.redis_host_port == 16379
++    assert instance.expected_ports == {5432, 16379, 8000, 9090, 3001}
++    instance.services = {
++        **instance.services,
++        "redis": {
++            **instance.services["redis"],
++            "ports": [{"published": "16379", "target": 6379}],
++        },
++    }
++    assert instance.published_ports() == instance.expected_ports
++
++    compose = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))
++    mapping = compose["services"]["redis"]["ports"][0]
++    assert mapping == "127.0.0.1:${SOCOPILOT_REDIS_HOST_PORT:-6379}:6379"
++    assert mapping.replace(
++        "${SOCOPILOT_REDIS_HOST_PORT:-6379}",
++        os.environ["SOCOPILOT_REDIS_HOST_PORT"],
++    ) == "127.0.0.1:16379:6379"
++
++
++def test_smoke_script_uses_one_base_for_all_grafana_requests(
++    smoke_module, monkeypatch
++) -> None:
++    monkeypatch.setenv("SOCOPILOT_GRAFANA_HOST_PORT", "3002")
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    instance.grafana_auth = ("admin", "test-password")
++    requested_urls = []
++
++    def fake_poll_http(url, *args, **kwargs):
++        requested_urls.append(url)
++        return 200, "{}"
++
++    def fake_http_get(url, **kwargs):
++        requested_urls.append(url)
++        if "/api/datasources/uid/" in url:
++            return 200, '{"url":"http://prometheus:9090"}'
++        if "/api/dashboards/uid/" in url:
++            return 200, "{}"
++        return 200, '{"status":"success"}'
++
++    monkeypatch.setattr(instance, "poll_http", fake_poll_http)
++    monkeypatch.setattr(instance, "dashboard_expressions", lambda: ["up"])
++    monkeypatch.setattr(smoke_module, "http_get", fake_http_get)
++
++    instance.step_grafana()
++
++    assert len(requested_urls) == 5
++    assert all(url.startswith(f"{instance.grafana_base}/") for url in requested_urls)
++    assert any(url.endswith("/api/health") for url in requested_urls)
++    assert any("/api/datasources/uid/" in url for url in requested_urls)
++    assert sum("/api/dashboards/uid/" in url for url in requested_urls) == 2
++    assert any("/api/datasources/proxy/uid/" in url for url in requested_urls)
++
++
++@pytest.mark.parametrize(
++    "value",
++    ["", "not-a-port", "0", "65536", "٣"],
++)
++def test_smoke_script_rejects_invalid_grafana_host_port_before_docker(
++    smoke_module, monkeypatch, capsys, value
++) -> None:
++    monkeypatch.setenv("SOCOPILOT_GRAFANA_HOST_PORT", value)
++    monkeypatch.setattr(
++        smoke_module,
++        "run",
++        lambda *args, **kwargs: pytest.fail("Docker command ran before port validation"),
++    )
++    monkeypatch.setattr(
++        smoke_module.shutil,
++        "which",
++        lambda *_: pytest.fail("Docker lookup ran before port validation"),
++    )
++
++    assert smoke_module.main([]) == 2
++    assert "SOCOPILOT_GRAFANA_HOST_PORT" in capsys.readouterr().err
++
++
++@pytest.mark.parametrize(
++    ("environment_name", "value"),
++    [
++        ("SOCOPILOT_POSTGRES_HOST_PORT", "invalid"),
++        ("SOCOPILOT_POSTGRES_HOST_PORT", "0"),
++        ("SOCOPILOT_REDIS_HOST_PORT", "65536"),
++        ("SOCOPILOT_REDIS_HOST_PORT", "٣"),
++    ],
++)
++def test_smoke_script_rejects_invalid_datastore_ports_before_docker(
++    smoke_module, monkeypatch, capsys, environment_name: str, value: str
++) -> None:
++    monkeypatch.setenv(environment_name, value)
++    monkeypatch.setattr(
++        smoke_module,
++        "run",
++        lambda *args, **kwargs: pytest.fail("Docker command ran before port validation"),
++    )
++    monkeypatch.setattr(
++        smoke_module.shutil,
++        "which",
++        lambda *_: pytest.fail("Docker lookup ran before port validation"),
++    )
++
++    assert smoke_module.main([]) == 2
++    assert environment_name in capsys.readouterr().err
++
++
+ def test_smoke_script_reads_the_host_port_from_a_rendered_compose_object(
+     smoke_module,
+ ) -> None:
+@@ -1206,7 +1436,7 @@ def test_smoke_script_accepts_the_real_topology(smoke_module, compose_model: dic
+ 
+ def test_smoke_script_computes_the_expected_ports(smoke_module, compose_model: dict) -> None:
+     instance = _smoke_instance(smoke_module, compose_model)
+-    assert instance.published_ports() == {5432, 6379, 8000, 9090, 3001}
++    assert instance.published_ports() == instance.expected_ports
+ 
+ 
+ def test_smoke_script_reads_the_ports_of_a_rendered_compose_model(
+@@ -1243,7 +1473,7 @@ def test_smoke_script_reads_the_ports_of_a_rendered_compose_model(
+         rendered["services"][name] = {"ports": ports}
+ 
+     instance = _smoke_instance(smoke_module, rendered)
+-    assert instance.published_ports() == {5432, 6379, 8000, 9090, 3001}
++    assert instance.published_ports() == instance.expected_ports
+ 
+ 
+ def test_smoke_script_reads_the_dashboard_expressions(smoke_module) -> None:
+@@ -1259,6 +1489,175 @@ def test_smoke_script_generates_a_unique_project_name(smoke_module, compose_mode
+     assert first.project != second.project
+ 
+ 
++def test_smoke_script_accepts_an_exact_project_name(smoke_module, compose_model: dict) -> None:
++    instance = _smoke_instance(
++        smoke_module,
++        compose_model,
++        ["--project-name", "socopilot-d1-api-build-20261217"],
++    )
++    assert instance.project == "socopilot-d1-api-build-20261217"
++    assert instance.api_image == "socopilot-d1-api-build-20261217-api:latest"
++    assert instance.compose_cmd("config")[:4] == [
++        "docker",
++        "compose",
++        "--project-name",
++        "socopilot-d1-api-build-20261217",
++    ]
++
++
++def test_smoke_script_rejects_conflicting_project_options(smoke_module) -> None:
++    with pytest.raises(SystemExit):
++        smoke_module.build_parser().parse_args(
++            ["--project", "prefix", "--project-name", "exact"]
++        )
++
++
++@pytest.mark.parametrize(
++    ("command_kind", "conflict"),
++    [("ps", "existing-container"), ("network", "existing-network"), ("volume", "existing-volume")],
++)
++def test_smoke_script_rejects_an_existing_selected_project(
++    smoke_module, monkeypatch, command_kind: str, conflict: str
++) -> None:
++    instance = _smoke_instance(
++        smoke_module,
++        {"services": {}},
++        ["--project-name", "prebuilt-project"],
++    )
++    calls = []
++
++    def fake_run(argv, **kwargs):
++        calls.append(list(argv))
++        matches = command_kind == "ps" and argv[1] == "ps"
++        matches = matches or (
++            command_kind == "network" and argv[1:3] == ["network", "ls"]
++        )
++        matches = matches or (
++            command_kind == "volume" and argv[1:3] == ["volume", "ls"]
++        )
++        return smoke_module.CommandResult(argv, 0, conflict if matches else "", "")
++
++    monkeypatch.setattr(smoke_module, "run", fake_run)
++
++    with pytest.raises(smoke_module.SmokeFailure, match="already exists"):
++        instance.step_project_ownership(smoke_module.Deadline(30, "preflight"))
++    assert all(
++        "label=com.docker.compose.project=prebuilt-project" in call for call in calls
++    )
++
++
++def test_smoke_script_skip_build_verifies_the_project_derived_image(
++    smoke_module, monkeypatch
++) -> None:
++    instance = _smoke_instance(
++        smoke_module,
++        {"services": {}},
++        ["--project-name", "prebuilt-project", "--skip-api-build"],
++    )
++    calls = []
++
++    def fake_run(argv, **kwargs):
++        calls.append(list(argv))
++        return smoke_module.CommandResult(argv, 0, "sha256:image-id\n", "")
++
++    monkeypatch.setattr(smoke_module, "run", fake_run)
++    instance.step_prebuilt_api_image(smoke_module.Deadline(30, "preflight"))
++    assert calls == [
++        [
++            "docker",
++            "image",
++            "inspect",
++            "--format",
++            "{{.Id}}",
++            "prebuilt-project-api:latest",
++        ]
++    ]
++
++
++def test_smoke_script_fails_closed_when_prebuilt_image_is_missing(
++    smoke_module, monkeypatch
++) -> None:
++    instance = _smoke_instance(
++        smoke_module,
++        {"services": {}},
++        ["--project-name", "missing-project", "--skip-api-build"],
++    )
++    monkeypatch.setattr(
++        smoke_module,
++        "run",
++        lambda argv, **kwargs: smoke_module.CommandResult(argv, 1, "", "not found"),
++    )
++
++    with pytest.raises(smoke_module.SmokeFailure, match="local API image"):
++        instance.step_prebuilt_api_image(smoke_module.Deadline(30, "preflight"))
++
++
++def test_smoke_script_skip_build_does_not_invoke_api_build(
++    smoke_module, monkeypatch
++) -> None:
++    instance = _smoke_instance(
++        smoke_module, {"services": {}}, ["--skip-api-build"]
++    )
++    monkeypatch.setattr(instance, "step_preflight", lambda: None)
++    monkeypatch.setattr(instance, "step_pull_images", lambda deadline: None)
++    monkeypatch.setattr(
++        instance,
++        "step_build_api",
++        lambda deadline: pytest.fail("API build ran in reuse mode"),
++    )
++    for name in (
++        "step_start",
++        "step_wait_healthy",
++        "step_datastores",
++        "step_api",
++        "step_prometheus",
++        "step_http_metric_has_data",
++        "step_grafana",
++    ):
++        monkeypatch.setattr(instance, name, lambda: None)
++    monkeypatch.setattr(instance, "step_container_inventory", lambda deadline: None)
++
++    instance.run_all()
++
++
++def test_smoke_script_startup_never_builds_or_pulls(
++    smoke_module, monkeypatch
++) -> None:
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    calls = []
++    monkeypatch.setattr(
++        instance,
++        "compose",
++        lambda *args, **kwargs: calls.append((args, kwargs)),
++    )
++    monkeypatch.setattr(instance, "step_container_inventory", lambda deadline: None)
++
++    instance.step_start()
++
++    args, kwargs = calls[0]
++    assert args == ("up", "--no-build", "--pull", "never", "-d", "api", "prometheus", "grafana")
++    assert kwargs["profiles"] == (smoke_module.MONITORING_PROFILE,)
++    assert instance.owns_project is True
++
++
++def test_smoke_script_cleanup_remains_scoped_to_the_selected_project(
++    smoke_module, monkeypatch
++) -> None:
++    instance = _smoke_instance(
++        smoke_module, {"services": {}}, ["--project-name", "cleanup-project"]
++    )
++    instance.owns_project = True
++    calls = _fake_docker(monkeypatch, smoke_module)
++
++    torn_down, _ = instance.cleanup()
++
++    assert torn_down is True
++    down = next(call for call in calls if "down" in call)
++    assert down[down.index("--project-name") + 1] == "cleanup-project"
++    assert "--remove-orphans" in down
++    assert "--volumes" not in down
++
++
+ def test_smoke_script_never_deletes_a_volume(smoke_module) -> None:
+     source = SMOKE_SCRIPT.read_text(encoding="utf-8")
+     for forbidden in ("volume prune", "docker volume rm", "-v\n", '"-v"'):
+@@ -1534,7 +1933,7 @@ def test_smoke_script_rejects_a_success_that_arrives_after_the_deadline(
+ 
+     with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+         instance.poll_http(
+-            "http://127.0.0.1:3001/api/health",
++            f"{instance.grafana_base}/api/health",
+             deadline,
+             stage="grafana",
+             accept=lambda code, text: code == 200,
+@@ -1559,7 +1958,7 @@ def test_smoke_script_keeps_the_last_response_for_diagnostics(smoke_module, monk
+ 
+     with pytest.raises(smoke_module.SmokeFailure) as excinfo:
+         instance.poll_http(
+-            "http://127.0.0.1:3001/api/health",
++            f"{instance.grafana_base}/api/health",
+             deadline,
+             stage="grafana",
+             accept=lambda code, text: code == 200,
+@@ -3857,3 +4256,378 @@ def test_a_container_inventory_inside_the_deadline_is_accepted(
+         assert f"'{service}'" in message, (
+             f"the evidence has to name the service '{service}': {message!r}"
+         )
++
++
++def test_smoke_run_invalid_utf8_stdout(smoke_module) -> None:
++    result = smoke_module.run(
++        [
++            sys.executable,
++            "-c",
++            "import sys; sys.stdout.buffer.write(b'\\xff')",
++        ]
++    )
++
++    assert result.returncode == 0
++    assert result.stdout == "\ufffd"
++
++
++def test_smoke_run_invalid_utf8_stderr(smoke_module) -> None:
++    result = smoke_module.run(
++        [
++            sys.executable,
++            "-c",
++            "import sys; sys.stderr.buffer.write(b'\\xff')",
++        ]
++    )
++
++    assert result.returncode == 0
++    assert result.stderr == "\ufffd"
++
++
++def test_smoke_run_python_timeout(smoke_module, monkeypatch) -> None:
++    timeout = 0.25
++
++    def fake_subprocess_run(argv, **kwargs):
++        assert kwargs["timeout"] == timeout
++        raise subprocess.TimeoutExpired(
++            argv, timeout, output=b"partial out \xff", stderr=b"partial err \xff"
++        )
++
++    monkeypatch.setattr(smoke_module.subprocess, "run", fake_subprocess_run)
++
++    result = smoke_module.run([sys.executable, "-c", "wait"], timeout=timeout)
++
++    assert result.returncode == 124
++    assert result.timed_out is True
++    assert result.timeout_seconds == timeout
++    assert result.stdout == "partial out \ufffd"
++    assert result.stderr == "partial err \ufffd"
++
++
++def test_smoke_run_child_exit_124(smoke_module, monkeypatch) -> None:
++    def fake_subprocess_run(argv, **kwargs):
++        return subprocess.CompletedProcess(argv, 124, stdout="", stderr="child exit")
++
++    monkeypatch.setattr(smoke_module.subprocess, "run", fake_subprocess_run)
++
++    result = smoke_module.run([sys.executable, "-c", "exit 124"])
++
++    assert result.returncode == 124
++    assert result.timed_out is False
++    assert result.timeout_seconds is None
++
++
++def test_smoke_run_missing_executable(smoke_module, monkeypatch) -> None:
++    def fake_subprocess_run(argv, **kwargs):
++        raise FileNotFoundError("executable not found")
++
++    monkeypatch.setattr(smoke_module.subprocess, "run", fake_subprocess_run)
++
++    result = smoke_module.run(["missing-executable-for-test"])
++
++    assert result.returncode == 127
++    assert result.timed_out is False
++    assert "executable not found" in result.stderr
++
++
++def test_smoke_failure_detail_has_timeout_metadata(smoke_module, monkeypatch) -> None:
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    timeout = 0.25
++
++    def fake_run(argv, **kwargs):
++        return smoke_module.CommandResult(
++            argv, 124, "", "", timed_out=True, timeout_seconds=timeout
++        )
++
++    monkeypatch.setattr(smoke_module, "run", fake_run)
++
++    with pytest.raises(smoke_module.SmokeFailure) as excinfo:
++        instance.compose("pull", "postgres", timeout=timeout, stage="pull")
++
++    assert excinfo.value.detail["timed_out"] is True
++    assert excinfo.value.detail["timeout_seconds"] == timeout
++
++
++def test_smoke_run_all_orders_the_phases_and_checks(smoke_module, monkeypatch) -> None:
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    calls: list[str] = []
++    methods = (
++        ("step_preflight", "preflight"),
++        ("step_pull_images", "pull"),
++        ("step_build_api", "build"),
++        ("step_start", "start"),
++        ("step_wait_healthy", "wait"),
++        ("step_datastores", "datastores"),
++        ("step_api", "api"),
++        ("step_prometheus", "prometheus"),
++        ("step_http_metric_has_data", "http_metric"),
++        ("step_grafana", "grafana"),
++        ("step_container_inventory", "inventory"),
++    )
++
++    for method_name, call_name in methods:
++        def fake_step(self, *args, _call_name=call_name):
++            calls.append(_call_name)
++
++        monkeypatch.setattr(smoke_module.MonitoringSmokeTest, method_name, fake_step)
++
++    instance.run_all()
++
++    assert calls == [
++        "preflight",
++        "pull",
++        "build",
++        "start",
++        "wait",
++        "datastores",
++        "api",
++        "prometheus",
++        "http_metric",
++        "grafana",
++        "inventory",
++    ]
++
++
++def test_smoke_pull_uses_the_monitoring_profile_and_exact_images(
++    smoke_module, monkeypatch
++) -> None:
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    calls: list[list[str]] = []
++
++    def fake_run(argv, **kwargs):
++        calls.append(list(argv))
++        return smoke_module.CommandResult(argv, 0, "", "")
++
++    monkeypatch.setattr(smoke_module, "run", fake_run)
++
++    instance.step_pull_images(smoke_module.Deadline(30.0, "pull"))
++
++    assert len(calls) == 1
++    argv = calls[0]
++    assert argv[argv.index("pull") + 1 :] == [
++        "postgres",
++        "redis",
++        "prometheus",
++        "grafana",
++    ]
++    assert [
++        argv[index + 1]
++        for index, value in enumerate(argv[:-1])
++        if value == "--profile"
++    ] == ["monitoring"]
++
++
++def test_smoke_build_builds_only_api_without_build_overrides(
++    smoke_module, monkeypatch
++) -> None:
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    calls: list[list[str]] = []
++
++    def fake_run(argv, **kwargs):
++        calls.append(list(argv))
++        return smoke_module.CommandResult(argv, 0, "", "")
++
++    monkeypatch.setattr(smoke_module, "run", fake_run)
++
++    instance.step_build_api(smoke_module.Deadline(30.0, "build"))
++
++    assert len(calls) == 1
++    argv = calls[0]
++    assert argv[argv.index("build") + 1 :] == ["api"]
++    assert "--no-cache" not in argv
++    assert "--pull" not in argv
++
++
++def test_smoke_start_uses_no_build_never_pull_and_expected_services(
++    smoke_module, monkeypatch
++) -> None:
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    calls: list[list[str]] = []
++
++    def fake_run(argv, **kwargs):
++        calls.append(list(argv))
++        stdout = VALID_INVENTORY if argv[:2] == ["docker", "ps"] else ""
++        return smoke_module.CommandResult(argv, 0, stdout, "")
++
++    monkeypatch.setattr(smoke_module, "run", fake_run)
++
++    instance.step_start()
++
++    compose_calls = [argv for argv in calls if argv[:2] == ["docker", "compose"]]
++    assert len(compose_calls) == 1
++    argv = compose_calls[0]
++    assert argv[argv.index("up") :] == [
++        "up",
++        "--no-build",
++        "--pull",
++        "never",
++        "-d",
++        "api",
++        "prometheus",
++        "grafana",
++    ]
++    assert [
++        argv[index + 1]
++        for index, value in enumerate(argv[:-1])
++        if value == "--profile"
++    ] == ["monitoring"]
++
++
++def test_smoke_phases_share_compose_configuration_and_api_build_is_core_only(
++    smoke_module, compose_model, monkeypatch
++) -> None:
++    instance = _smoke_instance(smoke_module, compose_model)
++    calls: list[list[str]] = []
++
++    def fake_run(argv, **kwargs):
++        calls.append(list(argv))
++        stdout = VALID_INVENTORY if argv[:2] == ["docker", "ps"] else ""
++        return smoke_module.CommandResult(argv, 0, stdout, "")
++
++    monkeypatch.setattr(smoke_module, "run", fake_run)
++
++    instance.step_pull_images(smoke_module.Deadline(30.0, "pull"))
++    instance.step_build_api(smoke_module.Deadline(30.0, "build"))
++    instance.step_start()
++
++    compose_calls = [argv for argv in calls if argv[:2] == ["docker", "compose"]]
++    assert len(compose_calls) == 3
++    for argv in compose_calls:
++        assert argv[argv.index("--project-name") + 1] == instance.project
++        assert argv[argv.index("--env-file") + 1] == str(instance.env_file)
++        assert argv[argv.index("-f") + 1] == str(instance.compose_file)
++
++    profile_sets = {
++        argv[argv.index("pull")]: [
++            argv[index + 1]
++            for index, value in enumerate(argv[:-1])
++            if value == "--profile"
++        ]
++        for argv in compose_calls
++        if "pull" in argv
++    }
++    assert profile_sets == {"pull": ["monitoring"]}
++    start_call = next(argv for argv in compose_calls if "up" in argv)
++    assert [
++        start_call[index + 1]
++        for index, value in enumerate(start_call[:-1])
++        if value == "--profile"
++    ] == ["monitoring"]
++
++    services = compose_model["services"]
++    assert depends_on(services["api"]) == {"postgres", "redis"}
++    assert all(not services[name].get("profiles") for name in ("postgres", "redis"))
++
++
++def test_smoke_cleanup_for_owned_project_preserves_volumes(
++    smoke_module, monkeypatch
++) -> None:
++    calls = _fake_docker(monkeypatch, smoke_module)
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    instance.owns_project = True
++
++    torn_down, _ = instance.cleanup()
++
++    down_calls = [argv for argv in calls if "down" in argv]
++    assert torn_down is True
++    assert len(down_calls) == 1
++    assert "--volumes" not in down_calls[0]
++    assert "-v" not in down_calls[0]
++
++
++def test_explicit_api_image_is_independent_of_runtime_project(smoke_module) -> None:
++    instance = _smoke_instance(
++        smoke_module,
++        {"services": {}},
++        ["--api-image", "registry.example/socopilot/api:verified", "--skip-api-build"],
++    )
++    assert instance.project != "registry.example/socopilot/api:verified"
++    assert instance.api_image == "registry.example/socopilot/api:verified"
++    assert instance.compose_env["SOCOPILOT_API_IMAGE"] == instance.api_image
++
++
++def test_cleanup_never_removes_named_volumes(smoke_module, monkeypatch) -> None:
++    instance = _smoke_instance(smoke_module, {"services": {}}, ["--project-name", "owned"])
++    instance.owns_project = True
++    calls = _fake_docker(monkeypatch, smoke_module)
++    instance.cleanup()
++    down = next(call for call in calls if "down" in call)
++    assert "--volumes" not in down and "-v" not in down
++    assert down[down.index("--project-name") + 1] == "owned"
++
++
++def test_compose_host_ports_are_authoritative(smoke_module) -> None:
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    instance.services = {
++        "postgres": {"ports": [{"published": "55432", "target": 5432}]},
++        "redis": {"ports": [{"published": "16379", "target": 6379}]},
++        "grafana": {"ports": [{"published": "3302", "target": 3000}]},
++    }
++    ports = instance.service_host_ports()
++    assert ports == {"postgres": 55432, "redis": 16379, "grafana": 3302}
++    instance.grafana_host_port = ports["grafana"]
++    instance.grafana_base = smoke_module.GRAFANA_BASE.format(port=ports["grafana"])
++    assert instance.grafana_base.endswith(":3302")
++    assert "postgres:5432" in "postgresql+asyncpg://socopilot:socopilot_dev@postgres:5432/socopilot"
++    assert "redis:6379" in "redis://redis:6379/0"
++
++
++def test_api_image_override_is_injected_into_compose_commands(smoke_module, monkeypatch) -> None:
++    instance = _smoke_instance(
++        smoke_module,
++        {"services": {}},
++        ["--api-image", "example/api:stable"],
++    )
++    seen = {}
++    def fake_run(argv, **kwargs):
++        seen.update(kwargs)
++        return smoke_module.CommandResult(argv, 0, "ok", "")
++    monkeypatch.setattr(smoke_module, "run", fake_run)
++    instance.compose("config", check=False)
++    assert seen["env"]["SOCOPILOT_API_IMAGE"] == "example/api:stable"
++
++
++@pytest.mark.parametrize(
++    ("ports", "services", "port"),
++    [
++        ({"PostgreSQL": 5432, "Redis": 5432, "API": 8000,
++          "Prometheus": 9090, "Grafana": 3001}, ("PostgreSQL", "Redis"), 5432),
++        ({"PostgreSQL": 8000, "Redis": 6379, "API": 8000,
++          "Prometheus": 9090, "Grafana": 3001}, ("PostgreSQL", "API"), 8000),
++        ({"PostgreSQL": 9090, "Redis": 6379, "API": 8000,
++          "Prometheus": 9090, "Grafana": 3001}, ("PostgreSQL", "Prometheus"), 9090),
++    ],
++)
++def test_host_port_collisions_fail_preflight_before_runtime_phases(
++    smoke_module, monkeypatch, ports, services, port
++) -> None:
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    later_phases = []
++
++    def preflight_with_collision():
++        instance.validate_distinct_host_ports(ports)
++
++    monkeypatch.setattr(instance, "step_preflight", preflight_with_collision)
++    for stage in ("step_pull_images", "step_build_api", "step_start"):
++        monkeypatch.setattr(
++            instance,
++            stage,
++            lambda *args, stage=stage: later_phases.append(stage),
++        )
++
++    with pytest.raises(smoke_module.SmokeFailure) as caught:
++        instance.run_all()
++
++    failure = caught.value
++    assert failure.stage == "preflight"
++    assert str(port) in failure.message
++    assert all(service in failure.message for service in services)
++    assert later_phases == []
++
++
++def test_distinct_host_port_overrides_pass_validation(smoke_module) -> None:
++    instance = _smoke_instance(smoke_module, {"services": {}})
++    instance.validate_distinct_host_ports(
++        {"PostgreSQL": 55432, "Redis": 16379, "API": 8000,
++         "Prometheus": 9090, "Grafana": 3302}
++    )

@@ -26,7 +26,7 @@ CI workflows, package manifests) take precedence over any prose document.
 
 | Document | Status |
 |---|---|
-| [README.md](../README.md) | Project status and quickstart (corrected in DOC-02a; the full-stack quickstart is blocked by the missing `docker/.env`) |
+| [README.md](../README.md) | Project status and quickstart (corrected in DOC-02a; the Stage D1 work resolved the missing `docker/.env` blocker — the Compose stack now reads the repository-root `.env`, and the `monitoring` profile, the environment-file rules and the startup commands are documented there) |
 | [openapi.json](../openapi.json) | OpenAPI snapshot artifact — stale and not valid UTF-8; regeneration is planned (API-01) |
 
 ## Architecture
@@ -60,6 +60,7 @@ CI workflows, package manifests) take precedence over any prose document.
 | Document | Status |
 |---|---|
 | [typed-vector-backfill-runbook.md](typed-vector-backfill-runbook.md) | Current — the operator procedure for converting the stored JSONB embeddings of one tenant into the typed `alert_embeddings.embedding_v` column (`backend/scripts/backfill_typed_vectors.py`). Covers the dry run, the canary, the bounded apply, the resume, the full retry, the report (including the readiness the command reports and the completeness metadata a resume depends on), the locking and transaction discipline, the interruption and recovery model, and the design review. **No production, staging or persistent database has been converted by it**; it does not establish production readiness. |
+| [../README.md](../README.md) §"Monitoring and observability" | Current — the scope and limits of the `monitoring` Compose profile: one Prometheus scrape target (`api:8000/metrics`), two existing dashboards, no PostgreSQL exporter, no database-pressure visibility, no alert thresholds and no tenant-level labels. **Worker activity is not collected at all** (the worker containers expose no scraped endpoint and no worker-metric aggregation exists), so an empty Phase 2 panel proves nothing about whether enrichment happened — it may only mean that no data was ever scraped. Local-development observability only; it does not establish production readiness. |
 | [../review-artifacts/semantic-search-contract-m4-2-1/REINDEX_RUNBOOK.md](../review-artifacts/semantic-search-contract-m4-2-1/REINDEX_RUNBOOK.md) | Current — the operator procedure for re-embedding the alerts of a tenant under a new embedding profile (`backend/scripts/reindex_embeddings.py`). A different job from the typed-vector backfill: it produces new embeddings instead of converting stored ones. |
 
 ## Historical evidence (retain; do not treat as current guidance)
@@ -82,8 +83,34 @@ CI workflows, package manifests) take precedence over any prose document.
 ## Open decisions
 
 - LICENSE file: none exists; licensing status is an open maintainer decision.
-- `docker/.env`: required by the Compose stack, currently missing; provisioning
-  and unification are pending infrastructure decisions (see the project README).
+- `docker/.env`: **resolved in Stage D1.** The Compose stack now reads the
+  repository-root `.env`; the Grafana-only credentials live in
+  `docker/grafana.env`, which reaches only the Grafana container.
+- The Ollama storage bind mount (`/mnt/c/Users/deysa/.ollama`) is still
+  host-specific and not portable; changing it is deliberately out of the Stage
+  D1 scope so the models already on the developer's disk do not appear to be
+  missing.
+- `AGENTS.md` §A still describes the Compose stack without the optional
+  service profiles (`ai`, `workers`, `monitoring`) that Stage D1 introduced.
+  That description is stale for the integration line; updating `AGENTS.md`
+  was outside the scope of the Stage D1 change and is left as a follow-up.
+- The `workers` Compose profile cannot be activated on its own: it must be
+  combined with the `ai` profile. `worker-processing` keeps a required
+  `depends_on` on `ollama` and `ollama-pull`, and Compose rejects a model in
+  which a required dependency belongs to an inactive profile. Every
+  documented command and `scripts/dev.ps1` therefore pass `--profile ai
+  --profile workers` together. Naming a service on the command line
+  activates only the profile that carries **that** service, never the profile
+  of a dependency, so naming `worker-processing` alone still fails the same
+  way. Deciding whether `ollama` should also carry
+  the `workers` profile - so that the two could be activated independently -
+  is an open profile-design decision for a later stage.
+- Docker Compose **v2.24.0 or later** is required by
+  `docker/docker-compose.yml`: the `grafana` service uses the long
+  `env_file` syntax with `required: false`, which arrived with compose-go
+  v2.0.0-beta.3 (Docker Compose v2.24.0). Older Compose builds only
+  understand a plain string there and reject the file.
+  `scripts/smoke_monitoring.py` enforces the minimum at run time.
 - Retirement of empty stubs (`INGEST_GUARDRAILS.md`, `soc.bat`,
   `run-soc-test.ps1`) and stale Compose variants.
 

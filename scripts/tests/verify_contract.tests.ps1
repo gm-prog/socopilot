@@ -168,6 +168,9 @@ in_list() {
 case "$command" in
     port)
         if [ "$service" = "api" ]; then
+            if [ -n "${PR25_STUB_PORT_WARNING:-}" ]; then
+                echo "$PR25_STUB_PORT_WARNING"
+            fi
             echo "127.0.0.1:${PR25_STUB_API_PORT:-0}"
             exit 0
         fi
@@ -435,6 +438,9 @@ function Invoke-Verification {
     $env:PR25_STUB_PING_MODE = $Scenario.PingMode
     $env:PR25_STUB_BEAT = $Scenario.Beat
     $env:PR25_STUB_API_PORT = "$port"
+    $portWarning = ""
+    if ($Scenario.ContainsKey("PortWarning")) { $portWarning = [string]$Scenario.PortWarning }
+    $env:PR25_STUB_PORT_WARNING = $portWarning
     $env:PATH = $stubDirectory + [System.IO.Path]::PathSeparator + $script:OriginalPath
 
     $apiProcess = $null
@@ -480,7 +486,7 @@ function Invoke-Verification {
         $output = ""
         if (Test-Path -LiteralPath $stdoutFile) { $output = $output + (Get-Content -LiteralPath $stdoutFile -Raw -ErrorAction SilentlyContinue) }
         if (Test-Path -LiteralPath $stderrFile) { $output = $output + (Get-Content -LiteralPath $stderrFile -Raw -ErrorAction SilentlyContinue) }
-        return @{ ExitCode = $code; Output = $output }
+        return @{ ExitCode = $code; Output = $output; ApiBase = "http://127.0.0.1:$port" }
     }
     finally {
         $env:PATH = $script:OriginalPath
@@ -492,6 +498,7 @@ function Invoke-Verification {
         Remove-Item Env:\PR25_STUB_PING_MODE -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_BEAT -ErrorAction SilentlyContinue
         Remove-Item Env:\PR25_STUB_API_PORT -ErrorAction SilentlyContinue
+        Remove-Item Env:\PR25_STUB_PORT_WARNING -ErrorAction SilentlyContinue
         if ($null -ne $apiProcess) {
             Stop-Process -Id $apiProcess.Id -Force -ErrorAction SilentlyContinue
         }
@@ -576,6 +583,23 @@ $Scenarios = @(
         ExitCode = 0
         ExpectOutput = @("[OK]")
         RejectOutput = @("[FAIL]", "every queue consumer")
+    }
+
+    @{
+        Name = "core mode: the published API port is selected from warning-prefixed Compose output"
+        Core = $true
+        Db = "ok"
+        Redis = "ok"
+        Workers = "none"
+        Ping = "none"
+        PingError = "none"
+        PingMode = "json"
+        Beat = "none"
+        Api = "core"
+        PortWarning = "WARNING: retry:42"
+        ExitCode = 0
+        ExpectOutput = @("probing the api of project 'socopilot-contract' at {api_base}", "GET /metrics -> 200 with Prometheus exposition content", "Core checks passed", "The application is NOT fully ready")
+        RejectOutput = @("[FAIL]", "All required checks passed.")
     }
 
     @{
@@ -874,16 +898,20 @@ else {
                 $ok = $false
                 $detail = "expected exit code $($scenario.ExitCode), got $($result.ExitCode)"
             }
+            $apiBase = ""
+            if ($result.ContainsKey("ApiBase")) { $apiBase = [string]$result.ApiBase }
             foreach ($needle in $scenario.ExpectOutput) {
-                if (-not $result.Output.Contains($needle)) {
+                $expected = $needle.Replace("{api_base}", $apiBase)
+                if (-not $result.Output.Contains($expected)) {
                     $ok = $false
-                    $detail = "$detail; the output does not contain '$needle'"
+                    $detail = "$detail; the output does not contain '$expected'"
                 }
             }
             foreach ($needle in $scenario.RejectOutput) {
-                if ($result.Output.Contains($needle)) {
+                $rejected = $needle.Replace("{api_base}", $apiBase)
+                if ($result.Output.Contains($rejected)) {
                     $ok = $false
-                    $detail = "$detail; the output must not contain '$needle'"
+                    $detail = "$detail; the output must not contain '$rejected'"
                 }
             }
             if (-not $ok) {

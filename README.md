@@ -340,12 +340,14 @@ on it. The full mode therefore requires all three of them to be running
 
 The contract is executable: `scripts/tests/verify_contract.tests.ps1` runs the
 real `verify.ps1` in a real PowerShell runtime with a stub `docker` and a stub
-HTTP endpoint, and asserts the exit code and the output of twenty scenarios:
-the core mode (healthy and broken datastores, and a partial fleet that the
-core mode still accepts), and the full mode with the whole fleet, with no
-worker at all, with only one of the three workers answering, with each worker
-missing from the reply, with each worker answering with an error instead of
-`ok: pong`, and with an answer that is empty or broken JSON. The stub of
+HTTP endpoint, and asserts the exit code and the output of twenty-one
+scenarios: the core mode (healthy and broken datastores, a partial fleet
+that the core mode still accepts, and a warning-prefixed `docker compose
+port` answer whose warning must not replace the published mapping), and the
+full mode with the whole fleet, with no worker at all, with only one of the
+three workers answering, with each worker missing from the reply, with each
+worker answering with an error instead of `ok: pong`, and with an answer
+that is empty or broken JSON. The stub of
 `docker` answers with the JSON that Celery really writes and **refuses** a
 ping that does not ask for `--json`, so the harness proves that the
 verification speaks the contract of the CLI and not a line that Celery never
@@ -398,7 +400,11 @@ It only ever creates and removes a Compose project of its own. The project
 name is always unique: `--project` is a **prefix** and a per-invocation
 suffix is appended (`socopilot-d1-smoke-<pid>-<suffix>` by default), so two
 concurrent runs never share a project and a user-supplied prefix can never
-collide with a development stack such as `socopilot-core`. The teardown is
+collide with a development stack such as `socopilot-core`. There is no
+option to select an exact project name: the named volumes are never deleted,
+so an exact name would let two runs share retained state. `--api-image` is
+independent of the generated project name and may point at a local prebuilt
+image (used with `--skip-api-build`). The teardown is
 armed only once the startup is actually attempted, and it runs `down`
 **without** `--volumes`, so the named volumes survive. A failed teardown is
 reported as a failed run rather than as success, and it prints the exact
@@ -530,7 +536,7 @@ CI is configured in `.github/workflows/ci.yml` with the following jobs:
 - `powershell-contract`: runs `scripts/tests/verify_contract.tests.ps1` with
   the PowerShell runtime of the runner (`pwsh`). The harness executes the
   real `scripts/verify.ps1` with a stub `docker` and a stub HTTP endpoint and
-  asserts the exit code and the output of the twenty scenarios of the
+  asserts the exit code and the output of the twenty-one scenarios of the
   verification contract. The job starts **no container** and needs no Docker
   daemon.
 

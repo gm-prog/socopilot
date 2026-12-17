@@ -731,9 +731,11 @@ class MonitoringSmokeTest:
         # attribute this constructor reads has to be produced by the parser
         # below. Reading a name the parser does not produce raises an
         # AttributeError before the first stage ran.
-        # An explicit project name is reserved for intentional reuse of a
-        # project-derived prebuilt image. Otherwise, each run remains unique.
-        self.project = args.project_name or (
+        # The project name is ALWAYS generated per invocation. There is no
+        # option to select an exact name: retained named volumes are never
+        # deleted, so a fixed name would let two runs share them. `--project`
+        # only chooses the prefix.
+        self.project = (
             f"{args.project or DEFAULT_PROJECT_PREFIX}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         )
         self.api_image = args.api_image or f"{self.project}-api:latest"
@@ -935,12 +937,12 @@ class MonitoringSmokeTest:
         project. That is only safe for a project this run created: applying
         it to a running development stack would stop and remove it.
 
-        By default, the project name is unique per invocation. An explicit
-        --project-name can intentionally select a fixed name, so this check
-        refuses to touch any containers or networks already carrying it.
+        The project name is generated per invocation and there is no option to
+        select an exact name, so this check refuses to touch any containers,
+        networks or volumes that already carry the generated name.
 
         Containers, networks, and volumes are all a hard stop. Volumes are
-        retained during cleanup, so reusing a project name would reuse state.
+        retained during cleanup, so a shared project name would reuse state.
         """
         containers = self._project_resources(
             ["docker", "ps", "-a", "--format", "{{.ID}}"], deadline
@@ -961,7 +963,7 @@ class MonitoringSmokeTest:
                 volumes=bounded(volumes, 500),
                 remedy=(
                     "The smoke test only creates and removes a project of its own. "
-                    "Remove that project first, or pass a different --project/--project-name."
+                    "Remove that project first, or pass a different --project prefix."
                 ),
             )
         self.ok(f"the project '{self.project}' does not exist yet")
@@ -980,8 +982,8 @@ class MonitoringSmokeTest:
                 "preflight",
                 f"the requested local API image '{self.api_image}' is unavailable",
                 remedy=(
-                    "Build the API image with the selected Compose project name, or "
-                    "omit --skip-api-build to let the harness build it."
+                    "Build the API image and pass it with --api-image, or omit "
+                    "--skip-api-build to let the harness build it."
                 ),
             )
         self.ok(f"the local API image '{self.api_image}' is available")
@@ -2235,22 +2237,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(ROOT_ENV_FILE),
         help="repository-root environment file used for Compose interpolation",
     )
-    project_options = parser.add_mutually_exclusive_group()
-    project_options.add_argument(
+    parser.add_argument(
         "--project",
         default="",
         help=(
-            "prefix of the Compose project name (default: socopilot-d1-smoke). A "
-            "per-invocation suffix is always appended, so the project name is never "
-            "shared with another run or with a development stack."
-        ),
-    )
-    project_options.add_argument(
-        "--project-name",
-        default="",
-        help=(
-            "use this exact Compose project name instead of a generated unique name; "
-            "required to reuse the matching project-derived API image."
+            "prefix of the generated Compose project name (default: "
+            "socopilot-d1-smoke). A per-invocation suffix is always appended; "
+            "there is no option to select an exact project name."
         ),
     )
     parser.add_argument(

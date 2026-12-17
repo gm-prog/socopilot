@@ -1070,7 +1070,6 @@ def test_smoke_script_accepts_the_real_argument_namespace(smoke_module) -> None:
         ("--compose-file", "compose_file"),
         ("--env-file", "env_file"),
         ("--project", "project"),
-        ("--project-name", "project_name"),
         ("--skip-api-build", "skip_api_build"),
         ("--timeout", "timeout"),
         ("--keep", "keep"),
@@ -1489,27 +1488,63 @@ def test_smoke_script_generates_a_unique_project_name(smoke_module, compose_mode
     assert first.project != second.project
 
 
-def test_smoke_script_accepts_an_exact_project_name(smoke_module, compose_model: dict) -> None:
+def test_smoke_script_rejects_the_removed_exact_project_name_option(
+    smoke_module, compose_model: dict
+) -> None:
+    with pytest.raises(SystemExit):
+        smoke_module.build_parser().parse_args(
+            ["--project-name", "socopilot-d1-api-build-20261217"]
+        )
+    args = smoke_module.build_parser().parse_args([])
+    assert not hasattr(args, "project_name"), (
+        "the CLI must not expose an exact project-name override"
+    )
+    assert "--project-name" not in smoke_module.build_parser().format_help()
+    assert "--project-name" in smoke_module.MonitoringSmokeTest(args).compose_cmd("config")
+
+
+def test_smoke_script_same_project_prefix_cannot_share_retained_volumes(
+    smoke_module, compose_model: dict
+) -> None:
+    first = _smoke_instance(smoke_module, compose_model, ["--project", "shared-prefix"])
+    second = _smoke_instance(smoke_module, compose_model, ["--project", "shared-prefix"])
+
+    assert first.project.startswith("shared-prefix-")
+    assert second.project.startswith("shared-prefix-")
+    assert first.project != second.project
+    assert first.api_image != second.api_image
+
+    first_down = first.compose_cmd("down", "--remove-orphans")
+    second_down = second.compose_cmd("down", "--remove-orphans")
+    assert first_down[first_down.index("--project-name") + 1] == first.project
+    assert second_down[second_down.index("--project-name") + 1] == second.project
+    assert first_down[first_down.index("--project-name") + 1] != (
+        second_down[second_down.index("--project-name") + 1]
+    )
+    assert "--volumes" not in first_down and "--volumes" not in second_down
+
+    with pytest.raises(SystemExit):
+        smoke_module.build_parser().parse_args(["--project-name", first.project])
+
+
+def test_smoke_script_explicit_api_image_is_independent_of_the_generated_project(
+    smoke_module, compose_model: dict
+) -> None:
     instance = _smoke_instance(
         smoke_module,
         compose_model,
-        ["--project-name", "socopilot-d1-api-build-20261217"],
+        ["--project", "api-build", "--api-image", "registry.example/socopilot/api:verified"],
     )
-    assert instance.project == "socopilot-d1-api-build-20261217"
-    assert instance.api_image == "socopilot-d1-api-build-20261217-api:latest"
+    assert instance.project.startswith("api-build-")
+    assert instance.project != "api-build"
+    assert instance.api_image == "registry.example/socopilot/api:verified"
+    assert instance.compose_env["SOCOPILOT_API_IMAGE"] == instance.api_image
     assert instance.compose_cmd("config")[:4] == [
         "docker",
         "compose",
         "--project-name",
-        "socopilot-d1-api-build-20261217",
+        instance.project,
     ]
-
-
-def test_smoke_script_rejects_conflicting_project_options(smoke_module) -> None:
-    with pytest.raises(SystemExit):
-        smoke_module.build_parser().parse_args(
-            ["--project", "prefix", "--project-name", "exact"]
-        )
 
 
 @pytest.mark.parametrize(
@@ -1522,7 +1557,7 @@ def test_smoke_script_rejects_an_existing_selected_project(
     instance = _smoke_instance(
         smoke_module,
         {"services": {}},
-        ["--project-name", "prebuilt-project"],
+        ["--project", "prebuilt"],
     )
     calls = []
 
@@ -1541,18 +1576,19 @@ def test_smoke_script_rejects_an_existing_selected_project(
 
     with pytest.raises(smoke_module.SmokeFailure, match="already exists"):
         instance.step_project_ownership(smoke_module.Deadline(30, "preflight"))
+    assert instance.project.startswith("prebuilt-")
     assert all(
-        "label=com.docker.compose.project=prebuilt-project" in call for call in calls
+        f"label=com.docker.compose.project={instance.project}" in call for call in calls
     )
 
 
-def test_smoke_script_skip_build_verifies_the_project_derived_image(
+def test_smoke_script_skip_build_verifies_the_selected_api_image(
     smoke_module, monkeypatch
 ) -> None:
     instance = _smoke_instance(
         smoke_module,
         {"services": {}},
-        ["--project-name", "prebuilt-project", "--skip-api-build"],
+        ["--api-image", "prebuilt-project-api:latest", "--skip-api-build"],
     )
     calls = []
 
@@ -1580,7 +1616,7 @@ def test_smoke_script_fails_closed_when_prebuilt_image_is_missing(
     instance = _smoke_instance(
         smoke_module,
         {"services": {}},
-        ["--project-name", "missing-project", "--skip-api-build"],
+        ["--api-image", "missing-project-api:latest", "--skip-api-build"],
     )
     monkeypatch.setattr(
         smoke_module,
@@ -1640,11 +1676,11 @@ def test_smoke_script_startup_never_builds_or_pulls(
     assert instance.owns_project is True
 
 
-def test_smoke_script_cleanup_remains_scoped_to_the_selected_project(
+def test_smoke_script_cleanup_remains_scoped_to_the_generated_project(
     smoke_module, monkeypatch
 ) -> None:
     instance = _smoke_instance(
-        smoke_module, {"services": {}}, ["--project-name", "cleanup-project"]
+        smoke_module, {"services": {}}, ["--project", "cleanup"]
     )
     instance.owns_project = True
     calls = _fake_docker(monkeypatch, smoke_module)
@@ -1653,7 +1689,8 @@ def test_smoke_script_cleanup_remains_scoped_to_the_selected_project(
 
     assert torn_down is True
     down = next(call for call in calls if "down" in call)
-    assert down[down.index("--project-name") + 1] == "cleanup-project"
+    assert instance.project.startswith("cleanup-")
+    assert down[down.index("--project-name") + 1] == instance.project
     assert "--remove-orphans" in down
     assert "--volumes" not in down
 
@@ -3230,9 +3267,10 @@ def _as_python_pattern(powershell_pattern: str) -> str:
 def test_the_published_port_selection_ignores_a_warning_line() -> None:
     """A warning line must not replace the published-port mapping.
 
-    PowerShell cannot be executed in this environment, so the behaviour of
-    the selection is pinned by a mirror of the helper in Python. The
-    structural test below keeps the mirror and the script in step.
+    The real PowerShell contract harness exercises this against
+    `scripts/verify.ps1` with a warning-prefixed `docker compose port`
+    response. This Python mirror additionally pins the IPv4 and IPv6
+    selection patterns so they cannot drift apart from the script.
     """
     import re
 
@@ -3649,6 +3687,7 @@ def test_the_contract_harness_covers_the_core_and_the_full_contract() -> None:
         "core mode: an unhealthy database fails",
         "core mode: an unhealthy Redis fails",
         "core mode: a partial worker fleet does not fail the core verification",
+        "core mode: the published API port is selected from warning-prefixed Compose output",
         # The full contract needs EVERY queue consumer.
         "full mode: healthy datastores and responsive workers pass",
         "full mode: missing workers fail",
@@ -4073,6 +4112,7 @@ def _contract_scenarios() -> list[dict[str, str]]:
             "PingMode",
             "Beat",
             "Api",
+            "PortWarning",
         ):
             match = re.search(rf"^\s*{key} = \"(?P<value>[^\"]*)\"", chunk, re.MULTILINE)
             if match is not None:
@@ -4095,12 +4135,17 @@ def test_every_contract_scenario_is_configured_the_way_its_name_says() -> None:
     against the flags.
     """
     scenarios = _contract_scenarios()
-    assert len(scenarios) == 20, (
-        f"the contract harness has to keep its twenty scenarios, found {len(scenarios)}"
+    assert len(scenarios) == 21, (
+        f"the contract harness has to keep its twenty-one scenarios, found {len(scenarios)}"
     )
 
     for scenario in scenarios:
         name = scenario.get("Name", "")
+        if "warning-prefixed Compose output" in name:
+            assert scenario.get("PortWarning") == "WARNING: retry:42", (
+                f"'{name}' does not emit the warning line before the port mapping: "
+                f"{scenario.get('PortWarning')!r}"
+            )
         if "an unhealthy database" in name:
             assert scenario.get("Db") == "fail", (
                 f"'{name}' does not fail the database: {scenario.get('Db')!r}"
@@ -4547,13 +4592,14 @@ def test_explicit_api_image_is_independent_of_runtime_project(smoke_module) -> N
 
 
 def test_cleanup_never_removes_named_volumes(smoke_module, monkeypatch) -> None:
-    instance = _smoke_instance(smoke_module, {"services": {}}, ["--project-name", "owned"])
+    instance = _smoke_instance(smoke_module, {"services": {}}, ["--project", "owned"])
     instance.owns_project = True
     calls = _fake_docker(monkeypatch, smoke_module)
     instance.cleanup()
     down = next(call for call in calls if "down" in call)
     assert "--volumes" not in down and "-v" not in down
-    assert down[down.index("--project-name") + 1] == "owned"
+    assert instance.project.startswith("owned-")
+    assert down[down.index("--project-name") + 1] == instance.project
 
 
 def test_compose_host_ports_are_authoritative(smoke_module) -> None:

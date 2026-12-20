@@ -445,10 +445,75 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
     # Helper: detect duplicate JSON property names
     function Test-NoDuplicateJsonKeys {
         param([string]$JsonStr)
-        # Extract top-level property names using regex
-        $keyMatches = [regex]::Matches($JsonStr, '"([^"]+)"\s*:')
+        # Track depth and collect property names at depth 1 only
         $keys = @()
-        foreach ($m in $keyMatches) { $keys += $m.Groups[1].Value }
+        $depth = 0
+        $inString = $false
+        $escaped = $false
+        $i = 0
+        $len = $JsonStr.Length
+        $pendingKey = ''
+        $isPendingKey = $false
+        while ($i -lt $len) {
+            $ch = $JsonStr.Substring($i, 1)
+            if ($escaped) {
+                if ($isPendingKey) { $pendingKey += $ch }
+                $escaped = $false
+                $i++
+                continue
+            }
+            if ($inString) {
+                if ($ch -eq '\\') {
+                    $escaped = $true
+                    if ($isPendingKey) { $pendingKey += $ch }
+                    $i++
+                    continue
+                }
+                if ($ch -eq '"') {
+                    $inString = $false
+                    if ($isPendingKey) {
+                        # Check if followed by colon (after whitespace)
+                        $j = $i + 1
+                        while ($j -lt $len -and $JsonStr.Substring($j, 1) -match '\s') { $j++ }
+                        if ($j -lt $len -and $JsonStr.Substring($j, 1) -eq ':') {
+                            $keys += $pendingKey
+                        }
+                        $isPendingKey = $false
+                        $pendingKey = ''
+                    }
+                } else {
+                    if ($isPendingKey) { $pendingKey += $ch }
+                }
+                $i++
+                continue
+            }
+            # Not in string
+            if ($ch -eq '"') {
+                $inString = $true
+                if ($depth -eq 1) {
+                    $isPendingKey = $true
+                    $pendingKey = ''
+                } else {
+                    $isPendingKey = $false
+                }
+                $i++
+                continue
+            }
+            if ($ch -eq '{' -or $ch -eq '[') {
+                $depth++
+                $isPendingKey = $false
+                $i++
+                continue
+            }
+            if ($ch -eq '}' -or $ch -eq ']') {
+                $depth--
+                $isPendingKey = $false
+                $i++
+                continue
+            }
+            $isPendingKey = $false
+            $i++
+        }
         $uniqueKeys = @($keys | Select-Object -Unique)
         return ($keys.Count -eq $uniqueKeys.Count)
     }

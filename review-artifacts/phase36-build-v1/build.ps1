@@ -172,7 +172,7 @@ if ($version -ne 1) {
 
 # Component count
 $compCount = $reader.ReadUInt32()
-if ($compCount -lt 1 -or $compCount -gt 100) {
+if ($compCount -ne 5) {
     Write-Error "INTEGRITY FAILURE: invalid component count $compCount"
     exit 1
 }
@@ -204,6 +204,12 @@ for ($i = 0; $i -lt $compCount; $i++) {
     }
     $components[$compName] = $compData
     $componentNames += $compName
+}
+
+# Check for trailing bytes
+if ($reader.BaseStream.Position -ne $reader.BaseStream.Length) {
+    Write-Error "INTEGRITY FAILURE: trailing bytes after last component"
+    exit 1
 }
 
 $reader.Close()
@@ -242,7 +248,7 @@ if ($Mode -eq "Parent") {
         exit 1
     }
     $sb = [scriptblock]::Create($childSource)
-    & $sb -BatchNumber $BatchNumber -LauncherPath $PSCommandPath -PackageManifestJson $manifestJson -PackageSharedParserSource $sharedParserSource -PackageInteropSource $interopSource
+    & $sb -BatchNumber $BatchNumber -LauncherPath $PSCommandPath -PackageManifestJson $manifestJson -PackageSharedParserSource $sharedParserSource
 } else {
     Write-Error "INVALID INVOCATION: unknown mode $Mode"
     exit 1

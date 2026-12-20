@@ -3,7 +3,7 @@
 # This component is part of the authenticated launcher package.
 
 # Authoritative hash constants (used by both parent and child)
-$EXPECTED_CAP_RAW_HASH = 'ba9c5413cafe5fee837d0e6d399c6bc0686c642afa57c8c36c2d026bdc905760a6'
+$EXPECTED_CAP_RAW_HASH = 'ba9c5413cafe5fee837d0e6d399c6bc0686c642afa57c8c36c2d026bdc905760'
 $EXPECTED_CAP_SORTED_HASH = 'f3025d21711eefd0a9edb3b03c2c642e40b536e2c7c9619504d518bf462dd7cb'
 
 function Get-CapabilitySidInventory {
@@ -58,7 +58,10 @@ function Get-CapabilitySidInventory {
 
     $unique = @($sidList | Select-Object -Unique)
     if ($unique.Count -ne 141) { return $null }
-    $sorted = @($unique | Sort-Object { $_ })
+    $sortedList = [System.Collections.Generic.List[string]]::new()
+    foreach ($s in $unique) { $sortedList.Add($s) }
+    $sortedList.Sort([System.StringComparer]::Ordinal)
+    $sorted = @($sortedList)
     $joined = ($sorted -join "`n")
     $sha2 = [System.Security.Cryptography.SHA256]::Create()
     $sortedHash = [System.BitConverter]::ToString($sha2.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))).Replace('-','').ToLower()

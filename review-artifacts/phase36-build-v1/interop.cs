@@ -76,7 +76,7 @@ public static class P36Interop
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     public static extern bool ConvertSidToStringSidW(IntPtr Sid, out IntPtr StringSid);
 
-    [DllImport("advapi32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", SetLastError = true)]
     public static extern IntPtr LocalFree(IntPtr hMem);
 
     // ---- Safe buffer helpers ----

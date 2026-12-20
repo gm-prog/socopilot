@@ -9,8 +9,7 @@ param(
     [int]$BatchNumber,
     [string]$LauncherPath = '',
     [string]$PackageManifestJson = '',
-    [string]$PackageSharedParserSource = '',
-    [string]$PackageInteropSource = ''
+    [string]$PackageSharedParserSource = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,18 +27,8 @@ if (-not $PackageSharedParserSource) {
 }
 . ([scriptblock]::Create($PackageSharedParserSource))
 
-# ---- Load interop (authenticated package component) ----
-if (-not $PackageInteropSource) {
-    $preflightObj = [ordered]@{
-        type = "P36_CHILD_PREFLIGHT"
-        batch = $BatchNumber
-        status = "FAIL"
-        reason = "interop_missing"
-    }
-    Write-Output ($preflightObj | ConvertTo-Json -Compress)
-    exit 1
-}
-Add-Type -TypeDefinition $PackageInteropSource -Language CSharp -ErrorAction Stop
+# Interop type P36Interop is already loaded by the launcher process.
+# Do NOT recompile or call Add-Type here.
 
 # ---- Constants ----
 $PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -170,7 +159,12 @@ if ($opened -and $tokHandle -ne [IntPtr]::Zero) {
                     $stride = 12
                     for ($i = 0; $i -lt $privCount; $i++) {
                         $off = 4 + $i * $stride
-                        if ($off + $stride -gt $ret) { break }
+                        # Validate entry bounds
+                        if ($off + $stride -gt $ret) {
+                            $seDebugPresent = $false
+                            $seDebugEnabled = $false
+                            break
+                        }
                         $lo = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $off)
                         $hi = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $off + 4)
                         $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $off + 8)
@@ -210,15 +204,29 @@ if ($opened -and $tokHandle -ne [IntPtr]::Zero) {
                 $stride = if ([IntPtr]::Size -eq 8) { 16 } else { 8 }
                 for ($g = 0; $g -lt $groupCount; $g++) {
                     $entryOff = $offset + $g * $stride
-                    if ($entryOff + [IntPtr]::Size -gt $ret) { break }
-                    $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($buf, $entryOff)
-                    if ([P36Interop]::IsValidSidInBuffer($buf, $ret, $sidPtr)) {
-                        $sidStr = [P36Interop]::SidToString($sidPtr)
-                        $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $entryOff + [IntPtr]::Size)
-                        $enabled = ($attrs -band 0x00000004) -ne 0
-                        if ($sidStr -eq 'S-1-5-32-544' -and $enabled) { $adminSidsOk = $true }
-                        if ($sidStr -eq 'S-1-5-114' -and $enabled) { $localAdminAliasOk = $true }
+                    # Validate complete entry bounds
+                    if ($entryOff + $stride -gt $ret) {
+                        $preflightOk = $false
+                        $preflightReason = "truncated_group_entry"
+                        break
                     }
+                    $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($buf, $entryOff)
+                    # Validate SID pointer and structure
+                    if (-not [P36Interop]::IsValidSidInBuffer($buf, $ret, $sidPtr)) {
+                        $preflightOk = $false
+                        $preflightReason = "invalid_sid_pointer"
+                        break
+                    }
+                    $sidStr = [P36Interop]::SidToString($sidPtr)
+                    if ($null -eq $sidStr) {
+                        $preflightOk = $false
+                        $preflightReason = "sid_conversion_failed"
+                        break
+                    }
+                    $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $entryOff + [IntPtr]::Size)
+                    $enabled = ($attrs -band 0x00000004) -ne 0
+                    if ($sidStr -eq 'S-1-5-32-544' -and $enabled) { $adminSidsOk = $true }
+                    if ($sidStr -eq 'S-1-5-114' -and $enabled) { $localAdminAliasOk = $true }
                 }
             }
         } finally {
@@ -343,7 +351,9 @@ foreach ($entry in $batchManifest) {
             $recordObj = [ordered]@{ type = "P36_RECORD"; batch = $BatchNumber; pid = $targetPid; status = "CREATION_TIME_AFTER_BAND_START"; creation = $creationTime; bandStart = $bandStartFileTime }
             Write-Output ($recordObj | ConvertTo-Json -Compress)
             $recordCount++
-            continue
+            $stopped = $true
+            $stopReason = "CREATION_TIME_AFTER_BAND_START"
+            break
         }
 
         # Query full process image name
@@ -387,7 +397,9 @@ foreach ($entry in $batchManifest) {
             $recordObj = [ordered]@{ type = "P36_RECORD"; batch = $BatchNumber; pid = $targetPid; status = "TOKEN_OPEN_FAILED"; error = $err; protection = $protValue; protectionOk = $protOk }
             Write-Output ($recordObj | ConvertTo-Json -Compress)
             $recordCount++
-            continue
+            $stopped = $true
+            $stopReason = "TOKEN_OPEN_FAILED"
+            break
         }
 
         try {
@@ -496,59 +508,50 @@ foreach ($entry in $batchManifest) {
             $restrictedSids = @()
             $trCapacity = 0
             $trReturned = 0
-            $trFirstOk = $false
             $trFirstOk = [P36Interop]::GetTokenInformation($hToken, $TOKEN_RESTRICTED_SIDS, [IntPtr]::Zero, 0, [ref]$trCapacity)
             $trFirstErr = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
             $trOk = $false
-            if ($trFirstOk) {
-                # API succeeded with 0-length buffer — empty restricted list is valid
-                $trOk = $true
-                $trReturned = 0
-            } elseif ($trCapacity -gt 0) {
-                # Normal sizing response: allocate and retrieve
+            if ($trCapacity -le 0) {
+                # Zero or negative capacity: cannot validate structure, fail closed
+                $tokenDataValid = $false
+            } elseif ($trFirstOk) {
+                # API returned TRUE with capacity > 0 — unusual but treat as sizing response
                 $trBuf = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($trCapacity)
                 try {
                     $trOk = [P36Interop]::GetTokenInformation($hToken, $TOKEN_RESTRICTED_SIDS, $trBuf, $trCapacity, [ref]$trReturned)
-                    if (-not $trOk) {
+                    if (-not $trOk -or $trReturned -le 0 -or $trReturned -gt $trCapacity) {
                         $tokenDataValid = $false
-                    } elseif ($trReturned -le 0 -or $trReturned -gt $trCapacity) {
+                    } elseif ($trReturned -lt 4) {
                         $tokenDataValid = $false
-                    } elseif ($trReturned -eq 0) {
-                        # Empty result is valid (header with 0 count)
                     } else {
-                        # Validate header
-                        if ($trReturned -lt 4) {
+                        $rcount = [System.Runtime.InteropServices.Marshal]::ReadInt32($trBuf, 0)
+                        if ($rcount -lt 0 -or $rcount -gt 10000) {
                             $tokenDataValid = $false
                         } else {
-                            $rcount = [System.Runtime.InteropServices.Marshal]::ReadInt32($trBuf, 0)
-                            if ($rcount -lt 0 -or $rcount -gt 10000) {
+                            $roffset = if ([IntPtr]::Size -eq 8) { 8 } else { 4 }
+                            $rstride = if ([IntPtr]::Size -eq 8) { 16 } else { 8 }
+                            $expectedSize = $roffset + $rcount * $rstride
+                            if ($expectedSize -gt $trReturned) {
                                 $tokenDataValid = $false
                             } else {
-                                $roffset = if ([IntPtr]::Size -eq 8) { 8 } else { 4 }
-                                $rstride = if ([IntPtr]::Size -eq 8) { 16 } else { 8 }
-                                $expectedSize = $roffset + $rcount * $rstride
-                                if ($expectedSize -gt $trReturned) {
-                                    $tokenDataValid = $false
-                                } else {
-                                    for ($r = 0; $r -lt $rcount; $r++) {
-                                        $rentryOff = $roffset + $r * $rstride
-                                        if ($rentryOff + $rstride -gt $trReturned) {
-                                            $tokenDataValid = $false
-                                            break
-                                        }
-                                        $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($trBuf, $rentryOff)
-                                        $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($trBuf, $rentryOff + [IntPtr]::Size)
-                                        if (-not [P36Interop]::IsValidSidInBuffer($trBuf, $trReturned, $sidPtr)) {
-                                            $tokenDataValid = $false
-                                            break
-                                        }
-                                        $sidStr = [P36Interop]::SidToString($sidPtr)
-                                        if ($null -eq $sidStr) {
-                                            $tokenDataValid = $false
-                                            break
-                                        }
-                                        $restrictedSids += $sidStr
+                                for ($r = 0; $r -lt $rcount; $r++) {
+                                    $rentryOff = $roffset + $r * $rstride
+                                    if ($rentryOff + $rstride -gt $trReturned) {
+                                        $tokenDataValid = $false
+                                        break
                                     }
+                                    $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($trBuf, $rentryOff)
+                                    $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($trBuf, $rentryOff + [IntPtr]::Size)
+                                    if (-not [P36Interop]::IsValidSidInBuffer($trBuf, $trReturned, $sidPtr)) {
+                                        $tokenDataValid = $false
+                                        break
+                                    }
+                                    $sidStr = [P36Interop]::SidToString($sidPtr)
+                                    if ($null -eq $sidStr) {
+                                        $tokenDataValid = $false
+                                        break
+                                    }
+                                    $restrictedSids += $sidStr
                                 }
                             }
                         }
@@ -557,8 +560,52 @@ foreach ($entry in $batchManifest) {
                     [System.Runtime.InteropServices.Marshal]::FreeHGlobal($trBuf)
                 }
             } else {
-                # Genuine API failure: first call returned FALSE with 0 capacity
-                $tokenDataValid = $false
+                # Normal sizing response (first call returned FALSE): allocate and retrieve
+                $trBuf = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($trCapacity)
+                try {
+                    $trOk = [P36Interop]::GetTokenInformation($hToken, $TOKEN_RESTRICTED_SIDS, $trBuf, $trCapacity, [ref]$trReturned)
+                    if (-not $trOk) {
+                        $tokenDataValid = $false
+                    } elseif ($trReturned -le 0 -or $trReturned -gt $trCapacity) {
+                        $tokenDataValid = $false
+                    } elseif ($trReturned -lt 4) {
+                        $tokenDataValid = $false
+                    } else {
+                        $rcount = [System.Runtime.InteropServices.Marshal]::ReadInt32($trBuf, 0)
+                        if ($rcount -lt 0 -or $rcount -gt 10000) {
+                            $tokenDataValid = $false
+                        } else {
+                            $roffset = if ([IntPtr]::Size -eq 8) { 8 } else { 4 }
+                            $rstride = if ([IntPtr]::Size -eq 8) { 16 } else { 8 }
+                            $expectedSize = $roffset + $rcount * $rstride
+                            if ($expectedSize -gt $trReturned) {
+                                $tokenDataValid = $false
+                            } else {
+                                for ($r = 0; $r -lt $rcount; $r++) {
+                                    $rentryOff = $roffset + $r * $rstride
+                                    if ($rentryOff + $rstride -gt $trReturned) {
+                                        $tokenDataValid = $false
+                                        break
+                                    }
+                                    $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($trBuf, $rentryOff)
+                                    $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($trBuf, $rentryOff + [IntPtr]::Size)
+                                    if (-not [P36Interop]::IsValidSidInBuffer($trBuf, $trReturned, $sidPtr)) {
+                                        $tokenDataValid = $false
+                                        break
+                                    }
+                                    $sidStr = [P36Interop]::SidToString($sidPtr)
+                                    if ($null -eq $sidStr) {
+                                        $tokenDataValid = $false
+                                        break
+                                    }
+                                    $restrictedSids += $sidStr
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    [System.Runtime.InteropServices.Marshal]::FreeHGlobal($trBuf)
+                }
             }
 
             # Compare restricted SIDs against capability inventory

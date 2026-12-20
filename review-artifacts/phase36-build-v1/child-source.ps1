@@ -17,14 +17,26 @@ $ErrorActionPreference = 'Stop'
 
 # ---- Load shared capability parser (authenticated package component) ----
 if (-not $PackageSharedParserSource) {
-    Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=FAIL|reason=shared_parser_missing"
+    $preflightObj = [ordered]@{
+        type = "P36_CHILD_PREFLIGHT"
+        batch = $BatchNumber
+        status = "FAIL"
+        reason = "shared_parser_missing"
+    }
+    Write-Output ($preflightObj | ConvertTo-Json -Compress)
     exit 1
 }
 . ([scriptblock]::Create($PackageSharedParserSource))
 
 # ---- Load interop (authenticated package component) ----
 if (-not $PackageInteropSource) {
-    Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=FAIL|reason=interop_missing"
+    $preflightObj = [ordered]@{
+        type = "P36_CHILD_PREFLIGHT"
+        batch = $BatchNumber
+        status = "FAIL"
+        reason = "interop_missing"
+    }
+    Write-Output ($preflightObj | ConvertTo-Json -Compress)
     exit 1
 }
 Add-Type -TypeDefinition $PackageInteropSource -Language CSharp -ErrorAction Stop
@@ -39,7 +51,13 @@ $PROCESS_PROTECTION_LEVEL_INFO = 7
 
 # ---- Load manifest from authenticated package ----
 if (-not $PackageManifestJson) {
-    Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=FAIL|reason=manifest_missing"
+    $preflightObj = [ordered]@{
+        type = "P36_CHILD_PREFLIGHT"
+        batch = $BatchNumber
+        status = "FAIL"
+        reason = "manifest_missing"
+    }
+    Write-Output ($preflightObj | ConvertTo-Json -Compress)
     exit 1
 }
 $manifest = $PackageManifestJson | ConvertFrom-Json
@@ -49,7 +67,13 @@ if ($manifest -isnot [array]) { $manifest = @($manifest) }
 $capSidPath = 'C:\Users\deysa\.codex\cap_sid'
 $capSidResult = Get-CapabilitySidInventory -Path $capSidPath
 if ($null -eq $capSidResult) {
-    Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=FAIL|reason=cap_sid_inventory_invalid"
+    $preflightObj = [ordered]@{
+        type = "P36_CHILD_PREFLIGHT"
+        batch = $BatchNumber
+        status = "FAIL"
+        reason = "cap_sid_inventory_invalid"
+    }
+    Write-Output ($preflightObj | ConvertTo-Json -Compress)
     exit 1
 }
 $capSids = $capSidResult
@@ -214,7 +238,13 @@ if (-not $localAdminAliasOk) {
 
 # Emit preflight marker
 $preflightStatus = if ($preflightOk) { "OK" } else { "FAIL" }
-Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=$preflightStatus|reason=$preflightReason"
+$preflightObj = [ordered]@{
+    type = "P36_CHILD_PREFLIGHT"
+    batch = $BatchNumber
+    status = $preflightStatus
+    reason = $preflightReason
+}
+Write-Output ($preflightObj | ConvertTo-Json -Compress)
 
 if (-not $preflightOk) {
     exit 1
@@ -231,14 +261,26 @@ $bandByBatch = @{
 }
 $allowedBand = $bandByBatch[$BatchNumber]
 if (-not $allowedBand) {
-    Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=FAIL|reason=invalid_batch_number"
+    $preflightObj = [ordered]@{
+        type = "P36_CHILD_PREFLIGHT"
+        batch = $BatchNumber
+        status = "FAIL"
+        reason = "invalid_batch_number"
+    }
+    Write-Output ($preflightObj | ConvertTo-Json -Compress)
     exit 1
 }
 
 # Filter to this batch only
 $batchManifest = @($manifest | Where-Object { $_.band -eq $allowedBand })
 if ($batchManifest.Count -eq 0) {
-    Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=FAIL|reason=empty_batch"
+    $preflightObj = [ordered]@{
+        type = "P36_CHILD_PREFLIGHT"
+        batch = $BatchNumber
+        status = "FAIL"
+        reason = "empty_batch"
+    }
+    Write-Output ($preflightObj | ConvertTo-Json -Compress)
     exit 1
 }
 
@@ -264,32 +306,42 @@ foreach ($entry in $batchManifest) {
     $hProcess = [P36Interop]::OpenProcess($PROCESS_QUERY_LIMITED_INFORMATION, $false, $targetPid)
     if ($hProcess -eq [IntPtr]::Zero) {
         $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
-        Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=PROCESS_OPEN_FAILED|error=$err"
+        $recordObj = [ordered]@{ type = "P36_RECORD"; batch = $BatchNumber; pid = $targetPid; status = "PROCESS_OPEN_FAILED"; error = $err }
+        Write-Output ($recordObj | ConvertTo-Json -Compress)
         $recordCount++
-        continue
+        $stopped = $true
+        $stopReason = "PROCESS_OPEN_FAILED"
+        break
     }
 
     try {
         # Verify PID
         $actualPid = [P36Interop]::GetProcessId($hProcess)
         if ($actualPid -ne $targetPid) {
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=PID_MISMATCH|actual=$actualPid"
+            $recordObj = [ordered]@{ type = "P36_RECORD"; batch = $BatchNumber; pid = $targetPid; status = "PID_MISMATCH"; actual = $actualPid }
+            Write-Output ($recordObj | ConvertTo-Json -Compress)
             $recordCount++
-            continue
+            $stopped = $true
+            $stopReason = "PID_MISMATCH"
+            break
         }
 
         # Get process times
         $creationTime = 0; $exitTime = 0; $kernelTime = 0; $userTime = 0
         $timesOk = [P36Interop]::GetProcessTimes($hProcess, [ref]$creationTime, [ref]$exitTime, [ref]$kernelTime, [ref]$userTime)
         if (-not $timesOk) {
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=PROCESS_TIMES_FAILED"
+            $recordObj = [ordered]@{ type = "P36_RECORD"; batch = $BatchNumber; pid = $targetPid; status = "PROCESS_TIMES_FAILED" }
+            Write-Output ($recordObj | ConvertTo-Json -Compress)
             $recordCount++
-            continue
+            $stopped = $true
+            $stopReason = "PROCESS_TIMES_FAILED"
+            break
         }
 
         # Check creation time not later than band start
         if ($creationTime -gt $bandStartFileTime) {
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=CREATION_TIME_AFTER_BAND_START|creation=$creationTime|bandStart=$bandStartFileTime"
+            $recordObj = [ordered]@{ type = "P36_RECORD"; batch = $BatchNumber; pid = $targetPid; status = "CREATION_TIME_AFTER_BAND_START"; creation = $creationTime; bandStart = $bandStartFileTime }
+            Write-Output ($recordObj | ConvertTo-Json -Compress)
             $recordCount++
             continue
         }
@@ -306,9 +358,12 @@ foreach ($entry in $batchManifest) {
 
         # Compare image leaf (case-insensitive)
         if ($imageLeaf -ine $expectedImage) {
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=IMAGE_MISMATCH|expected=$expectedImage|actual=$imageLeaf"
+            $recordObj = [ordered]@{ type = "P36_RECORD"; batch = $BatchNumber; pid = $targetPid; status = "IMAGE_MISMATCH"; expected = $expectedImage; actual = $imageLeaf }
+            Write-Output ($recordObj | ConvertTo-Json -Compress)
             $recordCount++
-            continue
+            $stopped = $true
+            $stopReason = "IMAGE_MISMATCH"
+            break
         }
 
         # Query process protection level (class 7)
@@ -329,7 +384,8 @@ foreach ($entry in $batchManifest) {
         $tokenOpened = [P36Interop]::OpenProcessToken($hProcess, $TOKEN_QUERY, [ref]$hToken)
         if (-not $tokenOpened -or $hToken -eq [IntPtr]::Zero) {
             $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=TOKEN_OPEN_FAILED|error=$err|protection=$protValue|protectionOk=$protOk"
+            $recordObj = [ordered]@{ type = "P36_RECORD"; batch = $BatchNumber; pid = $targetPid; status = "TOKEN_OPEN_FAILED"; error = $err; protection = $protValue; protectionOk = $protOk }
+            Write-Output ($recordObj | ConvertTo-Json -Compress)
             $recordCount++
             continue
         }
@@ -344,8 +400,10 @@ foreach ($entry in $batchManifest) {
             $tokenUserSid = $null
             $tuCapacity = 0
             $tuReturned = 0
-            [P36Interop]::GetTokenInformation($hToken, $TOKEN_USER, [IntPtr]::Zero, 0, [ref]$tuCapacity) | Out-Null
-            if ($tuCapacity -le 0) {
+            $tuFirstOk = [P36Interop]::GetTokenInformation($hToken, $TOKEN_USER, [IntPtr]::Zero, 0, [ref]$tuCapacity)
+            if (-not $tuFirstOk -and $tuCapacity -le 0) {
+                $tokenDataValid = $false
+            } elseif ($tuCapacity -le 0) {
                 $tokenDataValid = $false
             } else {
                 $tuBuf = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($tuCapacity)
@@ -378,8 +436,10 @@ foreach ($entry in $batchManifest) {
             $tokenGroupSids = @()
             $tgCapacity = 0
             $tgReturned = 0
-            [P36Interop]::GetTokenInformation($hToken, $TOKEN_GROUPS, [IntPtr]::Zero, 0, [ref]$tgCapacity) | Out-Null
-            if ($tgCapacity -le 0) {
+            $tgFirstOk = [P36Interop]::GetTokenInformation($hToken, $TOKEN_GROUPS, [IntPtr]::Zero, 0, [ref]$tgCapacity)
+            if (-not $tgFirstOk -and $tgCapacity -le 0) {
+                $tokenDataValid = $false
+            } elseif ($tgCapacity -le 0) {
                 $tokenDataValid = $false
             } else {
                 $tgBuf = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($tgCapacity)
@@ -436,22 +496,26 @@ foreach ($entry in $batchManifest) {
             $restrictedSids = @()
             $trCapacity = 0
             $trReturned = 0
-            [P36Interop]::GetTokenInformation($hToken, $TOKEN_RESTRICTED_SIDS, [IntPtr]::Zero, 0, [ref]$trCapacity) | Out-Null
-            if ($trCapacity -le 0) {
-                # Zero capacity means no restricted SIDs — but API must have succeeded
-                # Check if the first call succeeded (capacity 0 is valid only if API returned success)
-                $trCapacity = 0
+            $trFirstOk = $false
+            $trFirstOk = [P36Interop]::GetTokenInformation($hToken, $TOKEN_RESTRICTED_SIDS, [IntPtr]::Zero, 0, [ref]$trCapacity)
+            $trFirstErr = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            $trOk = $false
+            if ($trFirstOk) {
+                # API succeeded with 0-length buffer — empty restricted list is valid
+                $trOk = $true
                 $trReturned = 0
-                $trOk = $true  # Empty restricted list is valid
-            } else {
+            } elseif ($trCapacity -gt 0) {
+                # Normal sizing response: allocate and retrieve
                 $trBuf = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($trCapacity)
                 try {
                     $trOk = [P36Interop]::GetTokenInformation($hToken, $TOKEN_RESTRICTED_SIDS, $trBuf, $trCapacity, [ref]$trReturned)
-                    if (-not $trOk -or $trReturned -lt 0 -or $trReturned -gt $trCapacity) {
+                    if (-not $trOk) {
+                        $tokenDataValid = $false
+                    } elseif ($trReturned -le 0 -or $trReturned -gt $trCapacity) {
                         $tokenDataValid = $false
                     } elseif ($trReturned -eq 0) {
-                        # Empty result is valid
-                    } elseif ($trReturned -gt 0) {
+                        # Empty result is valid (header with 0 count)
+                    } else {
                         # Validate header
                         if ($trReturned -lt 4) {
                             $tokenDataValid = $false
@@ -492,6 +556,9 @@ foreach ($entry in $batchManifest) {
                 } finally {
                     [System.Runtime.InteropServices.Marshal]::FreeHGlobal($trBuf)
                 }
+            } else {
+                # Genuine API failure: first call returned FALSE with 0 capacity
+                $tokenDataValid = $false
             }
 
             # Compare restricted SIDs against capability inventory
@@ -518,9 +585,39 @@ foreach ($entry in $batchManifest) {
             $groupList = $tokenGroupSids -join ';'
 
             if ($tokenDataValid -and $null -ne $tokenUserSid) {
-                Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=COMPLETE|image=$imageLeaf|protection=$protValue|protectionOk=$protOk|tokenUser=$tokenUserSid|tokenGroups=$($tokenGroupSids.Count)|tokenRestricted=$($restrictedSids.Count)|restrictedMatches=$restrictedMatchCount|codexMatches=$codexMatchCount|restrictedList=$restrictedList"
+                $recordObj = [ordered]@{
+                    type = "P36_RECORD"
+                    batch = $BatchNumber
+                    pid = $targetPid
+                    status = "COMPLETE"
+                    image = $imageLeaf
+                    protection = $protValue
+                    protectionOk = $protOk
+                    tokenUser = $tokenUserSid
+                    tokenGroups = $tokenGroupSids.Count
+                    tokenRestricted = $restrictedSids.Count
+                    restrictedMatches = $restrictedMatchCount
+                    codexMatches = $codexMatchCount
+                    restrictedList = $restrictedList
+                }
+                Write-Output ($recordObj | ConvertTo-Json -Compress)
             } else {
-                Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=INCOMPLETE_TOKEN_DATA|image=$imageLeaf|protection=$protValue|protectionOk=$protOk|tokenUser=$tokenUserSid|tokenGroups=$($tokenGroupSids.Count)|tokenRestricted=$($restrictedSids.Count)|tuOk=$tuOk|tgOk=$tgOk|trOk=$trOk"
+                $recordObj = [ordered]@{
+                    type = "P36_RECORD"
+                    batch = $BatchNumber
+                    pid = $targetPid
+                    status = "INCOMPLETE_TOKEN_DATA"
+                    image = $imageLeaf
+                    protection = $protValue
+                    protectionOk = $protOk
+                    tokenUser = $tokenUserSid
+                    tokenGroups = $tokenGroupSids.Count
+                    tokenRestricted = $restrictedSids.Count
+                    tuOk = $tuOk
+                    tgOk = $tgOk
+                    trOk = $trOk
+                }
+                Write-Output ($recordObj | ConvertTo-Json -Compress)
                 $stopped = $true
                 $stopReason = "INCOMPLETE_TOKEN_DATA"
             }
@@ -551,7 +648,21 @@ foreach ($entry in $batchManifest) {
 }
 
 # Emit summary and completion markers
-Write-Output "P36_SUMMARY|batch=$BatchNumber|records=$recordCount|stopped=$stopped|stopReason=$stopReason"
-Write-Output "P36_CHILD_DONE|batch=$BatchNumber|status=OK|records=$recordCount|stopped=$stopped"
+$summaryObj = [ordered]@{
+    type = "P36_SUMMARY"
+    batch = $BatchNumber
+    records = $recordCount
+    stopped = $stopped
+    stopReason = $stopReason
+}
+Write-Output ($summaryObj | ConvertTo-Json -Compress)
+$completionObj = [ordered]@{
+    type = "P36_COMPLETION"
+    batch = $BatchNumber
+    status = "OK"
+    records = $recordCount
+    stopped = $stopped
+}
+Write-Output ($completionObj | ConvertTo-Json -Compress)
 
 exit 0

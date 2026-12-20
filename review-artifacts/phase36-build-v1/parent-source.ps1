@@ -40,10 +40,6 @@ $BAND_COUNTS = @{
 # Canonical manifest digest
 $EXPECTED_MANIFEST_HASH = '94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17'
 
-# Capability SID inventory expected hashes
-$EXPECTED_CAP_RAW_HASH = 'ba9c5413cafe5fee837d0e6d399c6bc0686c642afa57c8c36c2d026bdc905760a6'
-$EXPECTED_CAP_SORTED_HASH = 'f3025d21711eefd0a9edb3b03c2c642e40b536e2c7c9619504d518bf462dd7cb'
-
 # Dedicated Codex identity SIDs
 $CODEX_SIDS = @(
     'S-1-5-21-2717640754-4013591676-3124004338-1034',
@@ -142,13 +138,8 @@ if (-not $sharedParserSource) {
 }
 . ([scriptblock]::Create($sharedParserSource))
 
-# ---- Load interop (authenticated package component) ----
-$interopSourceToUse = $PackageInteropSource
-if (-not $interopSourceToUse) {
-    Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=interop_missing'
-    exit 1
-}
-. ([scriptblock]::Create($interopSourceToUse))
+# Interop type P36Interop is already loaded by the launcher process.
+# Do NOT recompile or dot-source C# source here.
 
 # ---- Helper: canonical manifest hash ----
 function Get-ManifestCanonicalHash {
@@ -246,15 +237,17 @@ function Test-CallerPreflight {
             $adminOk = $false; $localAdminOk = $false
             for ($g=0; $g -lt $groupCount; $g++) {
                 $entryOff = $offset + $g*$stride
-                if ($entryOff + [IntPtr]::Size -gt $ret) { $result.Ok = $false; $result.Reason = 'truncated_groups'; return $result }
+                # Validate complete entry bounds
+                if ($entryOff + $stride -gt $ret) { $result.Ok = $false; $result.Reason = 'truncated_groups'; return $result }
                 $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($buf,$entryOff)
-                if ([P36Interop]::IsValidSidInBuffer($buf,$ret,$sidPtr)) {
-                    $sidStr = [P36Interop]::SidToString($sidPtr)
-                    $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $entryOff + [IntPtr]::Size)
-                    $enabled = ($attrs -band 0x00000004) -ne 0
-                    if ($sidStr -eq 'S-1-5-32-544' -and $enabled) { $adminOk = $true }
-                    if ($sidStr -eq 'S-1-5-114' -and $enabled) { $localAdminOk = $true }
-                }
+                # Validate SID pointer bounds and structure
+                if (-not [P36Interop]::IsValidSidInBuffer($buf,$ret,$sidPtr)) { $result.Ok = $false; $result.Reason = 'invalid_sid_pointer'; return $result }
+                $sidStr = [P36Interop]::SidToString($sidPtr)
+                if ($null -eq $sidStr) { $result.Ok = $false; $result.Reason = 'sid_conversion_failed'; return $result }
+                $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $entryOff + [IntPtr]::Size)
+                $enabled = ($attrs -band 0x00000004) -ne 0
+                if ($sidStr -eq 'S-1-5-32-544' -and $enabled) { $adminOk = $true }
+                if ($sidStr -eq 'S-1-5-114' -and $enabled) { $localAdminOk = $true }
             }
             if (-not $adminOk) { $result.Ok = $false; $result.Reason = 'builtin_administrators_not_enabled'; return $result }
             if (-not $localAdminOk) { $result.Ok = $false; $result.Reason = 'local_administrators_alias_not_enabled'; return $result }
@@ -444,47 +437,89 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
         if (-not $isBenign) { $stderrFatal = $true }
     }
 
-    # Parse child output
+    # Parse child output as JSON Lines
     $lines = $stdout -split "`r?`n"
-    $preflightLines = @($lines | Where-Object { $_ -match '^P36_CHILD_PREFLIGHT\|' })
-    $recordLines = @($lines | Where-Object { $_ -match '^P36_RECORD\|' })
-    $summaryLines = @($lines | Where-Object { $_ -match '^P36_SUMMARY\|' })
-    $doneLines = @($lines | Where-Object { $_ -match '^P36_CHILD_DONE\|' })
+    # Filter out empty lines (trailing newline)
+    $nonEmptyLines = @($lines | Where-Object { $_.Trim() -ne '' })
+
+    # Helper: detect duplicate JSON property names
+    function Test-NoDuplicateJsonKeys {
+        param([string]$JsonStr)
+        # Extract top-level property names using regex
+        $keyMatches = [regex]::Matches($JsonStr, '"([^"]+)"\s*:')
+        $keys = @()
+        foreach ($m in $keyMatches) { $keys += $m.Groups[1].Value }
+        $uniqueKeys = @($keys | Select-Object -Unique)
+        return ($keys.Count -eq $uniqueKeys.Count)
+    }
+
+    # Parse all lines as JSON
+    $parsedObjects = @()
+    $parseOk = $true
+    $parseErrors = @()
+    foreach ($line in $nonEmptyLines) {
+        $trimmed = $line.Trim()
+        if (-not (Test-NoDuplicateJsonKeys -JsonStr $trimmed)) {
+            $parseOk = $false
+            $parseErrors += 'duplicate_json_key'
+            continue
+        }
+        try {
+            $obj = $trimmed | ConvertFrom-Json
+            $parsedObjects += $obj
+        } catch {
+            $parseOk = $false
+            $parseErrors += "invalid_json: $_"
+        }
+    }
+
+    # Classify by type field
+    $preflightObjs = @($parsedObjects | Where-Object { $_.type -eq 'P36_CHILD_PREFLIGHT' })
+    $recordObjs = @($parsedObjects | Where-Object { $_.type -eq 'P36_RECORD' })
+    $summaryObjs = @($parsedObjects | Where-Object { $_.type -eq 'P36_SUMMARY' })
+    $completionObjs = @($parsedObjects | Where-Object { $_.type -eq 'P36_COMPLETION' })
 
     $batchValid = $true
     $validationReasons = @()
 
+    if (-not $parseOk) { $batchValid = $false; $validationReasons += $parseErrors }
+
     # Cardinality checks
-    if ($preflightLines.Count -ne 1) { $batchValid = $false; $validationReasons += "preflight_cardinality_$($preflightLines.Count)" }
-    if ($summaryLines.Count -ne 1) { $batchValid = $false; $validationReasons += "summary_cardinality_$($summaryLines.Count)" }
-    if ($doneLines.Count -ne 1) { $batchValid = $false; $validationReasons += "done_cardinality_$($doneLines.Count)" }
-    if ($recordLines.Count -ne $batchExpectedCount) { $batchValid = $false; $validationReasons += "record_count_$($recordLines.Count)_vs_$batchExpectedCount" }
+    if ($preflightObjs.Count -ne 1) { $batchValid = $false; $validationReasons += "preflight_cardinality_$($preflightObjs.Count)" }
+    if ($summaryObjs.Count -ne 1) { $batchValid = $false; $validationReasons += "summary_cardinality_$($summaryObjs.Count)" }
+    if ($completionObjs.Count -ne 1) { $batchValid = $false; $validationReasons += "completion_cardinality_$($completionObjs.Count)" }
+    if ($recordObjs.Count -ne $batchExpectedCount) { $batchValid = $false; $validationReasons += "record_count_$($recordObjs.Count)_vs_$batchExpectedCount" }
 
     # Preflight status
     $preflightOk = $false
-    if ($preflightLines.Count -eq 1) {
-        if ($preflightLines[0] -match 'status=OK') { $preflightOk = $true }
+    if ($preflightObjs.Count -eq 1) {
+        if ($preflightObjs[0].status -eq 'OK') { $preflightOk = $true }
         else { $batchValid = $false; $validationReasons += 'preflight_not_ok' }
     }
 
     # Exit code
     if ($exitCode -ne 0) { $batchValid = $false; $validationReasons += "exit_code_$exitCode" }
     if ($stderrFatal) { $batchValid = $false; $validationReasons += 'unexpected_stderr' }
-    if ($null -eq $exited -or -not $exited) { } # already handled
 
     # Parse records and validate fields
     $batchRecords = @()
     $batchPidsSeen = @()
-    foreach ($rl in $recordLines) {
-        # Parse key=value pairs after the marker prefix
-        $fields = @{}
-        $prefix = 'P36_RECORD|'
-        $rest = $rl.Substring($prefix.Length)
-        foreach ($part in ($rest -split '\|')) {
-            if ($part -match '^([^=]+)=(.*)$') { $fields[$Matches[1]] = $Matches[2] }
-        }
+    foreach ($robj in $recordObjs) {
+        $fields = [ordered]@{}
+        $fields['type'] = $robj.type
+        $fields['batch'] = $robj.batch
+        $fields['pid'] = $robj.pid
+        $fields['status'] = $robj.status
+        if ($robj.PSObject.Properties.Name -contains 'image') { $fields['image'] = $robj.image }
+        if ($robj.PSObject.Properties.Name -contains 'protection') { $fields['protection'] = $robj.protection }
+        if ($robj.PSObject.Properties.Name -contains 'protectionOk') { $fields['protectionOk'] = $robj.protectionOk }
+        if ($robj.PSObject.Properties.Name -contains 'tokenUser') { $fields['tokenUser'] = $robj.tokenUser }
+        if ($robj.PSObject.Properties.Name -contains 'tokenGroups') { $fields['tokenGroups'] = $robj.tokenGroups }
+        if ($robj.PSObject.Properties.Name -contains 'tokenRestricted') { $fields['tokenRestricted'] = $robj.tokenRestricted }
+        if ($robj.PSObject.Properties.Name -contains 'restrictedMatches') { $fields['restrictedMatches'] = $robj.restrictedMatches }
+        if ($robj.PSObject.Properties.Name -contains 'codexMatches') { $fields['codexMatches'] = $robj.codexMatches }
         $batchRecords += $fields
-        if ($fields.ContainsKey('pid')) { $batchPidsSeen += [int]$fields['pid'] }
+        if ($null -ne $robj.pid) { $batchPidsSeen += [int]$robj.pid }
     }
 
     # Check duplicates / missing / unexpected PIDs
@@ -500,19 +535,22 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
 
     # Validate each record: only COMPLETE records with all required fields are accepted.
     foreach ($rec in $batchRecords) {
-        if (-not $rec.ContainsKey('batch') -or -not $rec.ContainsKey('pid') -or -not $rec.ContainsKey('status')) {
-            $batchValid = $false; $validationReasons += "missing_required_field_$($rec['pid'])"; continue
+        if (-not $rec.Contains('batch') -or -not $rec.Contains('pid') -or -not $rec.Contains('status')) {
+            $batchValid = $false; $validationReasons += "missing_required_field"; continue
         }
-        if ($rec['batch'] -ne "$batchNum") { $batchValid = $false; $validationReasons += "wrong_batch_$($rec['pid'])" }
+        if ($rec['batch'] -ne $batchNum) { $batchValid = $false; $validationReasons += "wrong_batch_$($rec['pid'])" }
         $manEntry = $manifest | Where-Object { $_.pid -eq [int]$rec['pid'] } | Select-Object -First 1
         if ($null -eq $manEntry) { $batchValid = $false; $validationReasons += "no_manifest_entry_$($rec['pid'])"; continue }
         if ($rec['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += "non_complete_status_$($rec['pid'])_$($rec['status'])"; continue }
         foreach ($field in @('image','protection','protectionOk','tokenUser','tokenGroups','tokenRestricted','restrictedMatches','codexMatches')) {
-            if (-not $rec.ContainsKey($field)) { $batchValid = $false; $validationReasons += "missing_field_${field}_$($rec['pid'])" }
+            if (-not $rec.Contains($field)) { $batchValid = $false; $validationReasons += "missing_field_${field}_$($rec['pid'])" }
         }
         if ($rec['image'] -ne $manEntry.imageLeaf) { $batchValid = $false; $validationReasons += "image_mismatch_$($rec['pid'])" }
-        if ($rec['protectionOk'] -ne 'True') { $batchValid = $false; $validationReasons += "protection_query_failed_$($rec['pid'])" }
+        if ($rec['protectionOk'] -ne $true -and $rec['protectionOk'] -ne 'True') { $batchValid = $false; $validationReasons += "protection_query_failed_$($rec['pid'])" }
         if ($rec['tokenUser'] -eq '' -or $null -eq $rec['tokenUser']) { $batchValid = $false; $validationReasons += "incomplete_token_$($rec['pid'])" }
+        # Check match counts are exactly numeric zero
+        if ($rec['restrictedMatches'] -ne 0) { $batchValid = $false; $validationReasons += "nonzero_restricted_matches_$($rec['pid'])" }
+        if ($rec['codexMatches'] -ne 0) { $batchValid = $false; $validationReasons += "nonzero_codex_matches_$($rec['pid'])" }
     }
     # Every expected PID must have exactly one COMPLETE record.
     foreach ($ep in $batchExpectedPids) {
@@ -521,22 +559,22 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
         elseif ($matching[0]['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += "non_complete_$ep" }
     }
 
-    # Summary marker validation
+    # Summary validation
     $summaryStopped = $false
     $summaryRecordCount = 0
-    if ($summaryLines.Count -eq 1) {
-        if ($summaryLines[0] -match 'stopped=True') { $summaryStopped = $true }
-        if ($summaryLines[0] -match 'records=(\d+)') { $summaryRecordCount = [int]$Matches[1] }
-        if ($summaryRecordCount -ne $recordLines.Count) { $batchValid = $false; $validationReasons += 'summary_count_mismatch' }
-        if ($summaryStopped) { $batchValid = $false; $validationReasons += 'stopped_true' }
+    if ($summaryObjs.Count -eq 1) {
+        $summaryStopped = $summaryObjs[0].stopped
+        $summaryRecordCount = $summaryObjs[0].records
+        if ($summaryRecordCount -ne $recordObjs.Count) { $batchValid = $false; $validationReasons += 'summary_count_mismatch' }
+        if ($summaryStopped -eq $true) { $batchValid = $false; $validationReasons += 'stopped_true' }
     }
 
-    # Done marker validation
-    if ($doneLines.Count -eq 1) {
-        if ($doneLines[0] -match 'records=(\d+)') {
-            $doneCount = [int]$Matches[1]
-            if ($doneCount -ne $batchExpectedCount) { $batchValid = $false; $validationReasons += 'done_count_mismatch' }
-        } else { $batchValid = $false; $validationReasons += 'done_no_count' }
+    # Completion validation
+    if ($completionObjs.Count -eq 1) {
+        if ($completionObjs[0].status -ne 'OK') { $batchValid = $false; $validationReasons += 'completion_not_ok' }
+        $completionRecordCount = $completionObjs[0].records
+        if ($completionRecordCount -ne $batchExpectedCount) { $batchValid = $false; $validationReasons += 'completion_count_mismatch' }
+        if ($completionObjs[0].stopped -eq $true) { $batchValid = $false; $validationReasons += 'completion_stopped_true' }
     }
 
     if (-not $batchValid) {

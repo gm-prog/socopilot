@@ -235,7 +235,7 @@ if ($Mode -eq "Parent") {
         exit 1
     }
     $sb = [scriptblock]::Create($parentSource)
-    & $sb -LauncherPath $PSCommandPath -PackageManifestJson $manifestJson -PackageSharedParserSource $sharedParserSource -PackageInteropSource $interopSource -PackageChildSource $childSource
+    & $sb -LauncherPath $PSCommandPath -PackageManifestJson $manifestJson -PackageSharedParserSource $sharedParserSource
 } elseif ($Mode -eq "Child") {
     if ($BatchNumber -lt 1 -or $BatchNumber -gt 6) {
         Write-Error "INVALID INVOCATION: BatchNumber must be 1-6 in Child mode"

@@ -78,7 +78,7 @@ $sourceText = [System.Text.Encoding]::UTF8.GetString($decompressedBytes)
 
 # Create and invoke script block ONLY after successful verification
 $sb = [scriptblock]::Create($sourceText)
-& $sb
+& $sb @args
 '@
 
 $launcherContent = $launcherTemplate.Replace("HASH_PLACEHOLDER", $hashHex).Replace("PAYLOAD_PLACEHOLDER", $b64)

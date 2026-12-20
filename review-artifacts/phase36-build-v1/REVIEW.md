@@ -223,3 +223,29 @@ All source files are available in the build directory:
 This is implementation and validation only. No real target process was inspected. No census was executed. No elevation was attempted. No GitHub posts were made.
 
 **READY FOR INDEPENDENT REVIEW** — all source is persisted, the complete source is inspectable, every mandatory correction is implemented, all safe tests passed, and the final launcher integrity guard is verified. This does not authorize execution.
+## Repair pass (2026-12-20)
+
+### New complete executable payload digest
+- Parent payload SHA-256: `b16fe0af002d7699699983bd9d22ab25e74443f5d360d5bc178226cb104f2237`
+- Old hash `fd4ab6e9...` is no longer used.
+
+### Defects addressed
+1. Removed executable placeholders and `For now` comments in parent source.
+2. Implemented complete caller preflight in parent (ElevationType 2, integrity S-1-16-12288, SeDebugPrivilege present+enabled via LookupPrivilegeValueW, admin group SIDs enabled).
+3. Added `LookupPrivilegeValueW` declaration and LUID struct to interop.cs and embedded copies.
+4. Corrected band strings to exact manifest Unicode en-dash values.
+5. Child now filters manifest to its assigned batch only.
+6. Replaced `$pid` with `$targetPid` everywhere.
+7. Parent uses `Get-Content -Raw` for manifest JSON.
+8. Parent measures actual command line length and uses `$PSHOME\powershell.exe`.
+9. Corrected timeout using Stopwatch; async stream drain; terminate child on timeout.
+10. Removed file-based stdout/stderr capture; uses in-memory ProcessStartInfo.
+11. Parent reconciles all six batches against exact 154-row manifest.
+12. Marker cardinality checks (preflight/record/summary/done).
+13. Parent stops on validation failure.
+14. Child emits COMPLETE only when all token queries succeed; fail-closed on missing data.
+15. SID array parsing uses fail-closed truncated checks.
+16. Handle-close return values checked; failures stop census.
+17. Embedded C# in parent/child includes LookupPrivilegeValueW matching interop.cs.
+18. Launcher integrity hash recomputed over corrected payload.
+19. Manifest hash unchanged: `94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17`.

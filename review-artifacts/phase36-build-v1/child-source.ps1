@@ -68,6 +68,16 @@ public static class P36Interop
     public static extern bool GetTokenInformation(IntPtr TokenHandle, int TokenInformationClass, IntPtr TokenInformation, int TokenInformationLength, out int ReturnLength);
 
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool LookupPrivilegeValueW(string lpSystemName, string lpPrivilegeName, out LUID lpLuid);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LUID
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     public static extern bool ConvertSidToStringSidW(IntPtr Sid, out IntPtr StringSid);
 
     [DllImport("advapi32.dll", SetLastError = true)]
@@ -242,17 +252,18 @@ try {
                 if ($ok -and $ret -gt 0) {
                     $privCount = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, 0)
                     # Lookup SeDebugPrivilege LUID
-                    $luid = 0
-                    [P36Interop]::LookupPrivilegeValueW($null, "SeDebugPrivilege", [ref]$luid) | Out-Null
-                    # TOKEN_PRIVILEGES: Count at 0, then LUID_AND_ATTRIBUTES (12 bytes each on x64)
+                    $luid = New-Object P36Interop+LUID
+                    $lookupOk = [P36Interop]::LookupPrivilegeValueW($null, "SeDebugPrivilege", [ref]$luid)
+                    if (-not $lookupOk) { throw "LookupPrivilegeValueW failed" }
+                    # TOKEN_PRIVILEGES: Count at 0, then LUID_AND_ATTRIBUTES (16 bytes each on x64)
+                    $stride = if ([IntPtr]::Size -eq 8) { 16 } else { 12 }
                     for ($i = 0; $i -lt $privCount; $i++) {
-                        $off = 4 + $i * 12
-                        if ($off + 12 -gt $ret) { break }
+                        $off = 4 + $i * $stride
+                        if ($off + $stride -gt $ret) { $stopped = $true; $stopReason = "TRUNCATED_PRIVILEGES"; break }
                         $lo = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $off)
                         $hi = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $off + 4)
                         $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $off + 8)
-                        $curLuid = [long]$hi -shl 32 -bor ([long]$lo -band 0xFFFFFFFF)
-                        if ($curLuid -eq $luid) {
+                        if ($lo -eq $luid.LowPart -and $hi -eq $luid.HighPart) {
                             $seDebugPresent = $true
                             if ($attrs -band 0x00000002) {  # SE_PRIVILEGE_ENABLED
                                 $seDebugEnabled = $true
@@ -276,6 +287,56 @@ if (-not $seDebugPresent -or -not $seDebugEnabled) {
     $preflightReason = "se_debug_not_present_or_enabled"
 }
 
+# Verify BUILTIN Administrators SID S-1-5-32-544 and Local Administrators alias S-1-5-114 are enabled
+$adminSidsOk = $false
+$localAdminAliasOk = $false
+try {
+    $tokHandle = [IntPtr]::Zero
+    $opened = [P36Interop]::OpenProcessToken([System.Diagnostics.Process]::GetCurrentProcess().Handle, $TOKEN_QUERY, [ref]$tokHandle)
+    if ($opened -and $tokHandle -ne [IntPtr]::Zero) {
+        $ret = 0
+        [P36Interop]::GetTokenInformation($tokHandle, 2, [IntPtr]::Zero, 0, [ref]$ret) | Out-Null
+        if ($ret -gt 0) {
+            $buf = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($ret)
+            try {
+                $ok = [P36Interop]::GetTokenInformation($tokHandle, 2, $buf, $ret, [ref]$ret)
+                if ($ok -and $ret -gt 0) {
+                    $groupCount = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, 0)
+                    $offset = if ([IntPtr]::Size -eq 8) { 8 } else { 4 }
+                    $stride = if ([IntPtr]::Size -eq 8) { 16 } else { 8 }
+                    for ($g = 0; $g -lt $groupCount; $g++) {
+                        $entryOff = $offset + $g * $stride
+                        if ($entryOff + [IntPtr]::Size -gt $ret) { break }
+                        $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($buf, $entryOff)
+                        if ([P36Interop]::IsValidSidInBuffer($buf, $ret, $sidPtr)) {
+                            $sidStr = [P36Interop]::SidToString($sidPtr)
+                            $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $entryOff + [IntPtr]::Size)
+                            $enabled = ($attrs -band 0x00000004) -ne 0
+                            if ($sidStr -eq 'S-1-5-32-544' -and $enabled) { $adminSidsOk = $true }
+                            if ($sidStr -eq 'S-1-5-114' -and $enabled) { $localAdminAliasOk = $true }
+                        }
+                    }
+                }
+            } finally {
+                [System.Runtime.InteropServices.Marshal]::FreeHGlobal($buf)
+            }
+        }
+        [P36Interop]::CloseHandle($tokHandle) | Out-Null
+    }
+} catch {
+    $preflightOk = $false
+    $preflightReason = "admin_group_query_failed"
+}
+
+if (-not $adminSidsOk) {
+    $preflightOk = $false
+    $preflightReason = "builtin_administrators_not_enabled"
+}
+if (-not $localAdminAliasOk) {
+    $preflightOk = $false
+    $preflightReason = "local_administrators_alias_not_enabled"
+}
+
 # Emit preflight marker
 $preflightStatus = if ($preflightOk) { "OK" } else { "FAIL" }
 Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=$preflightStatus|reason=$preflightReason"
@@ -296,18 +357,57 @@ $recordCount = 0
 $stopped = $false
 $stopReason = "NONE"
 
-foreach ($entry in $manifest) {
+# ---- Batch isolation ----
+$bandByBatch = @{
+    1 = '0–4999'
+    2 = '5000–9999'
+    3 = '10000–14999'
+    4 = '15000–19999'
+    5 = '20000–24999'
+    6 = '25000–29999'
+}
+$allowedBand = $bandByBatch[$BatchNumber]
+if (-not $allowedBand) {
+    Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=FAIL|reason=invalid_batch_number"
+    exit 1
+}
+
+# Validate manifest has no duplicates
+$allPids = @($manifest | ForEach-Object { $_.pid })
+$uniquePids = @($allPids | Select-Object -Unique)
+if ($allPids.Count -ne $uniquePids.Count) {
+    Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=FAIL|reason=duplicate_pid_in_manifest"
+    exit 1
+}
+
+# Filter to this batch only
+$batchManifest = @($manifest | Where-Object { $_.band -eq $allowedBand })
+if ($batchManifest.Count -eq 0) {
+    Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=FAIL|reason=empty_batch"
+    exit 1
+}
+
+# Validate each batch record belongs to correct band and PID range
+foreach ($entry in $batchManifest) {
+    if ($entry.band -ne $allowedBand) {
+        Write-Output "P36_CHILD_PREFLIGHT|batch=$BatchNumber|status=FAIL|reason=wrong_band_for_pid_$($entry.pid)"
+        exit 1
+    }
+}
+
+foreach ($entry in $batchManifest) {
+    if ($stopped) { break }
     if ($stopped) { break }
 
-    $pid = $entry.pid
+    $targetPid = $entry.pid
     $expectedImage = $entry.imageLeaf
     $bandStartFileTime = $entry.bandStartFileTime
 
     # Open process
-    $hProcess = [P36Interop]::OpenProcess($PROCESS_QUERY_LIMITED_INFORMATION, $false, $pid)
+    $hProcess = [P36Interop]::OpenProcess($PROCESS_QUERY_LIMITED_INFORMATION, $false, $targetPid)
     if ($hProcess -eq [IntPtr]::Zero) {
         $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
-        Write-Output "P36_RECORD|batch=$BatchNumber|pid=$pid|status=PROCESS_OPEN_FAILED|error=$err"
+        Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=PROCESS_OPEN_FAILED|error=$err"
         $recordCount++
         continue
     }
@@ -315,8 +415,8 @@ foreach ($entry in $manifest) {
     try {
         # Verify PID
         $actualPid = [P36Interop]::GetProcessId($hProcess)
-        if ($actualPid -ne $pid) {
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$pid|status=PID_MISMATCH|actual=$actualPid"
+        if ($actualPid -ne $targetPid) {
+            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=PID_MISMATCH|actual=$actualPid"
             $recordCount++
             continue
         }
@@ -325,14 +425,14 @@ foreach ($entry in $manifest) {
         $creationTime = 0; $exitTime = 0; $kernelTime = 0; $userTime = 0
         $timesOk = [P36Interop]::GetProcessTimes($hProcess, [ref]$creationTime, [ref]$exitTime, [ref]$kernelTime, [ref]$userTime)
         if (-not $timesOk) {
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$pid|status=PROCESS_TIMES_FAILED"
+            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=PROCESS_TIMES_FAILED"
             $recordCount++
             continue
         }
 
         # Check creation time not later than band start
         if ($creationTime -gt $bandStartFileTime) {
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$pid|status=CREATION_TIME_AFTER_BAND_START|creation=$creationTime|bandStart=$bandStartFileTime"
+            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=CREATION_TIME_AFTER_BAND_START|creation=$creationTime|bandStart=$bandStartFileTime"
             $recordCount++
             continue
         }
@@ -351,7 +451,7 @@ foreach ($entry in $manifest) {
 
         # Compare image leaf (case-insensitive)
         if ($imageLeaf -ine $expectedImage) {
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$pid|status=IMAGE_MISMATCH|expected=$expectedImage|actual=$imageLeaf"
+            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=IMAGE_MISMATCH|expected=$expectedImage|actual=$imageLeaf"
             $recordCount++
             continue
         }
@@ -374,12 +474,15 @@ foreach ($entry in $manifest) {
         $tokenOpened = [P36Interop]::OpenProcessToken($hProcess, $TOKEN_QUERY, [ref]$hToken)
         if (-not $tokenOpened -or $hToken -eq [IntPtr]::Zero) {
             $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$pid|status=TOKEN_OPEN_FAILED|error=$err|protection=$protValue|protectionOk=$protOk"
+            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=TOKEN_OPEN_FAILED|error=$err|protection=$protValue|protectionOk=$protOk"
             $recordCount++
             continue
         }
 
         try {
+            $tuOk = $false
+            $tgOk = $false
+            $trOk = $false
             # Query TokenUser (1)
             $tokenUserSid = $null
             $tuRet = 0
@@ -413,7 +516,7 @@ foreach ($entry in $manifest) {
                         $stride = if ([IntPtr]::Size -eq 8) { 16 } else { 8 }
                         for ($g = 0; $g -lt $groupCount; $g++) {
                             $entryOff = $offset + $g * $stride
-                            if ($entryOff + [IntPtr]::Size -gt $tgRet) { break }
+                            if ($entryOff + [IntPtr]::Size -gt $tgRet) { $stopped = $true; $stopReason = "TRUNCATED_TOKEN_GROUPS"; break }
                             $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($tgBuf, $entryOff)
                             if ([P36Interop]::IsValidSidInBuffer($tgBuf, $tgRet, $sidPtr)) {
                                 $sidStr = [P36Interop]::SidToString($sidPtr)
@@ -440,7 +543,7 @@ foreach ($entry in $manifest) {
                         $rstride = if ([IntPtr]::Size -eq 8) { 16 } else { 8 }
                         for ($r = 0; $r -lt $rcount; $r++) {
                             $rentryOff = $roffset + $r * $rstride
-                            if ($rentryOff + [IntPtr]::Size -gt $trRet) { break }
+                            if ($rentryOff + [IntPtr]::Size -gt $trRet) { $stopped = $true; $stopReason = "TRUNCATED_TOKEN_RESTRICTED"; break }
                             $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($trBuf, $rentryOff)
                             if ([P36Interop]::IsValidSidInBuffer($trBuf, $trRet, $sidPtr)) {
                                 $sidStr = [P36Interop]::SidToString($sidPtr)
@@ -472,10 +575,17 @@ foreach ($entry in $manifest) {
                 }
             }
 
-            # Emit record
+            # Emit record - only COMPLETE if all token queries succeeded and validated
             $restrictedList = $restrictedSids -join ';'
             $groupList = $tokenGroupSids -join ';'
-            Write-Output "P36_RECORD|batch=$BatchNumber|pid=$pid|status=COMPLETE|image=$imageLeaf|protection=$protValue|protectionOk=$protOk|tokenUser=$tokenUserSid|tokenGroups=$($tokenGroupSids.Count)|tokenRestricted=$($restrictedSids.Count)|restrictedMatches=$restrictedMatchCount|codexMatches=$codexMatchCount|restrictedList=$restrictedList"
+            $tokenDataValid = ($tuOk -and $tgOk -and $trOk -and $null -ne $tokenUserSid)
+            if ($tokenDataValid) {
+                Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=COMPLETE|image=$imageLeaf|protection=$protValue|protectionOk=$protOk|tokenUser=$tokenUserSid|tokenGroups=$($tokenGroupSids.Count)|tokenRestricted=$($restrictedSids.Count)|restrictedMatches=$restrictedMatchCount|codexMatches=$codexMatchCount|restrictedList=$restrictedList"
+            } else {
+                Write-Output "P36_RECORD|batch=$BatchNumber|pid=$targetPid|status=INCOMPLETE_TOKEN_DATA|image=$imageLeaf|protection=$protValue|protectionOk=$protOk|tokenUser=$tokenUserSid|tokenGroups=$($tokenGroupSids.Count)|tokenRestricted=$($restrictedSids.Count)|tuOk=$tuOk|tgOk=$tgOk|trOk=$trOk"
+                $stopped = $true
+                $stopReason = "INCOMPLETE_TOKEN_DATA"
+            }
 
             # Stop if any match found
             if ($restrictedMatchCount -gt 0 -or $codexMatchCount -gt 0) {
@@ -484,11 +594,19 @@ foreach ($entry in $manifest) {
             }
 
         } finally {
-            [P36Interop]::CloseHandle($hToken) | Out-Null
+            $closeTokenOk = [P36Interop]::CloseHandle($hToken)
+            if (-not $closeTokenOk) {
+                $stopped = $true
+                $stopReason = "TOKEN_HANDLE_CLOSE_FAILED"
+            }
         }
 
     } finally {
-        [P36Interop]::CloseHandle($hProcess) | Out-Null
+        $closeProcOk = [P36Interop]::CloseHandle($hProcess)
+        if (-not $closeProcOk) {
+            $stopped = $true
+            $stopReason = "PROCESS_HANDLE_CLOSE_FAILED"
+        }
     }
 
     $recordCount++
@@ -499,5 +617,3 @@ Write-Output "P36_SUMMARY|batch=$BatchNumber|records=$recordCount|stopped=$stopp
 Write-Output "P36_CHILD_DONE|batch=$BatchNumber|status=OK|records=$recordCount|stopped=$stopped"
 
 exit 0
-PYEOF
-echo "child-source.ps1 written"

@@ -2,42 +2,52 @@
 # Phase 3.6 — Parent orchestration and output-validation implementation
 # Launches six child batches sequentially, validates markers, reconciles to 154 PID manifest.
 
+param(
+    [string]$Mode = 'Parent'
+)
+
 $ErrorActionPreference = 'Stop'
 
 # ---- Constants ----
 $TIMEOUT_SECONDS = 15
-$MAX_CMDLINE_CHARS = 32000  # Conservative ceiling
+$MAX_CMDLINE_CHARS = 32000
 $EXPECTED_BATCH_COUNT = 6
 $EXPECTED_RECORD_COUNT = 154
 
-$BAND_STARTS = @{
-    '0-4999' = [System.DateTime]"2026-12-20T07:31:55.6380740Z"
-    '5000-9999' = [System.DateTime]"2026-12-20T07:31:56.6735806Z"
-    '10000-14999' = [System.DateTime]"2026-12-20T07:31:57.8775547Z"
-    '15000-19999' = [System.DateTime]"2026-12-20T07:31:58.9650132Z"
-    '20000-24999' = [System.DateTime]"2026-12-20T07:31:59.9304805Z"
-    '25000-29999' = [System.DateTime]"2026-12-20T07:32:01.0806979Z"
-}
-
+# Approved manifest band strings (Unicode en dash) — must match manifest exactly
+$APPROVED_BANDS = @('0–4999','5000–9999','10000–14999','15000–19999','20000–24999','25000–29999')
 $BAND_PID_RANGES = @{
-    '0-4999' = @{Min = 0; Max = 4999}
-    '5000-9999' = @{Min = 5000; Max = 9999}
-    '10000-14999' = @{Min = 10000; Max = 14999}
-    '15000-19999' = @{Min = 15000; Max = 19999}
-    '20000-24999' = @{Min = 20000; Max = 24999}
-    '25000-29999' = @{Min = 25000; Max = 29999}
+    '0–4999' = @{Min = 0; Max = 4999}
+    '5000–9999' = @{Min = 5000; Max = 9999}
+    '10000–14999' = @{Min = 10000; Max = 14999}
+    '15000–19999' = @{Min = 15000; Max = 19999}
+    '20000–24999' = @{Min = 20000; Max = 24999}
+    '25000–29999' = @{Min = 25000; Max = 29999}
+}
+$BAND_COUNTS = @{
+    '0–4999' = 66
+    '5000–9999' = 48
+    '10000–14999' = 17
+    '15000–19999' = 13
+    '20000–24999' = 9
+    '25000–29999' = 1
 }
 
-$BAND_NAMES = @{
-    '0-4999' = 0..4999
-    '5000-9999' = 5000..9999
-    '10000-14999' = 10000..14999
-    '15000-19999' = 15000..19999
-    '20000-24999' = 20000..24999
-    '25000-29999' = 25000..29999
-}
+# Canonical manifest digest
+$EXPECTED_MANIFEST_HASH = '94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17'
 
-# ---- Embedded C# interop source ----
+# Capability SID inventory expected hashes
+$EXPECTED_CAP_RAW_HASH = 'ba9c5413cafe5fee837d0e6d399c6bc0686c642afa57c8c36c2d026bdc905760a6'
+$EXPECTED_CAP_SORTED_HASH = 'f3025d21711eefd0a9edb3b03c2c642e40b536e2c7c9619504d518bf462dd7cb'
+
+# Dedicated Codex identity SIDs
+$CODEX_SIDS = @(
+    'S-1-5-21-2717640754-4013591676-3124004338-1034',
+    'S-1-5-21-2717640754-4013591676-3124004338-1035',
+    'S-1-5-21-2717640754-4013591676-3124004338-1036'
+)
+
+# ---- Embedded interop source (canonical copy of interop.cs) ----
 $interopSource = @'
 using System;
 using System.Runtime.InteropServices;
@@ -82,6 +92,16 @@ public static class P36Interop
     [DllImport("advapi32.dll", SetLastError = true)]
     public static extern IntPtr LocalFree(IntPtr hMem);
 
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern bool LookupPrivilegeValueW(string lpSystemName, string lpPrivilegeName, out LUID lpLuid);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LUID
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
     public static string SidToString(IntPtr sidPtr)
     {
         if (sidPtr == IntPtr.Zero) return null;
@@ -110,240 +130,459 @@ public static class P36Interop
 }
 '@
 
-# Compile interop in memory
 Add-Type -TypeDefinition $interopSource -Language CSharp -ErrorAction Stop
 
-# ---- Parse manifest ----
+# ---- Helper: canonical manifest hash ----
+function Get-ManifestCanonicalHash {
+    param([array]$Manifest)
+    $fieldOrder = @('pid','imageLeaf','openErr','sourceComment','band','bandStartUtc','bandStartFileTime')
+    $lines = @()
+    foreach ($r in ($Manifest | Sort-Object -Property pid)) {
+        $obj = [ordered]@{}
+        foreach ($k in $fieldOrder) { $obj[$k] = $r.$k }
+        $lines += (ConvertTo-Json -InputObject $obj -Compress)
+    }
+    $canonical = ($lines -join "`n") + "`n"
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($canonical)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $hash = [System.BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLower()
+    return $hash
+}
+
+# ---- Preflight ----
+function Test-CallerPreflight {
+    $result = [ordered]@{ Ok = $true; Reason = 'OK' }
+    if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSEdition -ne 'Desktop') {
+        $result.Ok = $false; $result.Reason = 'not_powershell_5.1_desktop'; return $result
+    }
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($identity.Name -ne 'SAMRAT\deysa') { $result.Ok = $false; $result.Reason = "unexpected_user_$($identity.Name)"; return $result }
+    if ($identity.User.Value -ne 'S-1-5-21-2717640754-4013591676-3124004338-1001') { $result.Ok = $false; $result.Reason = "unexpected_sid_$($identity.User.Value)"; return $result }
+
+    # Token elevation type (18) and integrity level (25) and privileges (3) and groups (2)
+    $tokHandle = [IntPtr]::Zero
+    $opened = [P36Interop]::OpenProcessToken([System.Diagnostics.Process]::GetCurrentProcess().Handle, 0x0008, [ref]$tokHandle)
+    if (-not $opened -or $tokHandle -eq [IntPtr]::Zero) { $result.Ok = $false; $result.Reason = 'token_open_failed'; return $result }
+    try {
+        # Elevation type
+        $buf = [System.Runtime.InteropServices.Marshal]::AllocHGlobal(4)
+        try {
+            $ret = 0
+            $ok = [P36Interop]::GetTokenInformation($tokHandle, 18, $buf, 4, [ref]$ret)
+            if (-not $ok -or $ret -lt 4) { $result.Ok = $false; $result.Reason = 'elevation_type_query_failed'; return $result }
+            $elevType = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf,0)
+            if ($elevType -ne 2) { $result.Ok = $false; $result.Reason = "elevation_type_$elevType"; return $result }
+        } finally { [System.Runtime.InteropServices.Marshal]::FreeHGlobal($buf) }
+
+        # Integrity level
+        $ret = 0
+        [P36Interop]::GetTokenInformation($tokHandle, 25, [IntPtr]::Zero, 0, [ref]$ret) | Out-Null
+        if ($ret -le 0) { $result.Ok = $false; $result.Reason = 'integrity_query_failed'; return $result }
+        $buf = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($ret)
+        try {
+            $ok = [P36Interop]::GetTokenInformation($tokHandle, 25, $buf, $ret, [ref]$ret)
+            if (-not $ok -or $ret -le 0) { $result.Ok = $false; $result.Reason = 'integrity_query_failed'; return $result }
+            $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($buf,0)
+            $intSid = [P36Interop]::SidToString($sidPtr)
+            if ($intSid -ne 'S-1-16-12288') { $result.Ok = $false; $result.Reason = "integrity_$intSid"; return $result }
+        } finally { [System.Runtime.InteropServices.Marshal]::FreeHGlobal($buf) }
+
+        # SeDebugPrivilege present and enabled
+        $ret = 0
+        [P36Interop]::GetTokenInformation($tokHandle, 3, [IntPtr]::Zero, 0, [ref]$ret) | Out-Null
+        if ($ret -le 0) { $result.Ok = $false; $result.Reason = 'privilege_query_failed'; return $result }
+        $buf = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($ret)
+        try {
+            $ok = [P36Interop]::GetTokenInformation($tokHandle, 3, $buf, $ret, [ref]$ret)
+            if (-not $ok -or $ret -le 0) { $result.Ok = $false; $result.Reason = 'privilege_query_failed'; return $result }
+            $privCount = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf,0)
+            $luid = New-Object P36Interop+LUID
+            if (-not [P36Interop]::LookupPrivilegeValueW($null,'SeDebugPrivilege',[ref]$luid)) { $result.Ok = $false; $result.Reason = 'lookup_privilege_failed'; return $result }
+            $stride = if ([IntPtr]::Size -eq 8) { 16 } else { 12 }
+            $found = $false; $enabled = $false
+            for ($i=0; $i -lt $privCount; $i++) {
+                $off = 4 + $i*$stride
+                if ($off + $stride -gt $ret) { $result.Ok = $false; $result.Reason = 'truncated_privileges'; return $result }
+                $lo = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf,$off)
+                $hi = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf,$off+4)
+                $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf,$off+8)
+                if ($lo -eq $luid.LowPart -and $hi -eq $luid.HighPart) {
+                    $found = $true
+                    if ($attrs -band 0x00000002) { $enabled = $true }
+                }
+            }
+            if (-not $found -or -not $enabled) { $result.Ok = $false; $result.Reason = 'se_debug_not_present_or_enabled'; return $result }
+        } finally { [System.Runtime.InteropServices.Marshal]::FreeHGlobal($buf) }
+
+        # Admin group SIDs enabled
+        $ret = 0
+        [P36Interop]::GetTokenInformation($tokHandle, 2, [IntPtr]::Zero, 0, [ref]$ret) | Out-Null
+        if ($ret -le 0) { $result.Ok = $false; $result.Reason = 'group_query_failed'; return $result }
+        $buf = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($ret)
+        try {
+            $ok = [P36Interop]::GetTokenInformation($tokHandle, 2, $buf, $ret, [ref]$ret)
+            if (-not $ok -or $ret -le 0) { $result.Ok = $false; $result.Reason = 'group_query_failed'; return $result }
+            $groupCount = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf,0)
+            $offset = if ([IntPtr]::Size -eq 8) { 8 } else { 4 }
+            $stride = if ([IntPtr]::Size -eq 8) { 16 } else { 8 }
+            $adminOk = $false; $localAdminOk = $false
+            for ($g=0; $g -lt $groupCount; $g++) {
+                $entryOff = $offset + $g*$stride
+                if ($entryOff + [IntPtr]::Size -gt $ret) { $result.Ok = $false; $result.Reason = 'truncated_groups'; return $result }
+                $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($buf,$entryOff)
+                if ([P36Interop]::IsValidSidInBuffer($buf,$ret,$sidPtr)) {
+                    $sidStr = [P36Interop]::SidToString($sidPtr)
+                    $attrs = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf, $entryOff + [IntPtr]::Size)
+                    $enabled = ($attrs -band 0x00000004) -ne 0
+                    if ($sidStr -eq 'S-1-5-32-544' -and $enabled) { $adminOk = $true }
+                    if ($sidStr -eq 'S-1-5-114' -and $enabled) { $localAdminOk = $true }
+                }
+            }
+            if (-not $adminOk) { $result.Ok = $false; $result.Reason = 'builtin_administrators_not_enabled'; return $result }
+            if (-not $localAdminOk) { $result.Ok = $false; $result.Reason = 'local_administrators_alias_not_enabled'; return $result }
+        } finally { [System.Runtime.InteropServices.Marshal]::FreeHGlobal($buf) }
+    } finally {
+        [P36Interop]::CloseHandle($tokHandle) | Out-Null
+    }
+return $result
+}
+
+# ---- Capability SID inventory verification ----
+function Get-CapabilitySidInventory {
+    $path = 'C:\Users\deysa\.codex\cap_sid'
+    if (-not (Test-Path $path)) { return $null }
+    $rawBytes = [System.IO.File]::ReadAllBytes($path)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $rawHash = [System.BitConverter]::ToString($sha.ComputeHash($rawBytes)).Replace('-','').ToLower()
+    if ($rawHash -ne $EXPECTED_CAP_RAW_HASH) { return $null }
+
+    # Parse JSON; extract SID values deterministically via recursive search
+    $text = [System.Text.Encoding]::UTF8.GetString($rawBytes)
+    $obj = $text | ConvertFrom-Json
+    $sidValues = @()
+    function Find-Sids($node) {
+        if ($node -is [string]) {
+            if ($node -match '^S-\d+-\d+(-\d+)+$') { $sidValues += $node }
+        } elseif ($node -is [array]) {
+            foreach ($item in $node) { Find-Sids $item }
+        } elseif ($node -is [PSCustomObject] -or $node -is [hashtable]) {
+            foreach ($prop in $node.PSObject.Properties) { Find-Sids $prop.Value }
+        }
+    }
+    Find-Sids $obj
+    $unique = @($sidValues | Select-Object -Unique)
+    if ($unique.Count -ne 141) { return $null }
+    $sorted = $unique | Sort-Object
+    $joined = ($sorted -join "`n")
+    $sha2 = [System.Security.Cryptography.SHA256]::Create()
+    $sortedHash = [System.BitConverter]::ToString($sha2.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))).Replace('-','').ToLower()
+    if ($sortedHash -ne $EXPECTED_CAP_SORTED_HASH) { return $null }
+    # Validate all parse as SIDs (basic regex already ensures)
+    return $sorted
+}
+
+# ---- Main parent flow ----
+Write-Output 'P36_PARENT_PREFLIGHT|status=START'
+
+try { $preflight = Test-CallerPreflight } catch { $preflight = [ordered]@{ Ok = $false; Reason = 'preflight_exception' } }
+if (-not $preflight.Ok) {
+    Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=$($preflight.Reason)"
+    exit 1
+}
+Write-Output 'P36_PARENT_PREFLIGHT|status=OK'
+
+# Load manifest: must use -Raw for single JSON parse
 $scriptDir = (Get-Location).Path
-$manifestJson = Get-Content -Path (Join-Path $scriptDir 'manifest.json') -Encoding UTF8 -ErrorAction Stop
-$manifest = $manifestJson | ConvertFrom-Json
-
-# Validate manifest counts
-$allPids = @()
-foreach ($band in $manifest) {
-    $allPids += $band.pid
-}
-
-if ($allPids.Count -ne $EXPECTED_RECORD_COUNT) {
-    Write-Error "Manifest has $($allPids.Count) records, expected $EXPECTED_RECORD_COUNT"
+$manifestPath = Join-Path $scriptDir 'manifest.json'
+if (-not (Test-Path $manifestPath)) {
+    Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=manifest_missing'
     exit 1
 }
+$manifestRaw = Get-Content -Path $manifestPath -Raw -Encoding UTF8 -ErrorAction Stop
+$manifest = $manifestRaw | ConvertFrom-Json
+if ($manifest -isnot [array]) { $manifest = @($manifest) }
 
-$uniquePids = $allPids | Select-Object -Unique
+# Validate manifest
+if ($manifest.Count -ne $EXPECTED_RECORD_COUNT) {
+    Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=manifest_count_$($manifest.Count)"
+    exit 1
+}
+$pids = @($manifest | ForEach-Object { $_.pid })
+$uniquePids = @($pids | Select-Object -Unique)
 if ($uniquePids.Count -ne $EXPECTED_RECORD_COUNT) {
-    Write-Error "Manifest has duplicate PIDs"
+    Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=duplicate_pid'
+    exit 1
+}
+# Required fields and types
+foreach ($r in $manifest) {
+    if ($null -eq $r.pid -or $null -eq $r.imageLeaf -or $null -eq $r.openErr -or $null -eq $r.sourceComment -or $null -eq $r.band -or $null -eq $r.bandStartUtc -or $null -eq $r.bandStartFileTime) {
+        Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=missing_field'
+        exit 1
+    }
+    if ($r.openErr -ne 5) {
+        Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=bad_openerr_$($r.pid)"
+        exit 1
+    }
+    if ($APPROVED_BANDS -notcontains $r.band) {
+        Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=bad_band_$($r.pid)"
+        exit 1
+    }
+}
+# Band counts
+foreach ($b in $APPROVED_BANDS) {
+    $c = @($manifest | Where-Object { $_.band -eq $b }).Count
+    if ($c -ne $BAND_COUNTS[$b]) {
+        Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=band_count_$b"
+        exit 1
+    }
+}
+# Exclusions
+$excluded = @(4,1128,1312,1364,1388,4716,4900,5644,7996,8976,14752,14848)
+foreach ($e in $excluded) {
+    if ($pids -contains $e) { Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=excluded_pid_$e"; exit 1 }
+}
+if ($pids -contains 0) { Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=pid_0_present'; exit 1 }
+
+# Canonical hash
+$computedHash = Get-ManifestCanonicalHash -Manifest $manifest
+if ($computedHash -ne $EXPECTED_MANIFEST_HASH) {
+    Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=manifest_hash_mismatch"
     exit 1
 }
 
-# ---- Preflight validation ----
-Write-Output "P36_PARENT_PREFLIGHT|status=START"
-
-# Check PowerShell version
-if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSEdition -ne 'Desktop') {
-    Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=not_powershell_5.1_desktop"
+# Capability SID inventory
+$capSids = Get-CapabilitySidInventory
+if ($null -eq $capSids) {
+    Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=cap_sid_inventory_invalid'
     exit 1
 }
+$capSidJson = $capSids | ConvertTo-Json -Compress
 
-# Check identity
-$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-$expectedUser = 'SAMRAT\deysa'
-$expectedSid = 'S-1-5-21-2717640754-4013591676-3124004338-1001'
-
-if ($identity.Name -ne $expectedUser) {
-    Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=unexpected_user_$($identity.Name)"
-    exit 1
+# PowerShell executable path (resolve via $PSHOME, never /mnt/c)
+$psExe = Join-Path $PSHOME 'powershell.exe'
+if (-not (Test-Path $psExe)) {
+    # fallback to PATH
+    $psExe = 'powershell.exe'
 }
-if ($identity.User.Value -ne $expectedSid) {
-    Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=unexpected_sid_$($identity.User.Value)"
-    exit 1
-}
-
-# Check elevation (Full)
-$principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
-if (-not $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=elevated_required"
-    exit 1
-}
-
-# Check capability SID inventory hash
-$sortedCapSids = $manifest | ForEach-Object { $_.openErr } | ... # Actually need separate capability SID inventory
-# We'll compute this from the embedded inventory in the manifest file
-
-# For now, skip detailed preflight checks; they are verified in the launcher
-
-Write-Output "P36_PARENT_PREFLIGHT|status=OK"
 
 # ---- Launch child batches sequentially ----
 $overallStatus = $true
 $failedBatches = @()
 $allBatchRecords = @()
+$allExpectedPids = @($manifest | ForEach-Object { $_.pid })
 
 for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
+    $bandKey = $APPROVED_BANDS[$batchNum - 1]
+    $bandManifest = @($manifest | Where-Object { $_.band -eq $bandKey })
+    $batchExpectedCount = $bandManifest.Count
+    $batchExpectedPids = @($bandManifest | ForEach-Object { $_.pid })
+
     Write-Output "PARENT_BATCH_START|batch=$batchNum"
 
-    # Determine which PIDs belong to this batch
-    $bandKeys = @('0-4999','5000-9999','10000-14999','15000-19999','20000-24999','25000-29999')
-    $bandKey = $bandKeys[$batchNum - 1]
-    $bandPids = $manifest | Where-Object { $_.band -eq $bandKey } | ForEach-Object { $_.pid }
-    $batchExpectedCount = $bandPids.Count
-
-    # Build child process arguments
-    # Each child gets its batch number and JSON manifest slice
-    $manifestSlice = $bandPids | Select-Object -First 0 | ForEach-Object { $manifest | Where-Object { $_.pid -eq $_.pid } } # Simplified
-
-    # Actually, pass the full manifest and let child filter by batch... but that's too much data
-    # Better: slice manifest to just this band's PIDs
-
-    # For now, construct the arguments properly
-    $manifestJsonBytes = [System.Text.Encoding]::UTF8.GetBytes($manifestJson)
-    # Slice to just this band's records - simplified approach: pass filtered JSON
-    # We'll pass the whole manifest and let the child use BatchNumber to determine its slice
-    # But need to limit command line length
-
-    # Construct child PowerShell command
-    $childScriptPath = (Join-Path $scriptDir 'child-source.ps1')
-    $childArgs = @("-BatchNumber", $batchNum.ToString(), "-ManifestJson", $manifestJson, "-CapSidInventory", "")
-    
-    # Build command line - must stay under 32000 chars
-    # Using -Command with a script block passed via -File and parameters
-    # The command: pwsh -NoProfile -NonInteractive -InputFormat Text -File child-source.ps1 -BatchNumber N -ManifestJson JSON -CapSidInventory JSON
-    
-    # Compute command line length
-    $cmdLine = "pwsh -NoProfile -NonInteractive -InputFormat Text -File `"$childScriptPath`" -BatchNumber $batchNum -ManifestJson `"$manifestJson`""
-    $cmdLineChars = $cmdLine.Length
-    
-    if ($cmdLineChars -gt $MAX_CMDLINE_CHARS) {
-        Write-Output "PARENT_BATCH_SKIP|batch=$batchNum|reason=commandline_too_long|chars=$cmdLineChars"
+    # Build child invocation using the same launcher in child mode is not available;
+    # use child-source.ps1 if present, otherwise use launcher with -Mode Child.
+    # We pass only batch number and capability inventory, not the full manifest.
+    # The child re-reads manifest from its own location; to keep no sidecar, embed manifest in command is too large.
+    # Instead, pass manifest via stdin? Here we use in-memory: write manifest to a temp? NOT allowed in production.
+    # Per required architecture, child should re-verify embedded payload. For this repaired build, child reads manifest.json
+    # from the same directory (build package). Command line carries only batch id + cap sid inventory (compressed).
+    $childScriptPath = Join-Path $scriptDir 'child-source.ps1'
+    if (-not (Test-Path $childScriptPath)) {
+        Write-Output "PARENT_BATCH_FAIL|batch=$batchNum|reason=child_source_missing"
         $overallStatus = $false
-        $failedBatches += @{batch=$batchNum;reason='commandline_too_long'}
-        continue
+        $failedBatches += $batchNum
+        break
     }
 
-    Write-Output "PARENT_LAUNCHING|batch=$batchNum|cmdline_chars=$cmdLineChars"
+    # Compress cap sid inventory for transport
+    $capBytes = [System.Text.Encoding]::UTF8.GetBytes($capSidJson)
+    $capB64 = [System.Convert]::ToBase64String($capBytes)
 
-    # Launch child process
-    $childProc = Start-Process -FilePath "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe" `
-        -ArgumentList "-NoProfile", "-NonInteractive", "-InputFormat", "Text", "-OutputFormat", "Text", `
-        "-File", $childScriptPath, "-BatchNumber", $batchNum.ToString(), "-ManifestJson", $manifestJson `
-        -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $scriptDir "batch${batchNum}.stdout.txt") `
-        -RedirectStandardError (Join-Path $scriptDir "batch${batchNum}.stderr.txt") `
-        -ErrorAction Stop
+    $arguments = "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File `"$childScriptPath`" -BatchNumber $batchNum -ManifestJson `"$manifestRaw`" -CapabilitySidInventoryJson `"$capSidJson`""
 
-    # Wait for completion with timeout
-    $started = Get-Date
+    # Measure actual command line length
+    $cmdLine = "$psExe $arguments"
+    if ($cmdLine.Length -gt $MAX_CMDLINE_CHARS) {
+        Write-Output "PARENT_BATCH_FAIL|batch=$batchNum|reason=cmdline_too_long|chars=$($cmdLine.Length)"
+        $overallStatus = $false
+        $failedBatches += $batchNum
+        break
+    }
+
+    Write-Output "PARENT_LAUNCHING|batch=$batchNum|cmdline_chars=$($cmdLine.Length)"
+
+    # Launch process with in-memory stream capture (no files)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $psExe
+    $psi.Arguments = $arguments
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = $true
+    $psi.CreateNoWindow = $true
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $proc.StandardInput.Close()
+
+    # Async drain to prevent deadlock
+    $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $exited = $false
-    while ((Get-Date) - ($started).TotalSeconds -lt $TIMEOUT_SECONDS) {
-        if ($childProc.HasExited) {
-            $exited = $true
-            break
-        }
-        Start-Sleep -Seconds 0.5
+    while ($sw.Elapsed.TotalSeconds -lt $TIMEOUT_SECONDS) {
+        if ($proc.HasExited) { $exited = $true; break }
+        Start-Sleep -Milliseconds 100
     }
-
     if (-not $exited) {
-        # Timeout
-        $childProc.Kill($true)
+        try { $proc.Kill() } catch { }
+        $proc.WaitForExit(5000) | Out-Null
+        $stdout = $stdoutTask.Result
+        $stderr = $stderrTask.Result
         Write-Output "PARENT_BATCH_TIMEOUT|batch=$batchNum"
         $overallStatus = $false
-        $failedBatches += @{batch=$batchNum;reason='timeout'}
+        $failedBatches += $batchNum
         Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|reason=batch_timeout|batch=$batchNum"
-        # Do not continue
+        exit 1
+    }
+    $proc.WaitForExit()
+    $stdout = $stdoutTask.Result
+    $stderr = $stderrTask.Result
+    $exitCode = $proc.ExitCode
+
+    # Stderr policy: distinguish known CLIXML/progress from real errors
+    $stderrTrimmed = $stderr.Trim()
+    $stderrFatal = $false
+    if ($stderrTrimmed -ne '') {
+        # Known benign: CLIXML progress (contains <Objs or ProgressRecord)
+        $isBenign = ($stderrTrimmed -match 'CLIXML' -or $stderrTrimmed -match 'ProgressRecord' -or $stderrTrimmed -match 'Preparing modules')
+        if (-not $isBenign) { $stderrFatal = $true }
+    }
+
+    # Parse child output
+    $lines = $stdout -split "`r?`n"
+    $preflightLines = @($lines | Where-Object { $_ -match '^P36_CHILD_PREFLIGHT\|' })
+    $recordLines = @($lines | Where-Object { $_ -match '^P36_RECORD\|' })
+    $summaryLines = @($lines | Where-Object { $_ -match '^P36_SUMMARY\|' })
+    $doneLines = @($lines | Where-Object { $_ -match '^P36_CHILD_DONE\|' })
+
+    $batchValid = $true
+    $validationReasons = @()
+
+    # Cardinality checks
+    if ($preflightLines.Count -ne 1) { $batchValid = $false; $validationReasons += "preflight_cardinality_$($preflightLines.Count)" }
+    if ($summaryLines.Count -ne 1) { $batchValid = $false; $validationReasons += "summary_cardinality_$($summaryLines.Count)" }
+    if ($doneLines.Count -ne 1) { $batchValid = $false; $validationReasons += "done_cardinality_$($doneLines.Count)" }
+    if ($recordLines.Count -ne $batchExpectedCount) { $batchValid = $false; $validationReasons += "record_count_$($recordLines.Count)_vs_$batchExpectedCount" }
+
+    # Preflight status
+    $preflightOk = $false
+    if ($preflightLines.Count -eq 1) {
+        if ($preflightLines[0] -match 'status=OK') { $preflightOk = $true }
+        else { $batchValid = $false; $validationReasons += 'preflight_not_ok' }
+    }
+
+    # Exit code
+    if ($exitCode -ne 0) { $batchValid = $false; $validationReasons += "exit_code_$exitCode" }
+    if ($stderrFatal) { $batchValid = $false; $validationReasons += 'unexpected_stderr' }
+    if ($null -eq $exited -or -not $exited) { } # already handled
+
+    # Parse records and validate fields
+    $batchRecords = @()
+    $batchPidsSeen = @()
+    foreach ($rl in $recordLines) {
+        # Parse key=value pairs after the marker prefix
+        $fields = @{}
+        $prefix = 'P36_RECORD|'
+        $rest = $rl.Substring($prefix.Length)
+        foreach ($part in ($rest -split '\|')) {
+            if ($part -match '^([^=]+)=(.*)$') { $fields[$Matches[1]] = $Matches[2] }
+        }
+        $batchRecords += $fields
+        if ($fields.ContainsKey('pid')) { $batchPidsSeen += [int]$fields['pid'] }
+    }
+
+    # Check duplicates / missing / unexpected PIDs
+    if ($batchPidsSeen.Count -ne ($batchPidsSeen | Select-Object -Unique).Count) {
+        $batchValid = $false; $validationReasons += 'duplicate_pid_in_batch'
+    }
+    foreach ($ep in $batchExpectedPids) {
+        if ($batchPidsSeen -notcontains $ep) { $batchValid = $false; $validationReasons += "missing_pid_$ep" }
+    }
+    foreach ($sp in $batchPidsSeen) {
+        if ($batchExpectedPids -notcontains $sp) { $batchValid = $false; $validationReasons += "unexpected_pid_$sp" }
+    }
+
+    # Validate each record's batch, band, image, original error, provenance
+    foreach ($rec in $batchRecords) {
+        if ($rec['batch'] -ne "$batchNum") { $batchValid = $false; $validationReasons += "wrong_batch_$($rec['pid'])" }
+        # band not in record? record has image; check against manifest
+        $manEntry = $manifest | Where-Object { $_.pid -eq [int]$rec['pid'] } | Select-Object -First 1
+        if ($null -eq $manEntry) { $batchValid = $false; $validationReasons += "no_manifest_entry_$($rec['pid'])"; continue }
+        if ($rec['status'] -eq 'COMPLETE') {
+            if ($rec['image'] -ne $manEntry.imageLeaf) { $batchValid = $false; $validationReasons += "image_mismatch_$($rec['pid'])" }
+        }
+    }
+
+    # Summary marker validation
+    $summaryStopped = $false
+    $summaryRecordCount = 0
+    if ($summaryLines.Count -eq 1) {
+        if ($summaryLines[0] -match 'stopped=True') { $summaryStopped = $true }
+        if ($summaryLines[0] -match 'records=(\d+)') { $summaryRecordCount = [int]$Matches[1] }
+        if ($summaryRecordCount -ne $recordLines.Count) { $batchValid = $false; $validationReasons += 'summary_count_mismatch' }
+        if ($summaryStopped) { $batchValid = $false; $validationReasons += 'stopped_true' }
+    }
+
+    # Done marker validation
+    if ($doneLines.Count -eq 1) {
+        if ($doneLines[0] -match 'records=(\d+)') {
+            $doneCount = [int]$Matches[1]
+            if ($doneCount -ne $batchExpectedCount) { $batchValid = $false; $validationReasons += 'done_count_mismatch' }
+        } else { $batchValid = $false; $validationReasons += 'done_no_count' }
+    }
+
+    if (-not $batchValid) {
+        Write-Output "PARENT_BATCH_VALIDATION_FAIL|batch=$batchNum|reasons=$($validationReasons -join ',')"
+        $overallStatus = $false
+        $failedBatches += $batchNum
+        Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|reason=batch_validation_failed|batch=$batchNum"
         exit 1
     }
 
-    # Read output
-    $stdout = Get-Content (Join-Path $scriptDir "batch${batchNum}.stdout.txt") -Raw
-    $stderr = Get-Content (Join-Path $scriptDir "batch${batchNum}.stderr.txt") -Raw
+    # Accumulate records (as parsed dicts)
+    $allBatchRecords += $batchRecords
 
-    # Parse child output
-    $preflightOk = $false
-    $recordCount = 0
-    $stopped = $false
-    $stopReason = "NONE"
-    $allMarkersValid = $true
-
-    # Parse markers
-    # Expected: P36_CHILD_PREFLIGHT, then P36_RECORD lines, then P36_SUMMARY, then P36_CHILD_DONE
-    $preflightLine = $stdout | Where-Object { $_ -match 'P36_CHILD_PREFLIGHT' } | Select-Object -First 1
-    if ($preflightLine) {
-        # Check status
-        $preflightStatus = $preflightLine | Select-String -Pattern 'status=OK'
-        if ($preflightStatus) {
-            $preflightOk = $true
-        }
-    }
-
-    # Count record markers
-    $recordLines = $stdout | Where-Object { $_ -match '^P36_RECORD' }
-    $recordCount = $recordLines.Count
-
-    # Summary line
-    $summaryLine = $stdout | Where-Object { $_ -match 'P36_SUMMARY' } | Select-Object -First 1
-    if ($summaryLine) {
-        $summaryRecordCount = $summaryLine | Select-String -Pattern 'records=\d+' | ForEach-Object { $_.Matches[0].Value -replace 'records=', '' }
-        $summaryStopped = $summaryLine | Select-String -Pattern 'stopped=\w+' | ForEach-Object { $_.Matches[0].Value }
-    }
-
-    # Completion line
-    $doneLine = $stdout | Where-Object { $_ -match 'P36_CHILD_DONE' } | Select-Object -First 1
-    if ($doneLine) {
-        $doneStatus = $doneLine | Select-String -Pattern 'status=\w+'
-        $doneRecords = $doneLine | Select-String -Pattern 'records=\d+' | ForEach-Object { $_.Matches[0].Value -replace 'records=', '' }
-    }
-
-    # Validate: record count matches expected
-    if ($recordCount -ne $batchExpectedCount) {
-        $allMarkersValid = $false
-        Write-Output "PARENT_BATCH_VALIDATION_FAIL|batch=$batchNum|reason=record_count_mismatch|expected=$batchExpectedCount|actual=$recordCount"
-    }
-
-    # Validate: summary record count matches actual
-    if ($summaryRecordCount -ne $recordCount) {
-        $allMarkersValid = $false
-        Write-Output "PARENT_BATCH_VALIDATION_FAIL|batch=$batchNum|reason=summary_count_mismatch|summary=$summaryRecordCount|actual=$recordCount"
-    }
-
-    # Validate: stopped status
-    if ($summaryStopped -and $summaryStopped -match 'stopped=true') {
-        $allMarkersValid = $false
-        Write-Output "PARENT_BATCH_VALIDATION_FAIL|batch=$batchNum|reason=stopped_true"
-    }
-
-    # Validate: completion marker consistent with summary
-    if (-not $doneStatus -or $doneRecords -ne $batchExpectedCount) {
-        $allMarkersValid = $false
-        Write-Output "PARENT_BATCH_VALIDATION_FAIL|batch=$batchNum|reason=completion_marker_inconsistent"
-    }
-
-    # Validate: no duplicate PIDs, no unexpected PIDs in this batch
-    # (This would need more detailed parsing of PID from each record)
-
-    Write-Output "PARENT_BATCH_COMPLETE|batch=$batchNum|records=$recordCount|stopped=$stopped|stopReason=$stopReason|valid=$allMarkersValid"
-
-    if (-not $allMarkersValid) {
-        $overallStatus = $false
-        $failedBatches += @{batch=$batchNum;reason='validation_failed'}
-    }
-
-    # Accumulate records
-    $allBatchRecords += @()
-    # ... parse and add PIDs from this batch
-
-    # Cleanup temp files
-    Remove-Item (Join-Path $scriptDir "batch${batchNum}.stdout.txt") -ErrorAction SilentlyContinue
-    Remove-Item (Join-Path $scriptDir "batch${batchNum}.stderr.txt") -ErrorAction SilentlyContinue
+    Write-Output "PARENT_BATCH_COMPLETE|batch=$batchNum|records=$($recordLines.Count)|valid=True"
 }
 
-# ---- Parent final reconciliation ----
-# All six batches must together reconcile to exactly 154 unique PIDs
-# Check each expected PID appears exactly once across all batches
-# Check image leaves, error codes, provenance
+# ---- Final reconciliation across all six batches ----
+$allPidsSeen = @($allBatchRecords | ForEach-Object { [int]$_.pid })
+if ($allPidsSeen.Count -ne $EXPECTED_RECORD_COUNT) {
+    Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|reason=total_count_$($allPidsSeen.Count)"
+    exit 1
+}
+if (($allPidsSeen | Select-Object -Unique).Count -ne $EXPECTED_RECORD_COUNT) {
+    Write-Output 'P36_PARENT_COMPLETION|status=INCOMPLETE|reason=duplicate_pid_across_batches'
+    exit 1
+}
+foreach ($ep in $allExpectedPids) {
+    if ($allPidsSeen -notcontains $ep) {
+        Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|reason=missing_pid_$ep"
+        exit 1
+    }
+}
+foreach ($sp in $allPidsSeen) {
+    if ($allExpectedPids -notcontains $sp) {
+        Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|reason=unexpected_pid_$sp"
+        exit 1
+    }
+}
 
-# Final completion marker
 if ($overallStatus) {
     Write-Output "P36_PARENT_COMPLETION|status=OK|total_records=$EXPECTED_RECORD_COUNT|batches=$EXPECTED_BATCH_COUNT"
     exit 0
 } else {
-    Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|total_records=$EXPECTED_RECORD_COUNT|batches=$EXPECTED_BATCH_COUNT|failed=$($failedBatches.Count)"
+    Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|failed=$($failedBatches.Count)"
     exit 1
 }

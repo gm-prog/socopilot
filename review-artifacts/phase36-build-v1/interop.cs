@@ -21,6 +21,18 @@ public static class P36Interop
     // ---- Constants ----
     public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     public const uint TOKEN_QUERY = 0x0008;
+    // LookupPrivilegeValueW retrieves the LUID for a named privilege
+    [DllImport("advapi32.dll", SetLastError = true)]
+    public static extern bool LookupPrivilegeValueW(string lpSystemName, string lpPrivilegeName, out LUID lpLuid);
+
+    // LUID structure
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LUID
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
 
     // Token information classes
     public const int TokenUser = 1;

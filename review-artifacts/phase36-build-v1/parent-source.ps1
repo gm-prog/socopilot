@@ -6,7 +6,8 @@ param(
     [string]$Mode = 'Parent',
     [string]$LauncherPath = '',
     [string]$PackageManifestJson = '',
-    [string]$PackageSharedParserSource = ''
+    [string]$PackageSharedParserSource = '',
+    [string]$PackageInteropSource = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -133,8 +134,6 @@ public static class P36Interop
 }
 '@
 
-Add-Type -TypeDefinition $interopSource -Language CSharp -ErrorAction Stop
-
 # ---- Load shared capability parser (authenticated package component only) ----
 $sharedParserSource = $PackageSharedParserSource
 if (-not $sharedParserSource) {
@@ -142,6 +141,14 @@ if (-not $sharedParserSource) {
     exit 1
 }
 . ([scriptblock]::Create($sharedParserSource))
+
+# ---- Load interop (authenticated package component) ----
+$interopSourceToUse = $PackageInteropSource
+if (-not $interopSourceToUse) {
+    Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=interop_missing'
+    exit 1
+}
+. ([scriptblock]::Create($interopSourceToUse))
 
 # ---- Helper: canonical manifest hash ----
 function Get-ManifestCanonicalHash {

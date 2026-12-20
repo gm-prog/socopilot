@@ -1,0 +1,12 @@
+94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17  manifest.json (canonical)
+
+Canonicalization method:
+- Field order: ['pid', 'imageLeaf', 'openErr', 'sourceComment', 'band', 'bandStartUtc', 'bandStartFileTime']
+- Record order: numeric PID ascending
+- JSON separators: (",", ":") no spaces
+- ensure_ascii: false (UTF-8)
+- Line endings: LF
+- Final newline: exactly one LF
+- Encoding: UTF-8 without BOM
+- Records: 154
+- SHA-256: 94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17

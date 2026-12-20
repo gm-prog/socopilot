@@ -6,13 +6,7 @@
 
 param(
     [Parameter(Mandatory = $true)]
-    [int]$BatchNumber,
-
-    [Parameter(Mandatory = $true)]
-    [string]$ManifestJson,
-
-    [Parameter(Mandatory = $true)]
-    [string]$CapabilitySidInventoryJson
+    [int]$BatchNumber
 )
 
 $ErrorActionPreference = 'Stop'
@@ -114,8 +108,11 @@ public static class P36Interop
 Add-Type -TypeDefinition $interopSource -Language CSharp
 
 # ---- Parse manifest ----
-$manifest = $ManifestJson | ConvertFrom-Json
-$capSids = $CapabilitySidInventoryJson | ConvertFrom-Json
+$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
+$manifestPath = Join-Path $scriptDir 'manifest.json'
+$manifest = Get-Content -Path $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$capSidPath = 'C:\Users\deysa\.codex\cap_sid'
+$capSids = Get-Content -Path $capSidPath -Raw -Encoding UTF8 | ConvertFrom-Json
 
 # Validate capability SID inventory
 if ($capSids.Count -ne 141) {
@@ -256,7 +253,7 @@ try {
                     $lookupOk = [P36Interop]::LookupPrivilegeValueW($null, "SeDebugPrivilege", [ref]$luid)
                     if (-not $lookupOk) { throw "LookupPrivilegeValueW failed" }
                     # TOKEN_PRIVILEGES: Count at 0, then LUID_AND_ATTRIBUTES (16 bytes each on x64)
-                    $stride = if ([IntPtr]::Size -eq 8) { 16 } else { 12 }
+                    $stride = if ([IntPtr]::Size -eq 8) { 12 } else { 12 }
                     for ($i = 0; $i -lt $privCount; $i++) {
                         $off = 4 + $i * $stride
                         if ($off + $stride -gt $ret) { $stopped = $true; $stopReason = "TRUNCATED_PRIVILEGES"; break }

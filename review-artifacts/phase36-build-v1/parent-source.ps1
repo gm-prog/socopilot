@@ -198,7 +198,7 @@ function Test-CallerPreflight {
             $privCount = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf,0)
             $luid = New-Object P36Interop+LUID
             if (-not [P36Interop]::LookupPrivilegeValueW($null,'SeDebugPrivilege',[ref]$luid)) { $result.Ok = $false; $result.Reason = 'lookup_privilege_failed'; return $result }
-            $stride = if ([IntPtr]::Size -eq 8) { 16 } else { 12 }
+            $stride = if ([IntPtr]::Size -eq 8) { 12 } else { 12 }
             $found = $false; $enabled = $false
             for ($i=0; $i -lt $privCount; $i++) {
                 $off = 4 + $i*$stride
@@ -292,7 +292,7 @@ if (-not $preflight.Ok) {
 Write-Output 'P36_PARENT_PREFLIGHT|status=OK'
 
 # Load manifest: must use -Raw for single JSON parse
-$scriptDir = (Get-Location).Path
+$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
 $manifestPath = Join-Path $scriptDir 'manifest.json'
 if (-not (Test-Path $manifestPath)) {
     Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=manifest_missing'
@@ -398,7 +398,7 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
     $capBytes = [System.Text.Encoding]::UTF8.GetBytes($capSidJson)
     $capB64 = [System.Convert]::ToBase64String($capBytes)
 
-    $arguments = "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File `"$childScriptPath`" -BatchNumber $batchNum -ManifestJson `"$manifestRaw`" -CapabilitySidInventoryJson `"$capSidJson`""
+    $arguments = "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File `"$childScriptPath`" -BatchNumber $batchNum"
 
     # Measure actual command line length
     $cmdLine = "$psExe $arguments"

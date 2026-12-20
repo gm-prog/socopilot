@@ -3,7 +3,10 @@
 # Launches six child batches sequentially, validates markers, reconciles to 154 PID manifest.
 
 param(
-    [string]$Mode = 'Parent'
+    [string]$Mode = 'Parent',
+    [string]$LauncherPath = '',
+    [string]$PackageManifestJson = '',
+    [string]$PackageSharedParserSource = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -132,6 +135,20 @@ public static class P36Interop
 
 Add-Type -TypeDefinition $interopSource -Language CSharp -ErrorAction Stop
 
+# ---- Load shared capability parser ----
+$sharedParserSource = $PackageSharedParserSource
+if (-not $sharedParserSource) {
+    $sharedParserPath = Join-Path $scriptDir 'shared-capability-parser.ps1'
+    if (Test-Path -LiteralPath $sharedParserPath) {
+        $sharedParserSource = [System.IO.File]::ReadAllText($sharedParserPath)
+    }
+}
+if ($sharedParserSource) {
+    . ([scriptblock]::Create($sharedParserSource))
+} else {
+    function Get-CapabilitySidInventory { return $null }
+}
+
 # ---- Helper: canonical manifest hash ----
 function Get-ManifestCanonicalHash {
     param([array]$Manifest)
@@ -247,40 +264,6 @@ function Test-CallerPreflight {
 return $result
 }
 
-# ---- Capability SID inventory verification ----
-function Get-CapabilitySidInventory {
-    $path = 'C:\Users\deysa\.codex\cap_sid'
-    if (-not (Test-Path $path)) { return $null }
-    $rawBytes = [System.IO.File]::ReadAllBytes($path)
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $rawHash = [System.BitConverter]::ToString($sha.ComputeHash($rawBytes)).Replace('-','').ToLower()
-    if ($rawHash -ne $EXPECTED_CAP_RAW_HASH) { return $null }
-
-    # Parse JSON; extract SID values deterministically via recursive search
-    $text = [System.Text.Encoding]::UTF8.GetString($rawBytes)
-    $obj = $text | ConvertFrom-Json
-    $sidValues = @()
-    function Find-Sids($node) {
-        if ($node -is [string]) {
-            if ($node -match '^S-\d+-\d+(-\d+)+$') { $sidValues += $node }
-        } elseif ($node -is [array]) {
-            foreach ($item in $node) { Find-Sids $item }
-        } elseif ($node -is [PSCustomObject] -or $node -is [hashtable]) {
-            foreach ($prop in $node.PSObject.Properties) { Find-Sids $prop.Value }
-        }
-    }
-    Find-Sids $obj
-    $unique = @($sidValues | Select-Object -Unique)
-    if ($unique.Count -ne 141) { return $null }
-    $sorted = $unique | Sort-Object
-    $joined = ($sorted -join "`n")
-    $sha2 = [System.Security.Cryptography.SHA256]::Create()
-    $sortedHash = [System.BitConverter]::ToString($sha2.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))).Replace('-','').ToLower()
-    if ($sortedHash -ne $EXPECTED_CAP_SORTED_HASH) { return $null }
-    # Validate all parse as SIDs (basic regex already ensures)
-    return $sorted
-}
-
 # ---- Main parent flow ----
 Write-Output 'P36_PARENT_PREFLIGHT|status=START'
 
@@ -293,12 +276,16 @@ Write-Output 'P36_PARENT_PREFLIGHT|status=OK'
 
 # Load manifest: must use -Raw for single JSON parse
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { (Get-Location).Path }
-$manifestPath = Join-Path $scriptDir 'manifest.json'
-if (-not (Test-Path $manifestPath)) {
-    Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=manifest_missing'
-    exit 1
+if ($PackageManifestJson) {
+    $manifestRaw = $PackageManifestJson
+} else {
+    $manifestPath = Join-Path $scriptDir 'manifest.json'
+    if (-not (Test-Path -LiteralPath $manifestPath)) {
+        Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=manifest_missing'
+        exit 1
+    }
+    $manifestRaw = [System.IO.File]::ReadAllText($manifestPath)
 }
-$manifestRaw = Get-Content -Path $manifestPath -Raw -Encoding UTF8 -ErrorAction Stop
 $manifest = $manifestRaw | ConvertFrom-Json
 if ($manifest -isnot [array]) { $manifest = @($manifest) }
 
@@ -386,23 +373,20 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
     # Instead, pass manifest via stdin? Here we use in-memory: write manifest to a temp? NOT allowed in production.
     # Per required architecture, child should re-verify embedded payload. For this repaired build, child reads manifest.json
     # from the same directory (build package). Command line carries only batch id + cap sid inventory (compressed).
-    $childScriptPath = Join-Path $scriptDir 'child-source.ps1'
-    if (-not (Test-Path $childScriptPath)) {
-        Write-Output "PARENT_BATCH_FAIL|batch=$batchNum|reason=child_source_missing"
+    if (-not $LauncherPath) { $LauncherPath = $PSCommandPath }
+    if (-not $LauncherPath) { $LauncherPath = $MyInvocation.MyCommand.Path }
+    if (-not (Test-Path -LiteralPath $LauncherPath)) {
+        Write-Output "PARENT_BATCH_FAIL|batch=$batchNum|reason=launcher_missing"
         $overallStatus = $false
         $failedBatches += $batchNum
         break
     }
 
-    # Compress cap sid inventory for transport
-    $capBytes = [System.Text.Encoding]::UTF8.GetBytes($capSidJson)
-    $capB64 = [System.Convert]::ToBase64String($capBytes)
-
-    $arguments = "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File `"$childScriptPath`" -BatchNumber $batchNum"
+    $arguments = "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File `"$LauncherPath`" -Mode Child -BatchNumber $batchNum"
 
     # Measure actual command line length
-    $cmdLine = "$psExe $arguments"
-    if ($cmdLine.Length -gt $MAX_CMDLINE_CHARS) {
+    $cmdLine = '"' + $psExe + '" ' + $arguments
+    if (($cmdLine.Length + 1) -gt $MAX_CMDLINE_CHARS) {
         Write-Output "PARENT_BATCH_FAIL|batch=$batchNum|reason=cmdline_too_long|chars=$($cmdLine.Length)"
         $overallStatus = $false
         $failedBatches += $batchNum
@@ -513,15 +497,27 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
         if ($batchExpectedPids -notcontains $sp) { $batchValid = $false; $validationReasons += "unexpected_pid_$sp" }
     }
 
-    # Validate each record's batch, band, image, original error, provenance
+    # Validate each record: only COMPLETE records with all required fields are accepted.
     foreach ($rec in $batchRecords) {
+        if (-not $rec.ContainsKey('batch') -or -not $rec.ContainsKey('pid') -or -not $rec.ContainsKey('status')) {
+            $batchValid = $false; $validationReasons += "missing_required_field_$($rec['pid'])"; continue
+        }
         if ($rec['batch'] -ne "$batchNum") { $batchValid = $false; $validationReasons += "wrong_batch_$($rec['pid'])" }
-        # band not in record? record has image; check against manifest
         $manEntry = $manifest | Where-Object { $_.pid -eq [int]$rec['pid'] } | Select-Object -First 1
         if ($null -eq $manEntry) { $batchValid = $false; $validationReasons += "no_manifest_entry_$($rec['pid'])"; continue }
-        if ($rec['status'] -eq 'COMPLETE') {
-            if ($rec['image'] -ne $manEntry.imageLeaf) { $batchValid = $false; $validationReasons += "image_mismatch_$($rec['pid'])" }
+        if ($rec['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += "non_complete_status_$($rec['pid'])_$($rec['status'])"; continue }
+        foreach ($field in @('image','protection','protectionOk','tokenUser','tokenGroups','tokenRestricted','restrictedMatches','codexMatches')) {
+            if (-not $rec.ContainsKey($field)) { $batchValid = $false; $validationReasons += "missing_field_${field}_$($rec['pid'])" }
         }
+        if ($rec['image'] -ne $manEntry.imageLeaf) { $batchValid = $false; $validationReasons += "image_mismatch_$($rec['pid'])" }
+        if ($rec['protectionOk'] -ne 'True') { $batchValid = $false; $validationReasons += "protection_query_failed_$($rec['pid'])" }
+        if ($rec['tokenUser'] -eq '' -or $null -eq $rec['tokenUser']) { $batchValid = $false; $validationReasons += "incomplete_token_$($rec['pid'])" }
+    }
+    # Every expected PID must have exactly one COMPLETE record.
+    foreach ($ep in $batchExpectedPids) {
+        $matching = @($batchRecords | Where-Object { [int]$_.pid -eq $ep })
+        if ($matching.Count -ne 1) { $batchValid = $false; $validationReasons += "record_cardinality_$ep" }
+        elseif ($matching[0]['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += "non_complete_$ep" }
     }
 
     # Summary marker validation

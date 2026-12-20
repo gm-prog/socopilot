@@ -135,19 +135,13 @@ public static class P36Interop
 
 Add-Type -TypeDefinition $interopSource -Language CSharp -ErrorAction Stop
 
-# ---- Load shared capability parser ----
+# ---- Load shared capability parser (authenticated package component only) ----
 $sharedParserSource = $PackageSharedParserSource
 if (-not $sharedParserSource) {
-    $sharedParserPath = Join-Path $scriptDir 'shared-capability-parser.ps1'
-    if (Test-Path -LiteralPath $sharedParserPath) {
-        $sharedParserSource = [System.IO.File]::ReadAllText($sharedParserPath)
-    }
+    Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=shared_parser_missing'
+    exit 1
 }
-if ($sharedParserSource) {
-    . ([scriptblock]::Create($sharedParserSource))
-} else {
-    function Get-CapabilitySidInventory { return $null }
-}
+. ([scriptblock]::Create($sharedParserSource))
 
 # ---- Helper: canonical manifest hash ----
 function Get-ManifestCanonicalHash {

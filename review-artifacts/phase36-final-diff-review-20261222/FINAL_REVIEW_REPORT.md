@@ -4,6 +4,7 @@
 **Review branch:** `review/phase36-final-diff-review-20261222`  
 **Base commit:** `b0b7c737839d77b20cb06b37d1841a8ddbba615e`  
 **Review type:** Sanitized documentation-only review bundle. No production source, test, launcher, or manifest was modified.  
+**Amendment:** 2026-12-22 report-only correction. This amendment fixes four defects in the published report: wrong remote push destinations, wrong classification of the parent-payload digest, unnecessary publication of a full manifest digest, and imprecise hash-scan wording. No sanitized diff artifact changed. No redaction branch was committed or pushed.
 
 ---
 
@@ -12,12 +13,14 @@
 | Worktree | Branch | Expected HEAD | Actual HEAD | Modified (tracked) | Staged | Untracked | Status |
 |---|---|---|---|---|---|---|---|
 | A — Audit | `review/phase36-doc-redaction-20261221` | `b0b7c737839d77b20cb06b37d1841a8ddbba615e` | `b0b7c737839d77b20cb06b37d1841a8ddbba615e` | 6 | 0 | 0 | Match |
-| B — Handoff | `review/phase36-handoff-redaction-20261221` | `3f96f4a68e4feff4790743ace42203a65fe40156c` | `3f96f4a68e4feff4790743ace42203a65fe40156c` | 4 | 0 | 0 | Match |
+| B — Handoff | `review/phase36-handoff-redaction-20261221` | `3f96f4a68e4feff4790743ae42203a65fe40156c` | `3f96f4a68e4feff4790743ae42203a65fe40156c` | 4 | 0 | 0 | Match |
 | C — Build v1 | `review/phase36-build-v1-redaction-20261221` | `bad505144aaf277247c53b9923597470bc5ee071` | `bad505144aaf277247c53b9923597470bc5ee071` | 3 | 0 | 0 | Match |
 | D — Build v1 Fix | `review/phase36-build-v1-fix-redaction-20261221` | `32e55a2b34341fd59f199f0b929fd6c094e0f808` | `32e55a2b34341fd59f199f0b929fd6c094e0f808` | 3 | 0 | 0 | Match |
 | Original fix | `review/phase36-build-v1-fix` | `32e55a2b34341fd59f199f0b929fd6c094e0f808` | `32e55a2b34341fd59f199f0b929fd6c094e0f808` | 8 (tracked) | 0 | 9 | Preserved (not modified) |
 
 All four redaction worktrees match their expected HEAD pins. Modified-file counts match expectations (A=6, B=4, C=3, D=3). No staged or untracked files in any redaction worktree. The original fix worktree remains untouched with 8 modified tracked and 9 untracked files.
+
+SHA notation: the Worktree B SHA is a 40-character commit ID and is written here as `3f96f4a68e4feff4790743ae42203a65fe40156c`. An earlier draft of this report contained a 41-character transcription of the same ID. That transcription was a typo, not a different commit.
 
 Remote refs were verified against expected SHAs. No ref mismatches found.
 
@@ -93,7 +96,7 @@ Remote refs were verified against expected SHAs. No ref mismatches found.
 - **Worktree C:** Host-specific Linux/WSL paths in the file inventory table replaced with a placeholder. Inventory fingerprints were already absent from this copy (confirmed: this worktree never contained them).
 - **Worktree D:** Same two inventory fingerprints redacted.
 - **Context preserved:** Yes. All technical descriptions (schema, counts, comparison method) remain.
-- **Legitimate digest preservation:** The manifest canonical digest (`94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17`) is an ordinary package digest and was not redacted. It is preserved in all four copies.
+- **Legitimate digest preservation:** The manifest canonical digest is an ordinary package digest and was not redacted. It is preserved in all four copies. Its full value is omitted from this report; see Section 5.
 - **Conclusion:** Clean redaction. No unrelated changes. Worktree C correctly has zero inventory fingerprints (was never present).
 
 ### review-artifacts/phase36-recovery-audit-20261221/CORRECTIVE_PRIVACY_EXPOSURE_AUDIT.md (Worktree A only)
@@ -133,12 +136,12 @@ Remote refs were verified against expected SHAs. No ref mismatches found.
 
 All four worktree diffs were scanned for:
 - Known sensitive values and fragments (host identity, user SID, capability SIDs, inventory path, raw and sorted fingerprints).
-- SID-shaped strings (Windows security identifier prefix and variants).
-- Domain-qualified identities (domain\username patterns).
-- Windows host paths (user profile paths, WSL UNC paths, and mounted drive paths).
-- Linux/WSL host paths (/home/<user>/, /mnt/).
-- Inventory fingerprints (64-character hex strings matching known sensitive hashes).
-- Reconstructible fragments (partial SIDs, partial hashes, RID ranges).
+- Security-identifier-shaped strings (identifier prefix and numeric variants).
+- Domain-qualified account identity patterns.
+- Windows host paths (user-profile, WSL share, and mounted-drive forms).
+- Linux/WSL host paths.
+- Hash-shaped strings compared exactly and case-insensitively against the known sensitive inventory fingerprints.
+- Reconstructible fragments (partial identifiers, partial hashes, relative-identifier ranges).
 
 The scanner emitted only file path, line number, category, and occurrence count. No sensitive values were printed.
 
@@ -154,17 +157,18 @@ The scanner emitted only file path, line number, category, and occurrence count.
 ### Benign tokens retained
 
 The following non-sensitive tokens were intentionally retained and are not considered exposure:
-- Synthetic SIDs (880000001/770000001/990000001/9101/9102/9103 ranges).
-- Generic Windows SIDs (S-1-5-18, S-1-5-32-544, etc.).
+- Synthetic security-identifier values that exist only in test fixtures and do not resolve to a real host.
+- Well-known built-in Windows account and group identifiers.
 - Package and file digests (launcher package digest, manifest canonical digest, SHA256SUMS entries).
-- Counts and cardinalities (154 records, 10 entries, 129 entries, 141 unique SIDs).
-- The manifest canonical digest (ordinary digest, not an inventory fingerprint).
+- Counts and cardinalities (154 records, 10 entries, 129 entries, 141 unique identifiers).
+
+Literal identifier examples and identity-pattern strings are not reproduced in this report, to avoid unnecessary disclosure.
 
 ### Sensitive-value categories confirmed removed
 
 | Category | A | B | C | D |
 |---|---|---|---|---|
-| Host identity (domain\user) | Removed | Removed | Removed | Removed |
+| Host identity (domain-qualified account) | Removed | Removed | Removed | Removed |
 | User SID | Removed | Removed | Removed | Removed |
 | Capability SIDs (3 values) | Removed | Removed | Removed | Removed |
 | Capability inventory path | Removed | Removed | Removed | Removed |
@@ -173,21 +177,50 @@ The following non-sensitive tokens were intentionally retained and are not consi
 | Host-specific WSL paths | Removed | Removed | Removed | Removed |
 | Host-specific Windows paths | Removed | Removed | Removed | Removed |
 
+### Hash-shaped string scan (corrected)
+
+The published bundle contains hash-shaped strings. This section classifies them. It does not claim that all 64-character hexadecimal strings are absent.
+
+| Class | Occurrences | Distinct values | Location |
+|---|---|---|---|
+| 1. Exact matches to known sensitive inventory fingerprints | 0 | 0 | None |
+| 2. Synthetic test hashes (`syntheticManifestRawHash`, `syntheticInventoryRawHash`, `syntheticInventorySortedHash`) | 6 | 3 | `WORKTREE_B_SANITIZED_DIFF.md` |
+| 3. Ordinary package or file digests (manifest canonical digest, package digest, verification-log file SHA-256) | 5 | 3 | `WORKTREE_B_SANITIZED_DIFF.md` |
+| 4. Generic placeholders | 0 (hash-shaped) | 0 | Placeholders and hash abbreviations are not full hash-shaped strings |
+| 5. Merely hash-shaped strings in no other class | 0 | 0 | None |
+
+- **Worktree B sanitized diff:** 11 hash-shaped occurrences in 6 distinct values. They match the 6 + 5 split above.
+- **Worktrees A, C and D sanitized diffs:** 0 hash-shaped occurrences.
+- **This report:** 0 hash-shaped occurrences. The previously printed full manifest digest was removed by this amendment.
+- **Normalized checks:** Exact and case-insensitive comparisons against the known raw and sorted capability-inventory fingerprints found 0 matches. The two known sensitive fingerprints do not appear anywhere in the five-file bundle.
+- **Classification source:** The synthetic values sit on fields named as synthetic in the embedded test configuration. The ordinary digests sit on package, manifest and file-checksum fields.
+- **Remaining uncertainty:** The hash scan covers 64-character hexadecimal values only. Shorter partial fragments and non-hex encodings are covered by the fragment scan in this section, not by the hash scan. No match was found in either scan.
+
 ---
 
 ## 5. Legitimate digest preservation
 
+Manifest canonical digest: preserved as ordinary package evidence; full value omitted.
+
 | Digest | Type | Status | Notes |
 |---|---|---|---|
-| Manifest canonical digest (`94a67641...`) | Ordinary package digest | Preserved in all four worktrees | Not an inventory fingerprint; safe to publish |
+| Manifest canonical digest | Ordinary package digest | Preserved in all four worktrees | Not an inventory fingerprint; safe to publish. Full value omitted from this report. |
 | Launcher package digest | Ordinary build digest | Preserved | Embedded in launcher.ps1; unchanged by redaction |
 | SHA256SUMS entries | Ordinary file checksums | Preserved | 21 entries; regenerated only after source changes |
 | `manifest.sha256` | Ordinary checksum file | Preserved | Immutable input; no change needed |
 | `manifest.json` SHA-256 | Ordinary file digest | Preserved | Immutable input; no change needed |
 | Inventory fingerprints (raw + sorted) | Sensitive inventory fingerprints | Redacted in A, B, D | Correctly absent from C (never present) |
-| Parent-payload digest | Sensitive inventory fingerprint | Present only in C (REVIEW.md) | Not redacted in C; confirmed present only in Worktree C |
+| Parent-payload digest | Ordinary technical payload evidence | Present and unchanged in Worktree C (REVIEW.md) | Not redacted; absent from base and current versions of A, B and D |
 
-**Conclusion:** Ordinary package/file digests are preserved. Sensitive inventory fingerprints are redacted where present. No digest confusion detected.
+### Parent-payload digest — corrected classification
+
+- The parent-payload digest is ordinary technical payload evidence. It records the SHA-256 of the launcher's parent payload.
+- It is present and unchanged in Worktree C. It was not removed by redaction, and Worktree C did not need to change it.
+- It is absent from both the base version and the current version of Worktrees A, B and D. It was never present there, so redaction could not remove it.
+- It must not be classified as a raw or sorted capability-inventory fingerprint. It is a different value, on a different line, with a different purpose.
+- Its full value is not reproduced in this report, and it does not appear in any of the four sanitized diff artifacts.
+
+**Conclusion:** Ordinary package and file digests are preserved. Sensitive inventory fingerprints are redacted where present. No digest confusion remains after this correction.
 
 ---
 
@@ -235,9 +268,26 @@ All sensitive categories are reachable in Git history on all four branches. Earl
 
 ## 8. Four separate commit plans
 
+### Remote destination mapping (corrected)
+
+The earlier version of this report labelled local-only branch names as existing remote destinations. That was wrong. The mapping below separates the two concepts.
+
+| Worktree | Local redaction branch | Existing remote destination | Required base SHA |
+|---|---|---|---|
+| A — Audit | `review/phase36-doc-redaction-20261221` | `review/phase36-recovery-audit-20261221` | `b0b7c737839d77b20cb06b37d1841a8ddbba615e` |
+| B — Handoff | `review/phase36-handoff-redaction-20261221` | `review/phase36-handoff-artifact` | `3f96f4a68e4feff4790743ae42203a65fe40156c` |
+| C — Build v1 | `review/phase36-build-v1-redaction-20261221` | `review/phase36-build-v1` | `bad505144aaf277247c53b9923597470bc5ee071` |
+| D — Build v1 Fix | `review/phase36-build-v1-fix-redaction-20261221` | `review/phase36-build-v1-fix` | `32e55a2b34341fd59f199f0b929fd6c094e0f808` |
+
+- **Local worktree branch:** the branch in the worktree where the proposed documentation commit is prepared. It is local only and has no remote counterpart.
+- **Remote destination:** the existing public branch on `origin` that would receive that commit.
+- **Base condition:** for each proposed publication, the local commit must have the required base SHA as its parent, and the remote destination must still point to that same base SHA, before a normal fast-forward push is authorised.
+- **Verification:** all four remote destinations were checked with `git ls-remote` immediately before this amended report was completed. Each still points to its required base SHA. No worktree is blocked on remote movement.
+
 ### Worktree A — Audit
 
-- **Branch:** `review/phase36-doc-redaction-20261221`
+- **Local worktree branch:** `review/phase36-doc-redaction-20261221`
+- **Existing remote destination:** `review/phase36-recovery-audit-20261221` (required base SHA `b0b7c737839d77b20cb06b37d1841a8ddbba615e`)
 - **Files to stage (6):**
   1. `README.md`
   2. `docker/docker-compose.yml`
@@ -246,44 +296,49 @@ All sensitive categories are reachable in Git history on all four branches. Earl
   5. `review-artifacts/phase36-recovery-audit-20261221/PRIVACY_EXPOSURE_AUDIT.md`
   6. `review-artifacts/phase36-recovery-audit-20261221/PRIVACY_REMEDIATION_PLAN.md`
 - **Suggested commit message:** `docs(security): redact host-specific identifiers from Phase 3.6 audit docs`
-- **Push target:** Existing remote branch `review/phase36-doc-redaction-20261221`
+- **Publication condition:** the commit's parent must be `b0b7c737839d77b20cb06b37d1841a8ddbba615e`, and `review/phase36-recovery-audit-20261221` must still point to that SHA, before a normal fast-forward push is authorised.
 - **Decision:** READY
 
 ### Worktree B — Handoff
 
-- **Branch:** `review/phase36-handoff-redaction-20261221`
+- **Local worktree branch:** `review/phase36-handoff-redaction-20261221`
+- **Existing remote destination:** `review/phase36-handoff-artifact` (required base SHA `3f96f4a68e4feff4790743ae42203a65fe40156c`)
 - **Files to stage (4):**
   1. `README.md`
   2. `docker/docker-compose.yml`
   3. `review-artifacts/phase36-build-v1/REVIEW.md`
   4. `review-artifacts/phase36-build-v1/phase36-readonly-handoff-verbatim.txt`
 - **Suggested commit message:** `docs(security): redact host-specific identifiers from Phase 3.6 handoff transcript`
-- **Push target:** Existing remote branch `review/phase36-handoff-redaction-20261221`
+- **Publication condition:** the commit's parent must be `3f96f4a68e4feff4790743ae42203a65fe40156c`, and `review/phase36-handoff-artifact` must still point to that SHA, before a normal fast-forward push is authorised.
 - **Note:** `git diff --check` reports 19 inherited CRLF/trailing-whitespace warnings in the handoff transcript. These are pre-existing and not introduced by redaction.
 - **Decision:** READY
 
 ### Worktree C — Build v1
 
-- **Branch:** `review/phase36-build-v1-redaction-20261221`
+- **Local worktree branch:** `review/phase36-build-v1-redaction-20261221`
+- **Existing remote destination:** `review/phase36-build-v1` (required base SHA `bad505144aaf277247c53b9923597470bc5ee071`)
 - **Files to stage (3):**
   1. `README.md`
   2. `docker/docker-compose.yml`
   3. `review-artifacts/phase36-build-v1/REVIEW.md`
 - **Suggested commit message:** `docs(security): redact host-specific paths from Phase 3.6 build v1 review`
-- **Push target:** Existing remote branch `review/phase36-build-v1-redaction-20261221`
+- **Publication condition:** the commit's parent must be `bad505144aaf277247c53b9923597470bc5ee071`, and `review/phase36-build-v1` must still point to that SHA, before a normal fast-forward push is authorised.
 - **Note:** This worktree never contained inventory fingerprints. Only host-specific paths were redacted.
 - **Decision:** READY
 
 ### Worktree D — Build v1 Fix
 
-- **Branch:** `review/phase36-build-v1-fix-redaction-20261221`
+- **Local worktree branch:** `review/phase36-build-v1-fix-redaction-20261221`
+- **Existing remote destination:** `review/phase36-build-v1-fix` (required base SHA `32e55a2b34341fd59f199f0b929fd6c094e0f808`)
 - **Files to stage (3):**
   1. `README.md`
   2. `docker/docker-compose.yml`
   3. `review-artifacts/phase36-build-v1/REVIEW.md`
 - **Suggested commit message:** `docs(security): redact host-specific identifiers from Phase 3.6 build v1 fix review`
-- **Push target:** Existing remote branch `review/phase36-build-v1-fix-redaction-20261221`
+- **Publication condition:** the commit's parent must be `32e55a2b34341fd59f199f0b929fd6c094e0f808`, and `review/phase36-build-v1-fix` must still point to that SHA, before a normal fast-forward push is authorised.
 - **Decision:** READY
+
+No documentation-redaction worktree was committed or pushed by this amendment. Each push still requires explicit user authorization.
 
 ---
 
@@ -310,6 +365,10 @@ All sensitive categories are reachable in Git history on all four branches. Earl
 | Compose YAML syntax valid | PASS |
 | Ordinary digests preserved | PASS |
 | Sensitive inventory fingerprints redacted | PASS |
+| Parent-payload digest classified as ordinary payload evidence | PASS (present and unchanged in C only) |
+| No full 64-character digest printed in this report | PASS |
+| Hash-shaped strings classified instead of claimed absent | PASS (Section 4) |
+| Remote destinations verified against required base SHAs | PASS (all four, `git ls-remote`) |
 
 ---
 
@@ -334,6 +393,8 @@ This review bundle contains five files:
 5. `WORKTREE_D_SANITIZED_DIFF.md` — sanitized unified diff for Worktree D (3 files).
 
 All diffs are review renderings, not applicable patches. Every line containing sensitive content has been replaced with `[REDACTED: host-specific content removed for public review]`.
+
+The four sanitized diff artifacts are byte-for-byte unchanged by this amendment. Only this report changed.
 
 ---
 

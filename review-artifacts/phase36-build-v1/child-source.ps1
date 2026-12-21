@@ -30,6 +30,19 @@ if (-not $PackageSharedParserSource) {
 # Interop type P36Interop is already loaded by the launcher process.
 # Do NOT recompile or call Add-Type here.
 
+# ---- Load and validate private configuration (before any native operation) ----
+$privateConfig = Get-PrivateConfig
+if ($null -eq $privateConfig) {
+    $preflightObj = [ordered]@{
+        type = "P36_CHILD_PREFLIGHT"
+        batch = $BatchNumber
+        status = "FAIL"
+        reason = $script:P36_CONFIG_REASON
+    }
+    Write-Output ($preflightObj | ConvertTo-Json -Compress)
+    exit 1
+}
+
 # ---- Constants ----
 $PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 $TOKEN_QUERY = 0x0008
@@ -53,8 +66,8 @@ $manifest = $PackageManifestJson | ConvertFrom-Json
 if ($manifest -isnot [array]) { $manifest = @($manifest) }
 
 # ---- Capability SID inventory (independent verification) ----
-$capSidPath = 'C:\Users\deysa\.codex\cap_sid'
-$capSidResult = Get-CapabilitySidInventory -Path $capSidPath
+$capSidPath = $privateConfig.capabilityInventoryPath
+$capSidResult = Get-CapabilitySidInventory -Path $capSidPath -ExpectedRawHash $privateConfig.expectedRawInventoryHash -ExpectedSortedHash $privateConfig.expectedSortedInventoryHash
 if ($null -eq $capSidResult) {
     $preflightObj = [ordered]@{
         type = "P36_CHILD_PREFLIGHT"
@@ -79,16 +92,16 @@ if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSEdition -ne 'Des
 
 # Check identity
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-$expectedUser = 'SAMRAT\deysa'
-$expectedSid = 'S-1-5-21-2717640754-4013591676-3124004338-1001'
+$expectedUser = $privateConfig.expectedCallerIdentity
+$expectedSid = $privateConfig.expectedUserSid
 
 if ($identity.Name -ne $expectedUser) {
     $preflightOk = $false
-    $preflightReason = "unexpected_user_$($identity.Name)"
+    $preflightReason = "unexpected_user"
 }
 if ($identity.User.Value -ne $expectedSid) {
     $preflightOk = $false
-    $preflightReason = "unexpected_sid_$($identity.User.Value)"
+    $preflightReason = "unexpected_sid"
 }
 
 # Check elevation type (2 = Full)
@@ -136,7 +149,7 @@ if ($opened -and $tokHandle -ne [IntPtr]::Zero) {
 }
 if ($integritySid -ne 'S-1-16-12288') {
     $preflightOk = $false
-    $preflightReason = "integrity_$integritySid"
+    $preflightReason = "integrity_mismatch"
 }
 
 # Check SeDebugPrivilege present and enabled
@@ -293,11 +306,7 @@ if ($batchManifest.Count -eq 0) {
 }
 
 # ---- Process and token inspection ----
-$codexSids = @(
-    'S-1-5-21-2717640754-4013591676-3124004338-1034',
-    'S-1-5-21-2717640754-4013591676-3124004338-1035',
-    'S-1-5-21-2717640754-4013591676-3124004338-1036'
-)
+$codexSids = $privateConfig.expectedCapabilitySids
 
 $recordCount = 0
 $stopped = $false

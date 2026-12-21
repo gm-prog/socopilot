@@ -40,12 +40,8 @@ $BAND_COUNTS = @{
 # Canonical manifest digest
 $EXPECTED_MANIFEST_HASH = '94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17'
 
-# Dedicated Codex identity SIDs
-$CODEX_SIDS = @(
-    'S-1-5-21-2717640754-4013591676-3124004338-1034',
-    'S-1-5-21-2717640754-4013591676-3124004338-1035',
-    'S-1-5-21-2717640754-4013591676-3124004338-1036'
-)
+# Codex capability SIDs from private configuration
+$CODEX_SIDS = @($privateConfig.expectedCapabilitySids)
 
 # ---- Embedded interop source (canonical copy of interop.cs) ----
 $interopSource = @'
@@ -165,8 +161,8 @@ function Test-CallerPreflight {
         $result.Ok = $false; $result.Reason = 'not_powershell_5.1_desktop'; return $result
     }
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    if ($identity.Name -ne 'SAMRAT\deysa') { $result.Ok = $false; $result.Reason = "unexpected_user_$($identity.Name)"; return $result }
-    if ($identity.User.Value -ne 'S-1-5-21-2717640754-4013591676-3124004338-1001') { $result.Ok = $false; $result.Reason = "unexpected_sid_$($identity.User.Value)"; return $result }
+    if ($identity.Name -ne $privateConfig.expectedCallerIdentity) { $result.Ok = $false; $result.Reason = 'unexpected_user'; return $result }
+    if ($identity.User.Value -ne $privateConfig.expectedUserSid) { $result.Ok = $false; $result.Reason = 'unexpected_sid'; return $result }
 
     # Token elevation type (18) and integrity level (25) and privileges (3) and groups (2)
     $tokHandle = [IntPtr]::Zero
@@ -193,7 +189,7 @@ function Test-CallerPreflight {
             if (-not $ok -or $ret -le 0) { $result.Ok = $false; $result.Reason = 'integrity_query_failed'; return $result }
             $sidPtr = [System.Runtime.InteropServices.Marshal]::ReadIntPtr($buf,0)
             $intSid = [P36Interop]::SidToString($sidPtr)
-            if ($intSid -ne 'S-1-16-12288') { $result.Ok = $false; $result.Reason = "integrity_$intSid"; return $result }
+            if ($intSid -ne 'S-1-16-12288') { $result.Ok = $false; $result.Reason = 'integrity_mismatch'; return $result }
         } finally { [System.Runtime.InteropServices.Marshal]::FreeHGlobal($buf) }
 
         # SeDebugPrivilege present and enabled
@@ -256,6 +252,13 @@ function Test-CallerPreflight {
         [P36Interop]::CloseHandle($tokHandle) | Out-Null
     }
 return $result
+}
+
+# ---- Load and validate private configuration (before any native operation) ----
+$privateConfig = Get-PrivateConfig
+if ($null -eq $privateConfig) {
+    Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=$script:P36_CONFIG_REASON"
+    exit 1
 }
 
 # ---- Main parent flow ----
@@ -332,7 +335,7 @@ if ($computedHash -ne $EXPECTED_MANIFEST_HASH) {
 }
 
 # Capability SID inventory
-$capSids = Get-CapabilitySidInventory
+$capSids = Get-CapabilitySidInventory -Path $privateConfig.capabilityInventoryPath -ExpectedRawHash $privateConfig.expectedRawInventoryHash -ExpectedSortedHash $privateConfig.expectedSortedInventoryHash
 if ($null -eq $capSids) {
     Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=cap_sid_inventory_invalid'
     exit 1

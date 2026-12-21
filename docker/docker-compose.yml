@@ -46,7 +46,7 @@ services:
     ports:
     - 127.0.0.1:11434:11434
     volumes:
-    - /mnt/c/Users/deysa/.ollama:/root/.ollama
+    - ${OLLAMA_DATA_DIR:-/var/lib/ollama}:/root/.ollama
     restart: unless-stopped
 
   api:

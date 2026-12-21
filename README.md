@@ -50,7 +50,7 @@ This repository is linked to GitHub:
 ### 1. Prepare environment
 
 ```powershell
-cd c:\Users\deysa\OneDrive\Documents\socopilot
+cd C:\path\to\socopilot
 copy .env.example .env
 ```
 

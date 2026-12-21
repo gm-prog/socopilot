@@ -5,10 +5,13 @@
 - Audited worktree branch: `review/phase36-build-v1-fix`
 - Audited HEAD: `32e55a2b34341fd59f199f0b929fd6c094e0f808`
 - Audit mode: strictly read-only. This report was published afterward on a new review branch with user authorization.
+- Post-audit repair update: 2026-12-21 — narrowly scoped Task 1 completed; see section 10.
 
 ## 1. Executive recovery verdict
 
 The worktree matches the historical branch and HEAD pins and is intentionally dirty (8 modified tracked files, 9 untracked). The production sources contain the child-crash and strict-parser corrections, but the local `launcher.ps1` is stale, `SHA256SUMS` and `REVIEW.md` are stale, the latest `disp2` log ends with `319 passed, 1 failed` (stale transform-count assertion), and its process exit code is not recorded. The latest validation result is therefore not independently established.
+
+Post-audit update (2026-12-21): Task 1 rebuilt and installed `launcher.ps1` from the current production inputs and regenerated `SHA256SUMS`. Blockers B1 and B10 are resolved. The remaining open blockers are B2–B9 and B11–B13. The worktree remains uncommitted, with the same 8 modified tracked files and 9 untracked files; only `launcher.ps1` and `SHA256SUMS` changed content during the repair.
 
 ## 2. Workspace identity and dirty-state inventory
 
@@ -24,6 +27,8 @@ The worktree matches the historical branch and HEAD pins and is intentionally di
 | `git diff --check` | clean |
 
 The dirty state was preserved unchanged during the audit. No branch switch or repair was performed.
+
+Post-audit snapshot note: the inventory tables below record the audit-time (pre-repair) state. After Task 1 (section 10), the only content changes are `launcher.ps1` (now `e94d47a32ca36e5a84c45d253637e58da7b4220c233b84e819b4944fe9269449`, 46422 bytes) and `SHA256SUMS` (now `bf6ae9afd488589aba9d36d2854cb522019f145c79e70a1435a11a71916ca216`, 21 entries). All other hashes and the dirty-state counts remain unchanged.
 
 ### Modified tracked files (8)
 
@@ -242,9 +247,9 @@ Evidence notes:
 | Immutable manifest unchanged | worktree == HEAD == expected | VERIFIED |
 | `verification-log.txt` | `adec49c8abbdf874eae63e1286209a235bf06f6cc87e0be24cd8e211d67670c5` = expected historical | VERIFIED |
 | `synthetic-integration-evidence.json` | `e6806abd4fcebecec120b875e34d957aff1539ea445494b3d305d811ba9ed13d` = expected historical | VERIFIED |
-| `SHA256SUMS` | 21 entries; `sha256sum -c` reports 8 mismatches: `child-source.ps1`, `interop.cs`, `json-strict-parser.ps1`, `parent-source.ps1`, `shared-capability-parser.ps1`, `tests/fake-interop.cs`, `tests/protocol-suite.ps1`, `tests/synth-lib.ps1` | VERIFIED (stale) |
+| `SHA256SUMS` | 21 entries; `sha256sum -c` reports 8 mismatches: `child-source.ps1`, `interop.cs`, `json-strict-parser.ps1`, `parent-source.ps1`, `shared-capability-parser.ps1`, `tests/fake-interop.cs`, `tests/protocol-suite.ps1`, `tests/synth-lib.ps1` | RESOLVED in Task 1 (was stale) |
 | `REVIEW.md` | Matches `SHA256SUMS`, but describes the older 299-pass run and 129999-byte package `394728aa...`; claims timeout “bounded retry” although `Stop-BoundedProcess` explicitly does not retry (`parent-source.ps1:1070-1076`) and claims a current production package digest that no longer matches current sources. It is stale relative to current source. | VERIFIED (stale) |
-| `launcher.ps1` | Local `launcher.ps1` embeds expected hash `394728aa681b1eb80123088df7081138b938a138b39a09c5462704d4081463da` and payload digest `394728aa...` (129999 bytes). Current sources build to `a3e86f0ac54f93d0ef452d64889d754b3b6e6d4ac1ab84d52689e3b786dcb8d5` (181331 bytes). Local launcher is stale and would execute older components. `disp2` launcher was rebuilt during its run to `a3e86f0a...`. | VERIFIED (defect) |
+| `launcher.ps1` | Local `launcher.ps1` embeds expected hash `394728aa681b1eb80123088df7081138b938a138b39a09c5462704d4081463da` and payload digest `394728aa...` (129999 bytes). Current sources build to `a3e86f0ac54f93d0ef452d64889d754b3b6e6d4ac1ab84d52689e3b786dcb8d5` (181331 bytes). Local launcher is stale and would execute older components. `disp2` launcher was rebuilt during its run to `a3e86f0a...`. | RESOLVED in Task 1 (was defect) |
 | `disp2` copy vs local source | matches local production/test sources except `launcher.ps1` and regenerated `synthetic-integration-evidence.json` | VERIFIED |
 | `review-artifacts/phase36-build-v1-repair/` | does not exist | VERIFIED |
 | Root-level evidence copies | none | VERIFIED |
@@ -252,11 +257,13 @@ Evidence notes:
 
 The manifest hash proves byte integrity only. It does not prove functional correctness.
 
+Post-audit update (Task 1): the stale `launcher.ps1` and stale `SHA256SUMS` findings above are resolved. Installed `launcher.ps1` SHA-256 is `e94d47a32ca36e5a84c45d253637e58da7b4220c233b84e819b4944fe9269449`; it embeds package digest `a3e86f0ac54f93d0ef452d64889d754b3b6e6d4ac1ab84d52689e3b786dcb8d5` (181331 bytes), independently verified against current inputs. Regenerated `SHA256SUMS` SHA-256 is `bf6ae9afd488589aba9d36d2854cb522019f145c79e70a1435a11a71916ca216` and all 21 checksums report `OK`. `REVIEW.md` remains stale (B11). See section 10.
+
 ## 7. Prioritized blockers
 
 | ID | Priority | Blocker | Evidence (paths/lines) | Impact | Closure demonstration |
 |---|---|---|---|---|---|
-| B1 | P0 | Local `launcher.ps1` embeds a stale payload and hash, not current production sources | `review-artifacts/phase36-build-v1/launcher.ps1:22` expected hash `394728aa...`; computed current package digest `a3e86f0a...` (181331 bytes) from current `interop.cs`, `shared-capability-parser.ps1`, `manifest.json`, `parent-source.ps1`, `child-source.ps1`. Local payload decomposes to 129999 bytes (`394728aa...`). | Anyone running the worktree launcher would execute the older parent/child package, not the audited source. | Rebuild `launcher.ps1` with `build.ps1`; confirm local `launcher.ps1` expected hash equals the computed package digest; update `SHA256SUMS`. |
+| B1 (RESOLVED) | P0 | RESOLVED in Task 1 (2026-12-21). Local `launcher.ps1` embeds a stale payload and hash, not current production sources | `review-artifacts/phase36-build-v1/launcher.ps1:22` expected hash `394728aa...`; computed current package digest `a3e86f0a...` (181331 bytes) from current `interop.cs`, `shared-capability-parser.ps1`, `manifest.json`, `parent-source.ps1`, `child-source.ps1`. Local payload decomposes to 129999 bytes (`394728aa...`). | Anyone running the worktree launcher would execute the older parent/child package, not the audited source. | Rebuild `launcher.ps1` with `build.ps1`; confirm local `launcher.ps1` expected hash equals the computed package digest; update `SHA256SUMS`. |
 | B2 | P1 | Harness has a stale, failing transform-count assertion | `tests/validate.ps1:322`: `($synthSet.Transforms.Count -eq 20)`; actual transforms=22; `disp2` log line 163: `FAIL: Synthetic component substitutions exact-count recorded -- Transforms=22`; transforms built in `tests/synth-lib.ps1:288-350` (3 shared + 10 parent + 9 child = 22). | The suite cannot pass as written; the latest run records 1 failed test. | Update expected count to the actual transform count (22) or derive it explicitly; rerun with a recorded harness exit code. |
 | B3 | P1 | `TOKEN_USER` full-structure size is not validated; incomplete struct declaration | `parent-source.ps1:448-459` / `child-source.ps1:385-396`: `$headerSize = [IntPtr]::Size`, `$sidOffset -lt $headerSize`; `interop.cs:251-255` `TOKEN_USER { public IntPtr User; }`; native `TOKEN_USER` is `SID_AND_ATTRIBUTES` (pointer + DWORD Attributes padded to 16 bytes x64). Fixture `tests/fake-interop.cs:814-816` uses 8-byte header. | A malformed/truncated native buffer where the SID starts at offset 8 on x64 (overlapping the native Attributes field) is accepted. Hardening contract in `interop.cs` comments is not met. | Validate full `TOKEN_USER` size (`IntPtr.Size + 4` rounded to pointer alignment; 16 on x64 / 8 on x86) and reject `sidOffset < full size`; correct struct declaration; add a synthetic case where SID points at offset 8 and expect `sid_overlaps_header`. |
 | B4 | P1 | No runtime-qualification negative tests for Parent or Child | `parent-source.ps1:387-424`, `child-source.ps1:324-362` implement checks; `tests/synth-lib.ps1:221-248` and `tests/fake-interop.cs:196-204` expose hooks; grep shows zero test references to `Test-RuntimeQualification` or `rt*` values. | Fail-closed runtime behavior is source-verified but untested; the harder negative cases (wrong edition/arch/CLR/dir/provider exception) could regress silently. | Add a synthetic runtime matrix covering wrong PS version/edition, wrong process/OS x64 flags, wrong CLR family, wrong runtime directory, missing/null/malformed provider values, provider exception, for both Parent and Child qualification functions, asserting reason strings. |
@@ -265,17 +272,18 @@ The manifest hash proves byte integrity only. It does not prove functional corre
 | B7 | P1 | Timeout/pipe helper edge cases are untested | `parent-source.ps1:979-1083`; only `I child timeout killed and proven exited` (`tests/integration-suite.ps1:520-543`) and child crash are present; grep finds no tests for `Complete-TaskWithTimeout`, `Complete-ProcessStreams`, `Wait-BoundedProcessExit`, `Stop-BoundedProcess`, faulted/canceled/null tasks, stalled reads, large streams, descendant pipe retention or failed termination. | Bounded task/stream behavior is source-verified but not regression-tested; edge cases could hang or misclassify. | Add synthetic J tests for completed/faulted/canceled/null/incomplete tasks, stalled stdout/stderr reads, large stdout/stderr, descendant retaining inherited pipe, failed termination, and termination returning while the direct child is alive. |
 | B8 | P1 | Group B strict-parser test hardcodes a WSL worktree path and sources the worktree copy, not the package under test | `tests/validate.ps1:142`: `. '\\wsl.localhost\Ubuntu\home\[redacted-user]\socopilot-phase36-fix-worktree\review-artifacts\phase36-build-v1\json-strict-parser.ps1'`. | When the harness runs from a copied directory (`disp2`), Group B still reads the worktree test file; on another machine/distro the path fails. This weakens test isolation and portability. | Source `json-strict-parser.ps1` from `$buildDir` (or embed the test text), remove the absolute path, and rerun Group B in a disposable copy. |
 | B9 | P1 | Shared capability parser negative coverage is missing | `shared-capability-parser.ps1:321-408`; tests only static parse and tampered/missing synthetic inventory (`tests/validate.ps1:73-77`, `tests/integration-suite.ps1:445-472`). | Hash mismatch, invalid UTF-8, duplicate/case-variant keys, wrong types, unknown keys, invalid/duplicate SIDs, count and canonical sorted hash rejection are unverified. | Add Group L tests using synthetic fixture bytes for each failure; assert `$null` and no partial inventory; include valid synthetic fixture for positive control. |
-| B10 | P2 | `SHA256SUMS` is stale for 8 files | `review-artifacts/phase36-build-v1/SHA256SUMS`; `sha256sum -c` reports mismatches listed in section 6. It also lists the stale `launcher.ps1` as valid. | Integrity manifest does not describe the current dirty tree. | Regenerate `SHA256SUMS` after all source and launcher changes stabilize. |
+| B10 (RESOLVED) | P2 | RESOLVED in Task 1 (2026-12-21). Audit finding: `SHA256SUMS` was stale for 8 files | `review-artifacts/phase36-build-v1/SHA256SUMS`; `sha256sum -c` reports mismatches listed in section 6. It also lists the stale `launcher.ps1` as valid. | Integrity manifest does not describe the current dirty tree. | Regenerate `SHA256SUMS` after all source and launcher changes stabilize. |
 | B11 | P2 | `REVIEW.md` is stale and contains inaccurate statements about current source | `REVIEW.md`: says 299 passed/0 failed, package 129999 bytes `394728aa...`, “Timeout handling uses Process.Kill() plus bounded retry”; actual code has no retry (`parent-source.ps1:1070-1076`) and current package is 181331 bytes `a3e86f0a...`. | Reviewers may mistake historical results for current state and may be misled about termination behavior. | Update `REVIEW.md` from the current source and latest confirmed run; keep historical evidence clearly labeled historical. |
 | B12 | P2 | JSON parser has no explicit nesting/depth bound | `json-strict-parser.ps1:200-276`, parent `215-291`, child `216-292`; no depth counter. | Deeply nested input can exhaust the PowerShell stack; no intentional bound exists. | Add an explicit depth limit with a defined error and a synthetic test for exceeding it. |
 | B13 | P2 | Latest `disp2` run lacks a retrievable exit code; no prior audit result existed in this session | `disp2/run.log` ends with summary; no exit-status line; prior session result not available as a file. | The final outcome cannot be claimed as a completed successful or failed run. | Future disposable runs should capture and store the harness process exit code with the log and source hashes. |
 
 ## 8. Recommended next task
 
-Smallest safe implementation task that removes confirmed blockers:
+Post-audit update (2026-12-21): item 2 below (rebuild `launcher.ps1`, regenerate `SHA256SUMS`) is now complete under Task 1. Updating `REVIEW.md` (B11) remains open.
 
+Next narrowly scoped implementation task:
 1. Repair the harness assertion at `tests/validate.ps1:322` to expect the actual 22 recorded synthetic transforms (or compute the expected value from the transform definitions), and remove the hardcoded WSL path at `tests/validate.ps1:142` by sourcing the parser relative to `$buildDir`. Add a focused assertion that the transform labels/count match the definitions.
-2. Rebuild `launcher.ps1` from current sources with `build.ps1`, then regenerate `SHA256SUMS` and update `REVIEW.md` with clearly labeled historical vs current evidence.
+2. Update `REVIEW.md` with clearly labeled historical vs current evidence.
 
 Verification assignment:
 - Run the harness in a fresh disposable copy and capture the exact process exit code and log; require the exit code to be recorded alongside source hashes.
@@ -287,8 +295,9 @@ Not started. Recommended only.
 
 - No previous audit report for this session was available to reuse; all evidence above was collected fresh with read-only inspections. Earlier handoff figures (6 modified files, ~9 untracked, 299/319 runs) were not assumed and were re-established.
 - The `disp2` harness exit code is not recorded and the prior OpenCode session result is not available as a file. The run outcome is therefore classified as Unknown / not independently established even though a complete summary line exists.
-- `disp2` copied source files match current production source hashes for all production components; however, the `disp2` launcher was regenerated during its run, and the local launcher remains stale. No source identity claim is made for the local launcher beyond the stale hash comparison.
+- `disp2` copied source files match current production source hashes for all production components; the `disp2` launcher was regenerated during its run. Post-audit Task 1 subsequently rebuilt the local `launcher.ps1` from the same current inputs and verified it independently (section 10).
 - Tests were not executed, no scripts were run, the real host inventory was not accessed, no real processes or tokens were inspected, and no six-batch census was performed.
+- Task 1 repair (section 10) performed static parsing and independent package-container verification only. It did not execute the launcher in Parent or Child mode, did not run the repository validation harness, and did not validate actual Parent/Child execution, real Windows process/token/SID APIs, real host identity or privileges, full test-harness results, Groups B–L closure, the `disp2` harness exit code, or production readiness.
 - Verification roles not yet completed against the same exact revision: ChatGPT independent source/specification challenge, Arena GitHub-side review, CodeRabbit automated review, and user final authorization. No reviewer is claimed to have reviewed this revision.
 - The audit created transient decode/temp files outside the repository using shell redirection; they were removed. No repository file, log, script or directory was created, edited, moved or deleted during the audit. This report was published afterward on a new review branch with user authorization.
 - A limitation of the synthetic layer: `tests/fake-interop.cs` and the frozen historical evidence contain hashes/results from earlier revisions; they must not be counted as execution evidence for the current tree unless tied to matching current source hashes and a confirmed exit code.
@@ -300,3 +309,73 @@ Real host inventory access: NOT PERFORMED.
 Real process/token inspection: NOT PERFORMED.
 Real six-batch census: NOT PERFORMED.
 Commit/push/PR/merge during the audit: NOT PERFORMED.
+
+## 10. Post-audit update — Task 1 repair completed (2026-12-21)
+
+Scope: narrowly scoped repair of the stale launcher and checksum inventory. The audit sections above remain the historical record of the pre-repair worktree.
+
+### Outcome
+
+- Decision: `COMPLETED — launcher and checksum inventory verified`.
+- Blockers resolved: **B1** (stale `launcher.ps1`) and **B10** (stale `SHA256SUMS`).
+- Files changed relative to the pre-repair snapshot: only `review-artifacts/phase36-build-v1/launcher.ps1` and `review-artifacts/phase36-build-v1/SHA256SUMS`.
+- Repository root, branch (`review/phase36-build-v1-fix`) and HEAD (`32e55a2b34341fd59f199f0b929fd6c094e0f808`) unchanged.
+- Worktree structure unchanged: 8 modified tracked files, 9 untracked files, 0 staged, 0 deleted, 0 renamed. `git diff --check` remains clean. No files were staged.
+- All 15 other dirty files remain byte-identical. No temporary files remain in the repository. File permissions and ownership stayed unchanged.
+- Task 1 source changes were not committed, pushed, merged, or turned into a pull request. Only this report update was published on the audit branch.
+
+### Artifact values after repair
+
+| Item | Before | After |
+|---|---|---|
+| `launcher.ps1` SHA-256 | `a795879d6d67fa8d00ecc8c2f65cdc54e17205bb6ed7e0a47f935073a8cbaa98` | `e94d47a32ca36e5a84c45d253637e58da7b4220c233b84e819b4944fe9269449` (46422 bytes) |
+| `launcher.ps1` embedded package digest | `394728aa681b1eb80123088df7081138b938a138b39a09c5462704d4081463da` (129999 bytes) | `a3e86f0ac54f93d0ef452d64889d754b3b6e6d4ac1ab84d52689e3b786dcb8d5` (181331 bytes) |
+| `SHA256SUMS` SHA-256 | `d551f6c7bd49a219943102fe672b945ffc75e036fd1869fa249f4ae9fb2899e0` | `bf6ae9afd488589aba9d36d2854cb522019f145c79e70a1435a11a71916ca216` (21 entries) |
+| `manifest.json` raw SHA-256 | `31c1caed62c515678a2f387ba93d6b5023bb8e62d57b2b990833167c2a5dc45e` | unchanged `31c1caed62c515678a2f387ba93d6b5023bb8e62d57b2b990833167c2a5dc45e` |
+| `manifest.sha256` SHA-256 | `932c9cc9872ff1c6ca09e2501d1a57125ea196d0d161036d7f9f28a5177d227b` | unchanged `932c9cc9872ff1c6ca09e2501d1a57125ea196d0d161036d7f9f28a5177d227b` |
+
+### Build and independent verification
+
+- The existing builder ran in an isolated Windows temp staging directory outside the Git worktree (path resolved dynamically and not published).
+- Runtime: Windows PowerShell 5.1.26100.10248, Desktop edition, 64-bit process and OS, CLR 4.0.30319.42000, runtime directory `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\`.
+- Staged inputs: exactly the six build inputs (`build.ps1`, `interop.cs`, `shared-capability-parser.ps1`, `manifest.json`, `parent-source.ps1`, `child-source.ps1`); their staged SHA-256 values matched the preflight snapshot.
+- Builder invocation: `build.ps1 -OutputFile launcher.ps1` under Windows PowerShell 5.1 with `-NoProfile -NonInteractive`.
+- Builder process exit code: `0`.
+- Builder output: 5 components, package size 181331 bytes, package SHA-256 `a3e86f0a...`, compressed 30565 bytes, Base64 40756 chars.
+- Independent verification under Windows PowerShell 5.1:
+  - `System.Management.Automation.Language.Parser.ParseFile`: 0 parse errors (802 tokens, `ScriptBlockAst`).
+  - Exactly one valid `$expectedHash` assignment and one valid `$payloadBase64` assignment; no duplicates or malformed matches.
+  - Base64 decode and .NET GZip decompression: OK; decompressed package is 181331 bytes.
+  - Computed package SHA-256 `a3e86f0ac54f93d0ef452d64889d754b3b6e6d4ac1ab84d52689e3b786dcb8d5` equals the embedded digest and the expected target digest.
+  - Container magic `P36PKG1`, version `1`, component count `5`.
+  - No duplicate, missing, or unexpected components; zero trailing bytes.
+  - The launcher was not executed. No `Add-Type`, no `interop.cs` compilation, no production process/token/SID API calls, and no payload code execution occurred.
+
+| Order | Component | Bytes | SHA-256 | Byte-equal to staged input |
+|---:|---|---:|---|---|
+| 1 | `interop.cs` | 9967 | `6f75071ffa9ab0e8923dfcda252c96fee51dfcd5586c3203e92dae6487b4d42a` | True |
+| 2 | `shared-capability-parser.ps1` | 19177 | `3f1485c8700497888c35a96c368b86ce32f750cfd2e86d589648534066e35b8e` | True |
+| 3 | `manifest.json` | 36339 | `31c1caed62c515678a2f387ba93d6b5023bb8e62d57b2b990833167c2a5dc45e` | True |
+| 4 | `parent-source.ps1` | 67752 | `73438b641a2699ff50cf51ac0ce42d9262b005cb307314fbbbe36b893390c180` | True |
+| 5 | `child-source.ps1` | 47960 | `f35f7ed7698f8cb7d19e0d9e743cdf0f262e4370fb6b1e1aa0c3527fe8fb064e` | True |
+
+### Checksum inventory and immutable manifest
+
+- `SHA256SUMS` was validated before editing: 21 entries, all relative paths, no traversal, no duplicates, no absolute paths, all listed files present, `launcher.ps1` listed exactly once, and `SHA256SUMS` does not hash itself.
+- Paths and ordering were preserved; format, encoding, line endings, and trailing newline were preserved.
+- `sha256sum -c SHA256SUMS` from the package directory: exit `0`, 21 `OK`, 0 failures.
+- Manifest values unchanged before and after: raw SHA-256 `31c1caed...`, canonical digest `94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17`, 154 records, batch sizes 66, 48, 17, 13, 9, 1.
+- `manifest.json` and `manifest.sha256` were not modified.
+
+### Remaining blockers and limitations
+
+Remaining open audit blockers: B2–B9 and B11–B13. This repair did not address them:
+
+- B2 (P1): stale transform-count assertion at `tests/validate.ps1:322` (expects 20; actual 22).
+- B3 (P1): `TOKEN_USER` full-structure validation and struct declaration.
+- B4–B9 (P1): missing runtime-provider, token/SID mode, structural stderr, timeout/pipe edge-case, hardcoded-path, and shared capability-parser negative tests.
+- B11 (P2): `REVIEW.md` remains stale.
+- B12 (P2): JSON parser has no explicit nesting/depth bound.
+- B13 (P2): `disp2` harness exit code is not recorded.
+
+Task 1 did not validate actual Parent/Child execution, real Windows process/token/SID APIs, real host identity or privileges, the full test harness, Groups B–L closure, the `disp2` harness exit code, or production readiness. Real process/token inspection and the real six-batch census were not performed.

@@ -1,5 +1,13 @@
 # Phase 3.6 JSON Validation and Package Integration — Implementation Report
 
+## Correction provenance
+
+- New worktree: `/home/samrat/socopilot-phase36-json-parser-escape-fix-worktree`
+- New branch: `fix/phase36-json-parser-escape-fix-20261222`
+- Required base: `b315647e1205f771bb989d0bd6ee5098b8b7ff5f`
+- Base parent: `927dd33f8a09171773ca1bcbf1d6536cf5f308ac`
+- This correction changes only the canonical strict parser, Parent JSONL integration, and synthetic tests/evidence.
+
 ## A. State and provenance
 
 - Worktree: `/home/samrat/socopilot-phase36-json-package-correction-worktree`

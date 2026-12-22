@@ -144,6 +144,58 @@ if (-not $sharedParserSource) {
 }
 . ([scriptblock]::Create($sharedParserSource))
 
+function Invoke-P36ParseParentJsonl {
+    param([string]$Stdout)
+
+    $lines = $Stdout -split "`r?`n"
+    $acceptedObjects = @()
+    $parseErrors = @()
+    $recognizedTypes = @('P36_CHILD_PREFLIGHT','P36_RECORD','P36_SUMMARY','P36_COMPLETION')
+
+    foreach ($line in @($lines | Where-Object { $_.Trim() -ne '' })) {
+        $trimmed = $line.Trim()
+        $strictResult = Get-P36StrictJsonValidation -Json $trimmed
+        if ($strictResult.Status -eq 'duplicate_key') {
+            $parseErrors += 'duplicate_json_key'
+            continue
+        }
+        if ($strictResult.Status -ne 'valid' -or $strictResult.RootKind -ne 'object') {
+            $parseErrors += 'invalid_json'
+            continue
+        }
+        try {
+            $obj = $trimmed | ConvertFrom-Json
+        } catch {
+            $parseErrors += 'invalid_json'
+            continue
+        }
+        if ($null -eq $obj -or $obj -isnot [PSCustomObject]) {
+            $parseErrors += 'invalid_json'
+            continue
+        }
+        if ($obj.PSObject.Properties.Name -notcontains 'type') {
+            $parseErrors += 'invalid_json'
+            continue
+        }
+        $typeVal = $obj.type
+        if ($typeVal -isnot [string] -or ($recognizedTypes -notcontains $typeVal)) {
+            $parseErrors += 'invalid_json'
+            continue
+        }
+        $acceptedObjects += $obj
+    }
+
+    if ($parseErrors.Count -gt 0) {
+        $acceptedObjects = @()
+    }
+
+    return [pscustomobject]@{
+        AllAccepted = ($parseErrors.Count -eq 0)
+        AcceptedObjects = @($acceptedObjects)
+        ParseErrors = @($parseErrors)
+    }
+}
+
 # Interop type P36Interop is already loaded by the launcher process.
 # Do NOT recompile or dot-source C# source here.
 
@@ -463,60 +515,11 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
         if (-not $isBenign) { $stderrFatal = $true }
     }
 
-    # Parse child output as JSON Lines
-    $lines = $stdout -split "`r?`n"
-    # Filter out empty lines (trailing newline)
-    $nonEmptyLines = @($lines | Where-Object { $_.Trim() -ne '' })
-
-    # Parse all lines as JSON. The canonical strict validator runs first;
-    # ConvertFrom-Json is called only after the strict result is valid.
-    $parsedObjects = @()
-    $parseOk = $true
-    $parseErrors = @()
-    $recognizedTypes = @('P36_CHILD_PREFLIGHT','P36_RECORD','P36_SUMMARY','P36_COMPLETION')
-    foreach ($line in $nonEmptyLines) {
-        $trimmed = $line.Trim()
-        $strictResult = Get-P36StrictJsonValidation -Json $trimmed
-        if ($strictResult.Status -eq 'duplicate_key') {
-            $parseOk = $false
-            $parseErrors += 'duplicate_json_key'
-            continue
-        }
-        if ($strictResult.Status -ne 'valid') {
-            $parseOk = $false
-            $parseErrors += 'invalid_json'
-            continue
-        }
-        if ($strictResult.RootKind -ne 'object') {
-            $parseOk = $false
-            $parseErrors += 'invalid_json'
-            continue
-        }
-        try {
-            $obj = $trimmed | ConvertFrom-Json
-        } catch {
-            $parseOk = $false
-            $parseErrors += 'invalid_json'
-            continue
-        }
-        if ($null -eq $obj -or $obj -isnot [PSCustomObject]) {
-            $parseOk = $false
-            $parseErrors += 'invalid_json'
-            continue
-        }
-        if ($obj.PSObject.Properties.Name -notcontains 'type') {
-            $parseOk = $false
-            $parseErrors += 'invalid_json'
-            continue
-        }
-        $typeVal = $obj.type
-        if ($typeVal -isnot [string] -or ($recognizedTypes -notcontains $typeVal)) {
-            $parseOk = $false
-            $parseErrors += 'invalid_json'
-            continue
-        }
-        $parsedObjects += $obj
-    }
+    # Parse child output through the same pure JSONL helper used by direct tests.
+    $jsonlResult = Invoke-P36ParseParentJsonl -Stdout $stdout
+    $parsedObjects = @($jsonlResult.AcceptedObjects)
+    $parseOk = [bool]$jsonlResult.AllAccepted
+    $parseErrors = @($jsonlResult.ParseErrors)
 
     # Classify by type field
     $preflightObjs = @($parsedObjects | Where-Object { $_.type -eq 'P36_CHILD_PREFLIGHT' })

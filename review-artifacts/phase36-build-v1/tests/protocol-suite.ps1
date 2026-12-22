@@ -188,6 +188,12 @@ $strictCases = @(
     @{ N = 'unpaired high surrogate'; J = '{"a":"\uD800"}'; S = 'malformed_json'; R = 'unpaired_high_surrogate' },
     @{ N = 'unpaired low surrogate'; J = '{"a":"\uDC00"}'; S = 'malformed_json'; R = 'unpaired_low_surrogate' },
     @{ N = 'raw control char'; J = ('{"a":"' + [char]10 + '"}'); S = 'malformed_json'; R = 'unescaped_control_character' },
+    @{ N = 'integer larger than Int64 max'; J = '92233720368547758070'; S = 'valid'; R = 'OK' },
+    @{ N = 'very large exponent'; J = '1e400'; S = 'valid'; R = 'OK' },
+    @{ N = 'negative large integer'; J = '-92233720368547758070'; S = 'valid'; R = 'OK' },
+    @{ N = 'leading plus'; J = '+1'; S = 'malformed_json'; R = 'invalid_number' },
+    @{ N = 'minus without integer'; J = '-'; S = 'malformed_json'; R = 'truncated_number' },
+    @{ N = 'exponent plus without digits'; J = '1e+'; S = 'malformed_json'; R = 'invalid_exponent' },
     @{ N = 'leading zero number'; J = '{"a":01}'; S = 'malformed_json'; R = 'leading_zero' },
     @{ N = 'incomplete fraction'; J = '{"a":1.}'; S = 'malformed_json'; R = 'invalid_fraction' },
     @{ N = 'incomplete exponent'; J = '{"a":1e}'; S = 'malformed_json'; R = 'invalid_exponent' },
@@ -210,6 +216,83 @@ Write-P36TestResult 'Parser: duplicate failure resets state' ($sr.Status -eq 'du
 $sr = Get-P36StrictJsonValidation -Json '{"bad":'
 $sr2 = Get-P36StrictJsonValidation -Json '{"ok":true}'
 Write-P36TestResult 'Parser: malformed failure resets state' ($sr.Status -eq 'malformed_json' -and $sr2.Status -eq 'valid') ("second=" + $sr2.Status)
+$rootCases = @(
+    @{ N = 'object root on malformed tail'; J = '{"a":'; R = 'object' },
+    @{ N = 'array root on malformed tail'; J = '[1,'; R = 'array' },
+    @{ N = 'scalar string root on malformed tail'; J = '"unterminated'; R = 'scalar' },
+    @{ N = 'empty input root kind'; J = ''; R = 'none' }
+)
+foreach ($tc in $rootCases) {
+    $rr = Get-P36StrictJsonValidation -Json $tc.J
+    Write-P36TestResult ('Parser: RootKind ' + $tc.N) ($rr.Status -eq 'malformed_json' -and $rr.RootKind -eq $tc.R) ("status=" + $rr.Status + " root=" + $rr.RootKind)
+}
+
+# ---- direct production Parent JSONL helper tests ----
+$tokens = $null
+$parseErrors = $null
+$parentAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $buildDir 'parent-source.ps1'), [ref]$tokens, [ref]$parseErrors)
+$jsonlFunctionAst = $parentAst.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-P36ParseParentJsonl' }, $true)
+if ($null -ne $jsonlFunctionAst) {
+    . ([scriptblock]::Create($jsonlFunctionAst.Extent.Text))
+}
+Write-P36TestResult 'Parent JSONL helper is extracted from production source' ($null -ne $jsonlFunctionAst) 'helper function missing'
+
+$validJsonl = @(
+    '{"type":"P36_CHILD_PREFLIGHT"}',
+    '{"type":"P36_RECORD"}',
+    '{"type":"P36_SUMMARY"}',
+    '{"type":"P36_COMPLETION"}'
+) -join "`r`n"
+$jr = Invoke-P36ParseParentJsonl -Stdout $validJsonl
+Write-P36TestResult 'Parent JSONL: valid preflight record summary completion' ([bool]$jr.AllAccepted -and @($jr.AcceptedObjects).Count -eq 4) ("accepted=" + @($jr.AcceptedObjects).Count)
+
+$jsonlCases = @(
+    @{ N = 'exact duplicate root key'; J = '{"type":"P36_RECORD","type":"P36_RECORD"}'; E = 'duplicate_json_key' },
+    @{ N = 'case-variant duplicate root key'; J = '{"Type":"P36_RECORD","type":"P36_RECORD"}'; E = 'duplicate_json_key' },
+    @{ N = 'escaped-equivalent duplicate root key'; J = '{"type":"P36_RECORD","t\u0079pe":"P36_RECORD"}'; E = 'duplicate_json_key' },
+    @{ N = 'nested duplicate keys'; J = '{"type":"P36_RECORD","x":{"a":1,"A":2}}'; E = 'duplicate_json_key' },
+    @{ N = 'duplicate in array object'; J = '{"type":"P36_RECORD","x":[{"a":1,"\u0061":2}]}'; E = 'duplicate_json_key' },
+    @{ N = 'malformed escape'; J = '{"type":"P36_RECORD","x":"\x41"}'; E = 'invalid_json' },
+    @{ N = 'malformed JSON trailing content'; J = '{"type":"P36_RECORD"} {}'; E = 'invalid_json' },
+    @{ N = 'array root'; J = '[{"type":"P36_RECORD"}]'; E = 'invalid_json' },
+    @{ N = 'scalar root'; J = '"P36_RECORD"'; E = 'invalid_json' },
+    @{ N = 'null root'; J = 'null'; E = 'invalid_json' },
+    @{ N = 'missing type'; J = '{"status":"ok"}'; E = 'invalid_json' },
+    @{ N = 'non-string type'; J = '{"type":1}'; E = 'invalid_json' },
+    @{ N = 'unknown type'; J = '{"type":"UNKNOWN"}'; E = 'invalid_json' }
+)
+foreach ($tc in $jsonlCases) {
+    $jr = Invoke-P36ParseParentJsonl -Stdout $tc.J
+    $errors = @($jr.ParseErrors)
+    $accepted = @($jr.AcceptedObjects).Count
+    Write-P36TestResult ('Parent JSONL: ' + $tc.N) (-not [bool]$jr.AllAccepted -and $accepted -eq 0 -and $errors -contains $tc.E) ("accepted=$accepted errors=" + ($errors -join ','))
+}
+
+$jr = Invoke-P36ParseParentJsonl -Stdout '{"type":"P36_RECORD"}'
+Write-P36TestResult 'Parent JSONL: same key in sibling objects valid' ([bool]$jr.AllAccepted -and @($jr.AcceptedObjects).Count -eq 1) 'unexpected rejection'
+$jr = Invoke-P36ParseParentJsonl -Stdout '{"left":{"id":1},"right":{"id":2},"type":"P36_RECORD"}'
+Write-P36TestResult 'Parent JSONL: same key in sibling objects valid' ([bool]$jr.AllAccepted -and @($jr.AcceptedObjects).Count -eq 1) 'unexpected rejection'
+$jr = Invoke-P36ParseParentJsonl -Stdout '{"type":"P36_RECORD","s":"q\" b\\ s\/ \b\f\n\r\t"}'
+Write-P36TestResult 'Parent JSONL: escaped quote/backslash valid' ([bool]$jr.AllAccepted -and @($jr.AcceptedObjects).Count -eq 1) 'unexpected rejection'
+
+$mixed = '{"type":"P36_RECORD"}' + "`n" + '{"type":"P36_RECORD","type":"P36_RECORD"}' + "`n" + '{"type":"P36_SUMMARY"}'
+$jr = Invoke-P36ParseParentJsonl -Stdout $mixed
+$acceptedTypes = @($jr.AcceptedObjects | ForEach-Object { $_.type })
+Write-P36TestResult 'Parent JSONL: mixed invalid batch exposes no records for processing' (-not [bool]$jr.AllAccepted -and $acceptedTypes.Count -eq 0 -and @($jr.AcceptedObjects).Count -eq 0 -and @($jr.ParseErrors).Count -eq 1) ("accepted=" + @($jr.AcceptedObjects).Count + " errors=" + (@($jr.ParseErrors) -join ','))
+
+$emptyCases = @(
+    @{ N = 'empty lines'; J = "`n`n  `n"; E = $true },
+    @{ N = 'trailing newline'; J = '{"type":"P36_RECORD"}' + "`n"; E = $true }
+)
+foreach ($tc in $emptyCases) {
+    $jr = Invoke-P36ParseParentJsonl -Stdout $tc.J
+    if ($tc.N -eq 'trailing newline') {
+        $ok = ([bool]$jr.AllAccepted -and @($jr.AcceptedObjects).Count -eq 1)
+    } else {
+        $ok = ([bool]$jr.AllAccepted -and @($jr.AcceptedObjects).Count -eq 0)
+    }
+    Write-P36TestResult ('Parent JSONL: ' + $tc.N) $ok ("accepted=" + @($jr.AcceptedObjects).Count)
+}
 
 # Syntax parsing (PowerShell 5.1 parser)
 foreach ($pair in @(

@@ -22,6 +22,7 @@ $script:JsonStrictReason = 'OK'
 $script:JsonStrictRootKind = 'none'
 $script:JsonStrictMaxDepth = 64
 $script:JsonStrictDepth = 0
+$backslash = [char]0x5C
 
 function JsonStrict-Fail {
     param(
@@ -43,7 +44,6 @@ function JsonStrict-SkipWs {
 }
 
 function JsonStrict-ParseNumber {
-    $start = $script:JsonStrictPos
     if ($script:JsonStrictPos -lt $script:JsonStrictLen -and $script:JsonStrictText[$script:JsonStrictPos] -eq '-') {
         $script:JsonStrictPos++
     }
@@ -62,9 +62,7 @@ function JsonStrict-ParseNumber {
     } else {
         JsonStrict-Fail -Status 'malformed_json' -Reason 'invalid_number'
     }
-    $isFloat = $false
     if ($script:JsonStrictPos -lt $script:JsonStrictLen -and $script:JsonStrictText[$script:JsonStrictPos] -eq '.') {
-        $isFloat = $true
         $script:JsonStrictPos++
         if ($script:JsonStrictPos -ge $script:JsonStrictLen -or $script:JsonStrictText[$script:JsonStrictPos] -notmatch '[0-9]') {
             JsonStrict-Fail -Status 'malformed_json' -Reason 'invalid_fraction'
@@ -74,7 +72,6 @@ function JsonStrict-ParseNumber {
         }
     }
     if ($script:JsonStrictPos -lt $script:JsonStrictLen -and ($script:JsonStrictText[$script:JsonStrictPos] -eq 'e' -or $script:JsonStrictText[$script:JsonStrictPos] -eq 'E')) {
-        $isFloat = $true
         $script:JsonStrictPos++
         if ($script:JsonStrictPos -lt $script:JsonStrictLen -and ($script:JsonStrictText[$script:JsonStrictPos] -eq '+' -or $script:JsonStrictText[$script:JsonStrictPos] -eq '-')) {
             $script:JsonStrictPos++
@@ -84,18 +81,6 @@ function JsonStrict-ParseNumber {
         }
         while ($script:JsonStrictPos -lt $script:JsonStrictLen -and $script:JsonStrictText[$script:JsonStrictPos] -match '[0-9]') {
             $script:JsonStrictPos++
-        }
-    }
-    $numStr = $script:JsonStrictText.Substring($start, $script:JsonStrictPos - $start)
-    if ($isFloat) {
-        $val = 0.0
-        if (-not [double]::TryParse($numStr, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$val)) {
-            JsonStrict-Fail -Status 'malformed_json' -Reason 'invalid_number_value'
-        }
-    } else {
-        $val = 0
-        if (-not [long]::TryParse($numStr, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$val)) {
-            JsonStrict-Fail -Status 'malformed_json' -Reason 'invalid_number_value'
         }
     }
 }
@@ -227,12 +212,12 @@ function JsonStrict-DecodeString {
             $script:JsonStrictPos++
             return $sb.ToString()
         }
-        if ($ch -eq '\\') {
+        if ($ch -ceq $backslash) {
             $script:JsonStrictPos++
             if ($script:JsonStrictPos -ge $script:JsonStrictLen) { JsonStrict-Fail -Status 'malformed_json' -Reason 'truncated_escape' }
             $esc = $script:JsonStrictText[$script:JsonStrictPos]
             if ($esc -ceq '"') { $sb.Append('"') | Out-Null; $script:JsonStrictPos++; continue }
-            if ($esc -ceq '\\') { $sb.Append('\\') | Out-Null; $script:JsonStrictPos++; continue }
+            if ($esc -ceq $backslash) { $sb.Append($backslash) | Out-Null; $script:JsonStrictPos++; continue }
             if ($esc -ceq '/') { $sb.Append('/') | Out-Null; $script:JsonStrictPos++; continue }
             if ($esc -ceq 'b') { $sb.Append("`b") | Out-Null; $script:JsonStrictPos++; continue }
             if ($esc -ceq 'f') { $sb.Append("`f") | Out-Null; $script:JsonStrictPos++; continue }
@@ -247,7 +232,7 @@ function JsonStrict-DecodeString {
                 $code = [Convert]::ToInt32($hex, 16)
                 if ($code -ge 0xD800 -and $code -le 0xDBFF) {
                     if ($script:JsonStrictPos + 10 -gt $script:JsonStrictLen) { JsonStrict-Fail -Status 'malformed_json' -Reason 'unpaired_high_surrogate' }
-                    if ($script:JsonStrictText[$script:JsonStrictPos + 4] -cne '\\' -or $script:JsonStrictText[$script:JsonStrictPos + 5] -cne 'u') {
+                    if ($script:JsonStrictText[$script:JsonStrictPos + 4] -cne $backslash -or $script:JsonStrictText[$script:JsonStrictPos + 5] -cne 'u') {
                         JsonStrict-Fail -Status 'malformed_json' -Reason 'unpaired_high_surrogate'
                     }
                     $hexLow = $script:JsonStrictText.Substring($script:JsonStrictPos + 6, 4)
@@ -305,11 +290,14 @@ function Get-P36StrictJsonValidation {
         JsonStrict-SkipWs
         if ($script:JsonStrictPos -ne $script:JsonStrictLen) { JsonStrict-Fail -Status 'malformed_json' -Reason 'trailing_content' }
         $script:JsonStrictRootKind = $rootKind
+        $script:JsonStrictDepth = 0
         return [pscustomobject]@{ Status = 'valid'; Reason = 'OK'; RootKind = $rootKind }
     } catch {
         $status = $script:JsonStrictFailure
         $reason = $script:JsonStrictReason
         if ($status -eq 'valid') { $status = 'malformed_json'; $reason = 'unexpected_error' }
+        $script:JsonStrictRootKind = $rootKind
+        $script:JsonStrictDepth = 0
         return [pscustomobject]@{ Status = $status; Reason = $reason; RootKind = $script:JsonStrictRootKind }
     }
 }

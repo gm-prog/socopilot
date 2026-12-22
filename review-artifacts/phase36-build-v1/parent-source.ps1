@@ -173,12 +173,30 @@ function Invoke-P36ParseParentJsonl {
             $parseErrors += 'invalid_json'
             continue
         }
-        if ($obj.PSObject.Properties.Name -notcontains 'type') {
+        $typeProperty = $null
+        foreach ($property in $obj.PSObject.Properties) {
+            if ([string]::Equals($property.Name, 'type', [System.StringComparison]::Ordinal)) {
+                $typeProperty = $property
+                break
+            }
+        }
+        if ($null -eq $typeProperty) {
             $parseErrors += 'invalid_json'
             continue
         }
-        $typeVal = $obj.type
-        if ($typeVal -isnot [string] -or ($recognizedTypes -notcontains $typeVal)) {
+        $typeVal = $typeProperty.Value
+        if ($typeVal -isnot [string]) {
+            $parseErrors += 'invalid_json'
+            continue
+        }
+        $recognizedType = $false
+        foreach ($acceptedType in $recognizedTypes) {
+            if ([string]::Equals($typeVal, $acceptedType, [System.StringComparison]::Ordinal)) {
+                $recognizedType = $true
+                break
+            }
+        }
+        if (-not $recognizedType) {
             $parseErrors += 'invalid_json'
             continue
         }

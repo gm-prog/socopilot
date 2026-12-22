@@ -246,7 +246,23 @@ $validJsonl = @(
 $jr = Invoke-P36ParseParentJsonl -Stdout $validJsonl
 Write-P36TestResult 'Parent JSONL: valid preflight record summary completion' ([bool]$jr.AllAccepted -and @($jr.AcceptedObjects).Count -eq 4) ("accepted=" + @($jr.AcceptedObjects).Count)
 
+$acceptedTypeCases = @(
+    @{ N = 'P36_CHILD_PREFLIGHT'; J = '{"type":"P36_CHILD_PREFLIGHT"}' },
+    @{ N = 'P36_RECORD'; J = '{"type":"P36_RECORD"}' },
+    @{ N = 'P36_SUMMARY'; J = '{"type":"P36_SUMMARY"}' },
+    @{ N = 'P36_COMPLETION'; J = '{"type":"P36_COMPLETION"}' },
+    @{ N = 'escaped exact type property'; J = '{"t\u0079pe":"P36_RECORD"}' }
+)
+foreach ($tc in $acceptedTypeCases) {
+    $jr = Invoke-P36ParseParentJsonl -Stdout $tc.J
+    Write-P36TestResult ('Parent JSONL: exact type accepted ' + $tc.N) ([bool]$jr.AllAccepted -and @($jr.AcceptedObjects).Count -eq 1 -and @($jr.ParseErrors).Count -eq 0) ("accepted=" + @($jr.AcceptedObjects).Count + " errors=" + (@($jr.ParseErrors) -join ','))
+}
+
 $jsonlCases = @(
+    @{ N = 'capitalized type property'; J = '{"Type":"P36_RECORD"}'; E = 'invalid_json' },
+    @{ N = 'uppercase type property'; J = '{"TYPE":"P36_RECORD"}'; E = 'invalid_json' },
+    @{ N = 'lowercase message type'; J = '{"type":"p36_record"}'; E = 'invalid_json' },
+    @{ N = 'mixed-case message type'; J = '{"type":"P36_record"}'; E = 'invalid_json' },
     @{ N = 'exact duplicate root key'; J = '{"type":"P36_RECORD","type":"P36_RECORD"}'; E = 'duplicate_json_key' },
     @{ N = 'case-variant duplicate root key'; J = '{"Type":"P36_RECORD","type":"P36_RECORD"}'; E = 'duplicate_json_key' },
     @{ N = 'escaped-equivalent duplicate root key'; J = '{"type":"P36_RECORD","t\u0079pe":"P36_RECORD"}'; E = 'duplicate_json_key' },

@@ -9,6 +9,7 @@ param(
     [int]$BatchNumber,
     [string]$LauncherPath = '',
     [string]$PackageManifestJson = '',
+    [string]$PackageStrictJsonParserSource = '',
     [string]$PackageSharedParserSource = '',
     # Test-only dependency injection at the internal script boundary. The
     # production launcher never passes this value; it cannot be supplied by
@@ -17,6 +18,19 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# ---- Load canonical strict JSON parser (authenticated package component) ----
+if (-not $PackageStrictJsonParserSource) {
+    $preflightObj = [ordered]@{
+        type = "P36_CHILD_PREFLIGHT"
+        batch = $BatchNumber
+        status = "FAIL"
+        reason = "strict_parser_missing"
+    }
+    Write-Output ($preflightObj | ConvertTo-Json -Compress)
+    exit 1
+}
+. ([scriptblock]::Create($PackageStrictJsonParserSource))
 
 # ---- Load shared capability parser (authenticated package component) ----
 if (-not $PackageSharedParserSource) {

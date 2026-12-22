@@ -9,7 +9,10 @@
 #   Reason   : stable, non-sensitive reason code
 #   RootKind : object | array | scalar | none
 #
-# Nesting limit: 64 levels. Exceeding it returns malformed_json.
+# Nesting depth convention: each object or array container is one level.
+# A document with exactly 64 nested containers is valid; 65 fails with
+# malformed_json / nesting_limit_exceeded.
+# State is reset at the start of every Get-P36StrictJsonValidation call.
 
 $script:JsonStrictText = ''
 $script:JsonStrictPos = 0
@@ -37,68 +40,6 @@ function JsonStrict-SkipWs {
             $script:JsonStrictPos++
         } else { break }
     }
-}
-
-function JsonStrict-ParseString {
-    if ($script:JsonStrictPos -ge $script:JsonStrictLen -or $script:JsonStrictText[$script:JsonStrictPos] -ne '"') {
-        JsonStrict-Fail -Status 'malformed_json' -Reason 'expected_string'
-    }
-    $script:JsonStrictPos++
-    while ($script:JsonStrictPos -lt $script:JsonStrictLen) {
-        $ch = $script:JsonStrictText[$script:JsonStrictPos]
-        if ($ch -eq '"') {
-            $script:JsonStrictPos++
-            return
-        }
-        if ($ch -eq '\\') {
-            $script:JsonStrictPos++
-            if ($script:JsonStrictPos -ge $script:JsonStrictLen) { JsonStrict-Fail -Status 'malformed_json' -Reason 'truncated_escape' }
-            $esc = $script:JsonStrictText[$script:JsonStrictPos]
-            if ($esc -ceq '"') { $script:JsonStrictPos++; continue }
-            if ($esc -ceq '\\') { $script:JsonStrictPos++; continue }
-            if ($esc -ceq '/') { $script:JsonStrictPos++; continue }
-            if ($esc -ceq 'b') { $script:JsonStrictPos++; continue }
-            if ($esc -ceq 'f') { $script:JsonStrictPos++; continue }
-            if ($esc -ceq 'n') { $script:JsonStrictPos++; continue }
-            if ($esc -ceq 'r') { $script:JsonStrictPos++; continue }
-            if ($esc -ceq 't') { $script:JsonStrictPos++; continue }
-            if ($esc -ceq 'u') {
-                $script:JsonStrictPos++
-                if ($script:JsonStrictPos + 4 -gt $script:JsonStrictLen) { JsonStrict-Fail -Status 'malformed_json' -Reason 'truncated_unicode_escape' }
-                $hex = $script:JsonStrictText.Substring($script:JsonStrictPos, 4)
-                if ($hex -cnotmatch '^[0-9a-fA-F]{4}$') { JsonStrict-Fail -Status 'malformed_json' -Reason 'invalid_unicode_escape' }
-                $code = [Convert]::ToInt32($hex, 16)
-                if ($code -ge 0xD800 -and $code -le 0xDBFF) {
-                    if ($script:JsonStrictPos + 10 -gt $script:JsonStrictLen) { JsonStrict-Fail -Status 'malformed_json' -Reason 'unpaired_high_surrogate' }
-                    if ($script:JsonStrictText[$script:JsonStrictPos + 4] -cne '\\' -or $script:JsonStrictText[$script:JsonStrictPos + 5] -cne 'u') {
-                        JsonStrict-Fail -Status 'malformed_json' -Reason 'unpaired_high_surrogate'
-                    }
-                    $hexLow = $script:JsonStrictText.Substring($script:JsonStrictPos + 6, 4)
-                    if ($hexLow -cnotmatch '^[0-9a-fA-F]{4}$') { JsonStrict-Fail -Status 'malformed_json' -Reason 'invalid_surrogate_unicode_escape' }
-                    $codeLow = [Convert]::ToInt32($hexLow, 16)
-                    if ($codeLow -lt 0xDC00 -or $codeLow -gt 0xDFFF) { JsonStrict-Fail -Status 'malformed_json' -Reason 'unpaired_high_surrogate' }
-                    $script:JsonStrictPos += 10
-                    continue
-                }
-                if ($code -ge 0xDC00 -and $code -le 0xDFFF) { JsonStrict-Fail -Status 'malformed_json' -Reason 'unpaired_low_surrogate' }
-                $script:JsonStrictPos += 4
-                continue
-            }
-            JsonStrict-Fail -Status 'malformed_json' -Reason 'invalid_escape'
-        }
-        if ([int][char]$ch -lt 0x20) { JsonStrict-Fail -Status 'malformed_json' -Reason 'unescaped_control_character' }
-        $codeUnit = [int][char]$ch
-        if ($codeUnit -ge 0xD800 -and $codeUnit -le 0xDBFF) {
-            if ($script:JsonStrictPos + 1 -ge $script:JsonStrictLen) { JsonStrict-Fail -Status 'malformed_json' -Reason 'unpaired_high_surrogate' }
-            $nextUnit = [int][char]$script:JsonStrictText[$script:JsonStrictPos + 1]
-            if ($nextUnit -lt 0xDC00 -or $nextUnit -gt 0xDFFF) { JsonStrict-Fail -Status 'malformed_json' -Reason 'unpaired_high_surrogate' }
-            $script:JsonStrictPos += 2
-            continue
-        }
-        if ($codeUnit -ge 0xDC00 -and $codeUnit -le 0xDFFF) { JsonStrict-Fail -Status 'malformed_json' -Reason 'unpaired_low_surrogate' }
-        $script:JsonStrictPos++
-    }
-    JsonStrict-Fail -Status 'malformed_json' -Reason 'unterminated_string'
 }
 
 function JsonStrict-ParseNumber {
@@ -242,7 +183,7 @@ function JsonStrict-ParseValue {
         return
     }
     if ($ch -eq '"') {
-        JsonStrict-ParseString
+        $null = JsonStrict-DecodeString
         return
     }
     if ($ch -eq 't') {
@@ -342,13 +283,6 @@ function JsonStrict-DecodeString {
     }
     JsonStrict-Fail -Status 'malformed_json' -Reason 'unterminated_string'
 }
-
-# Note: JsonStrict-ParseString above now expects decoded key; but it discards decoded
-# value. We instead need duplicate detection on decoded keys. To support that,
-# replace the object parsing path's string handling: instead of calling
-# JsonStrict-ParseString then JsonStrict-DecodeString, we can keep JsonStrict-ParseString
-# as validation and JsonStrict-DecodeString for key. The above duplication is
-# acceptable for this validation-only parser.
 
 function Get-P36StrictJsonValidation {
     param([string]$Json)

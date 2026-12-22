@@ -6,6 +6,7 @@ param(
     [string]$Mode = 'Parent',
     [string]$LauncherPath = '',
     [string]$PackageManifestJson = '',
+    [string]$PackageStrictJsonParserSource = '',
     [string]$PackageSharedParserSource = '',
     [string]$PackageInteropSource = '',
     # Test-only dependency injection at the internal script boundary. The
@@ -126,6 +127,14 @@ public static class P36Interop
     }
 }
 '@
+
+# ---- Load canonical strict JSON parser (authenticated package component only) ----
+$strictParserSource = $PackageStrictJsonParserSource
+if (-not $strictParserSource) {
+    Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=strict_parser_missing'
+    exit 1
+}
+. ([scriptblock]::Create($strictParserSource))
 
 # ---- Load shared capability parser (authenticated package component only) ----
 $sharedParserSource = $PackageSharedParserSource
@@ -459,154 +468,54 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
     # Filter out empty lines (trailing newline)
     $nonEmptyLines = @($lines | Where-Object { $_.Trim() -ne '' })
 
-    # Helper: detect duplicate JSON property names
-    function Test-NoDuplicateJsonKeys {
-        param([string]$JsonStr)
-        # Track depth and collect property names at depth 1 only
-        $keys = @()
-        $depth = 0
-        $inString = $false
-        $escaped = $false
-        $i = 0
-        $len = $JsonStr.Length
-        $pendingKey = ''
-        $isPendingKey = $false
-        while ($i -lt $len) {
-            $ch = $JsonStr.Substring($i, 1)
-            if ($escaped) {
-                # Validate escape sequences - reject malformed ones
-                if ($isPendingKey) {
-                    if ($ch -eq '"' -or $ch -eq '\\' -or $ch -eq '/' -or $ch -eq 'b' -or $ch -eq 'f' -or $ch -eq 'n' -or $ch -eq 'r' -or $ch -eq 't' -or $ch -eq 'u') {
-                        if ($ch -eq 'u') {
-                            # Validate 4 hex digits follow
-                            if ($i + 4 -ge $len) { return $false }
-                            $hex = $JsonStr.Substring($i + 1, 4)
-                            if ($hex -cnotmatch '^[0-9a-fA-F]{4}$') { return $false }
-                            $code = [Convert]::ToInt32($hex, 16)
-                            # Reject unpaired surrogates
-                            if ($code -ge 0xD800 -and $code -le 0xDBFF) {
-                                if ($i + 10 -ge $len) { return $false }
-                                if ($JsonStr.Substring($i + 5, 1) -cne '\\' -or $JsonStr.Substring($i + 6, 1) -cne 'u') { return $false }
-                                $hexLow = $JsonStr.Substring($i + 7, 4)
-                                if ($hexLow -cnotmatch '^[0-9a-fA-F]{4}$') { return $false }
-                                $codeLow = [Convert]::ToInt32($hexLow, 16)
-                                if ($codeLow -lt 0xDC00 -or $codeLow -gt 0xDFFF) { return $false }
-                                $i += 10
-                            } elseif ($code -ge 0xDC00 -and $code -le 0xDFFF) {
-                                return $false
-                            } else {
-                                $i += 4
-                            }
-                        } else {
-                            $i++
-                        }
-                    } else {
-                        return $false
-                    }
-                } else {
-                    if ($ch -eq '"' -or $ch -eq '\\' -or $ch -eq '/' -or $ch -eq 'b' -or $ch -eq 'f' -or $ch -eq 'n' -or $ch -eq 'r' -or $ch -eq 't' -or $ch -eq 'u') {
-                        if ($ch -eq 'u') {
-                            if ($i + 4 -ge $len) { return $false }
-                            $hex = $JsonStr.Substring($i + 1, 4)
-                            if ($hex -cnotmatch '^[0-9a-fA-F]{4}$') { return $false }
-                            $i += 4
-                        } else {
-                            $i++
-                        }
-                    } else {
-                        return $false
-                    }
-                }
-                $escaped = $false
-                $i++
-                continue
-            }
-            if ($inString) {
-                if ($ch -eq '\\') {
-                    $escaped = $true
-                    if ($isPendingKey) { $pendingKey += $ch }
-                    $i++
-                    continue
-                }
-                if ($ch -eq '"') {
-                    $inString = $false
-                    if ($isPendingKey) {
-                        # Check if followed by colon (after whitespace)
-                        $j = $i + 1
-                        while ($j -lt $len -and $JsonStr.Substring($j, 1) -match '\s') { $j++ }
-                        if ($j -lt $len -and $JsonStr.Substring($j, 1) -eq ':') {
-                            $keys += $pendingKey
-                        }
-                        $isPendingKey = $false
-                        $pendingKey = ''
-                    }
-                } else {
-                    if ($isPendingKey) { $pendingKey += $ch }
-                }
-                $i++
-                continue
-            }
-            # Not in string
-            if ($ch -eq '"') {
-                $inString = $true
-                if ($depth -eq 1) {
-                    $isPendingKey = $true
-                    $pendingKey = ''
-                } else {
-                    $isPendingKey = $false
-                }
-                $i++
-                continue
-            }
-            if ($ch -eq '{' -or $ch -eq '[') {
-                $depth++
-                $isPendingKey = $false
-                $i++
-                continue
-            }
-            if ($ch -eq '}' -or $ch -eq ']') {
-                $depth--
-                $isPendingKey = $false
-                $i++
-                continue
-            }
-            $isPendingKey = $false
-            $i++
-        }
-        # Use ordinal case-insensitive comparison for duplicate detection
-        $uniqueKeys = @()
-        foreach ($k in $keys) {
-            $found = $false
-            foreach ($uk in $uniqueKeys) {
-                if ([string]::Equals($k, $uk, [System.StringComparison]::OrdinalIgnoreCase)) {
-                    $found = $true
-                    break
-                }
-            }
-            if (-not $found) { $uniqueKeys += $k }
-        }
-        return ($keys.Count -eq $uniqueKeys.Count)
-    }
-
-
-    # Parse all lines as JSON
+    # Parse all lines as JSON. The canonical strict validator runs first;
+    # ConvertFrom-Json is called only after the strict result is valid.
     $parsedObjects = @()
     $parseOk = $true
     $parseErrors = @()
+    $recognizedTypes = @('P36_CHILD_PREFLIGHT','P36_RECORD','P36_SUMMARY','P36_COMPLETION')
     foreach ($line in $nonEmptyLines) {
         $trimmed = $line.Trim()
-        if (-not (Test-NoDuplicateJsonKeys -JsonStr $trimmed)) {
+        $strictResult = Get-P36StrictJsonValidation -Json $trimmed
+        if ($strictResult.Status -eq 'duplicate_key') {
             $parseOk = $false
             $parseErrors += 'duplicate_json_key'
             continue
         }
+        if ($strictResult.Status -ne 'valid') {
+            $parseOk = $false
+            $parseErrors += 'invalid_json'
+            continue
+        }
+        if ($strictResult.RootKind -ne 'object') {
+            $parseOk = $false
+            $parseErrors += 'invalid_json'
+            continue
+        }
         try {
             $obj = $trimmed | ConvertFrom-Json
-            $parsedObjects += $obj
         } catch {
             $parseOk = $false
             $parseErrors += 'invalid_json'
+            continue
         }
+        if ($null -eq $obj -or $obj -isnot [PSCustomObject]) {
+            $parseOk = $false
+            $parseErrors += 'invalid_json'
+            continue
+        }
+        if ($obj.PSObject.Properties.Name -notcontains 'type') {
+            $parseOk = $false
+            $parseErrors += 'invalid_json'
+            continue
+        }
+        $typeVal = $obj.type
+        if ($typeVal -isnot [string] -or ($recognizedTypes -notcontains $typeVal)) {
+            $parseOk = $false
+            $parseErrors += 'invalid_json'
+            continue
+        }
+        $parsedObjects += $obj
     }
 
     # Classify by type field

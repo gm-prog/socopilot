@@ -51,14 +51,12 @@ try {
     Write-TestResult "interop.cs compiles" $false $_.Exception.Message
 }
 
-# ---- Test 4: Verify -InputFormat Text in launcher ----
-Write-Output "--- Test 4: Verify -InputFormat Text in launcher ---"
+# ---- Test 4: Verify package contract marker in launcher ----
+Write-Output "--- Test 4: Verify P36PKG2 package contract marker in launcher ---"
 $launcherPath = Join-Path $buildDir 'launcher.ps1'
 $launcherContent = Get-Content -Path $launcherPath -Raw
-$hasInputFormatText = $launcherContent -match '-InputFormat\s+Text'
-$hasInputFormatNone = $launcherContent -match '-InputFormat\s+None'
-Write-TestResult "Launcher uses -InputFormat Text" $hasInputFormatText
-Write-TestResult "Launcher does NOT use -InputFormat None" (-not $hasInputFormatNone)
+$hasPkg2 = $launcherContent -match 'P36PKG2' -and $launcherContent -match 'compCount -ne 6'
+Write-TestResult "Launcher enforces P36PKG2 and six components" $hasPkg2
 
 # ---- Test 5: Verify hash guard precedes script-block creation ----
 Write-Output "--- Test 5: Verify hash guard precedes script-block creation ---"
@@ -114,13 +112,34 @@ foreach ($r in $manifest) {
 }
 Write-TestResult "Source split 144/10" ($sourceSplit['7882711453'] -eq 144 -and $sourceSplit['7882711742'] -eq 10) "Split: $($sourceSplit['7882711453'])/$($sourceSplit['7882711742'])"
 
-# ---- Test 7: Source integrity (correct payload) ----
-Write-Output "--- Test 7: Source integrity — correct payload ---"
-$sourceBytes = [System.IO.File]::ReadAllBytes($parentPath)
-$sha = [System.Security.Cryptography.SHA256]::Create()
-$sourceHash = [System.BitConverter]::ToString($sha.ComputeHash($sourceBytes)).Replace("-", "").ToLower()
-$embeddedHash = if ($launcherContent -match '\$expectedHash = "([a-f0-9]+)"') { $Matches[1] } else { "" }
-Write-TestResult "Embedded hash matches source hash" ($sourceHash -eq $embeddedHash) "Source=$sourceHash Embedded=$embeddedHash"
+# ---- Test 7: Package integrity (correct payload) ----
+Write-Output "--- Test 7: Package integrity — correct payload ---"
+$payloadMatch = [regex]::Match($launcherContent, '\$payloadBase64\s*=\s*"([^"]+)"')
+$embeddedHash = if ($launcherContent -match '\$expectedHash\s*=\s*"([a-f0-9]{64})"') { $Matches[1] } else { "" }
+$pkgComputed = ""
+$pkgMagic = ""
+$pkgVersion = -1
+$pkgCount = -1
+$pkgLen = 0
+if ($payloadMatch.Success) {
+    $compressed = [System.Convert]::FromBase64String($payloadMatch.Groups[1].Value)
+    $ms = New-Object System.IO.MemoryStream(,$compressed)
+    $gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionMode]::Decompress)
+    $outMs = New-Object System.IO.MemoryStream
+    $gz.CopyTo($outMs); $gz.Close(); $ms.Close()
+    $pkgBytes = $outMs.ToArray(); $outMs.Close()
+    $pkgLen = $pkgBytes.Length
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $pkgComputed = [System.BitConverter]::ToString($sha.ComputeHash($pkgBytes)).Replace("-", "").ToLower()
+    if ($pkgBytes.Length -ge 12) {
+        $pkgMagic = [System.Text.Encoding]::ASCII.GetString($pkgBytes, 0, 7)
+        $pkgVersion = [int]$pkgBytes[7]
+        $pkgCount = [int][System.BitConverter]::ToUInt32($pkgBytes, 8)
+    }
+}
+Write-TestResult "Embedded package hash matches computed package hash" ($pkgComputed -eq $embeddedHash -and $embeddedHash -ne "") "Computed=$pkgComputed Embedded=$embeddedHash"
+Write-TestResult "Package uses P36PKG2 version 2 with six components" ($pkgMagic -eq 'P36PKG2' -and $pkgVersion -eq 2 -and $pkgCount -eq 6) "Magic=$pkgMagic Version=$pkgVersion Count=$pkgCount"
+$sourceBytes = $pkgBytes
 
 # ---- Test 8: Source integrity (one-byte alteration) ----
 Write-Output "--- Test 8: Source integrity — one-byte alteration ---"

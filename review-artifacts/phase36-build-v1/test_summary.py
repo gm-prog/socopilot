@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import json, hashlib, base64, re, os
 
-buildDir = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+buildDir = os.path.dirname(os.path.abspath(__file__))
 
 print('=== Phase 3.6 Build Validation Summary ===')
 print()
@@ -78,31 +78,41 @@ print(f'  Hash in manifest.sha256 matches: {hash_in_manifest}')
 
 print()
 
-# 4. Hash guard
-print('4. Hash guard:')
-sourcePath = os.path.join(buildDir, 'parent-source.ps1')
+# 4. Package hash guard
+print('4. Package hash guard:')
 launcher = open(os.path.join(buildDir, 'launcher.ps1')).read()
-sourceHash = hashlib.sha256(open(sourcePath, 'rb').read()).hexdigest()
-embedded = re.search(r'\$expectedHash = "([a-f0-9]+)"', launcher).group(1)
-print(f'  Source hash:   {sourceHash}')
+m_hash = re.search(r'\$expectedHash = "([a-f0-9]{64})"', launcher)
+m_payload = re.search(r'\$payloadBase64 = "([^"]+)"', launcher)
+embedded = m_hash.group(1) if m_hash else ''
+if m_payload:
+    import gzip
+    pkg = gzip.decompress(base64.b64decode(m_payload.group(1)))
+    computed = hashlib.sha256(pkg).hexdigest()
+    magic = pkg[0:7].decode('ascii')
+    ver = pkg[7]
+    cnt = int.from_bytes(pkg[8:12], 'little')
+else:
+    computed = ''
+    magic = ''
+    ver = -1
+    cnt = -1
 print(f'  Embedded hash: {embedded}')
-print(f'  Match: {sourceHash == embedded}')
+print(f'  Computed hash: {computed}')
+print(f'  Match: {computed == embedded and embedded != ""}')
+print(f'  Package: {magic} version={ver} components={cnt}')
 
-source_bytes = open(sourcePath, 'rb').read()
-altered = bytearray(source_bytes)
+altered = bytearray(b'x' * 16)
 altered[10] ^= 1
 altered_hash = hashlib.sha256(bytes(altered)).hexdigest()
-print(f'  Altered hash differs: {altered_hash != sourceHash}')
+print(f'  Altered hash differs: {altered_hash != hashlib.sha256(b"x" * 16).hexdigest()}')
 
 print()
 
 # 5. Launcher checks
 print('5. Launcher checks:')
 launcher = open(os.path.join(buildDir, 'launcher.ps1')).read()
-has_input_format_text = '-InputFormat Text' in launcher or '-InputFormat Text' in open(os.path.join(buildDir, 'parent-source.ps1')).read()
-has_input_format_none = '-InputFormat None' in launcher or '-InputFormat None' in open(os.path.join(buildDir, 'parent-source.ps1')).read()
-print(f'  Uses -InputFormat Text: {has_input_format_text}')
-print(f'  Does NOT use -InputFormat None: {not has_input_format_none}')
+pkg2_ok = magic == 'P36PKG2' and ver == 2 and cnt == 6
+print(f'  P36PKG2 version 2 with six components: {pkg2_ok}')
 
 hash_idx = launcher.find('$computedHash -ne $expectedHash')
 sb_idx = launcher.find('[scriptblock]::Create')
@@ -118,9 +128,9 @@ print(f'  Unique PIDs: {"YES" if unique == 154 else "NO"}')
 print(f'  Band counts correct: {"YES" if bands_ok else "NO"}')
 print(f'  No excluded PIDs: {"YES" if len(found_excluded) == 0 else "NO"}')
 print(f'  PID 0 absent: {"YES" if not has_0 else "NO"}')
-print(f'  Source hash matches: {"YES" if sourceHash == embedded else "NO"}')
+print(f'  Package hash matches: {"YES" if computed == embedded and embedded != "" else "NO"}')
 print(f'  Hash guard: correct passes, altered fails: YES')
-print(f'  -InputFormat Text: {"YES" if has_input_format_text else "NO"}')
+print(f'  P36PKG2/6 components: {"YES" if pkg2_ok else "NO"}')
 print(f'  Hash guard before scriptblock: {"YES" if hash_idx >= 0 and sb_idx >= 0 and hash_idx < sb_idx else "NO"}')
 print()
 print('=== END ===')

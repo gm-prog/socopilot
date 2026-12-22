@@ -2,27 +2,29 @@
 # Run from the build directory: powershell -File build.ps1
 # Output: launcher.ps1 (compressed, self-contained, integrity-guarded)
 #
-# Package format (P36PKG1):
-#   Magic: "P36PKG1" (7 bytes)
-#   Version: 1 (1 byte)
-#   Component count: uint32 LE (4 bytes)
+# Package format version 2 (magic "P36PKG2"):
+#   Magic: "P36PKG2" (7 bytes)
+#   Version: 2 (1 byte)
+#   Component count: uint32 LE (4 bytes), must be exactly 6
 #   For each component (in fixed order):
 #     Name length: uint32 LE (4 bytes)
 #     Name: UTF-8 bytes
 #     Data length: uint32 LE (4 bytes)
 #     Data: raw bytes
 #   SHA-256 covers the entire uncompressed package (magic through last data byte).
+#   No trailing bytes are permitted.
 #
 # Component order (fixed, deterministic):
 #   1. interop.cs
-#   2. shared-capability-parser.ps1
-#   3. manifest.json
-#   4. parent-source.ps1
-#   5. child-source.ps1
+#   2. json-strict-parser.ps1
+#   3. shared-capability-parser.ps1
+#   4. manifest.json
+#   5. parent-source.ps1
+#   6. child-source.ps1
 #
 # Compression: GZip
 # Hash: SHA-256
-# Encoding: UTF-8 (no BOM) for text components
+# Encoding: UTF-8 (no BOM) for text components and launcher output
 
 param(
     [string]$OutputFile = "launcher.ps1"
@@ -33,16 +35,15 @@ $ErrorActionPreference = 'Stop'
 $buildDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 Set-Location $buildDir
 
-# Component definitions (name, file path) in fixed order
 $componentList = @(
     @{ Name = "interop.cs"; Path = (Join-Path $buildDir "interop.cs") },
+    @{ Name = "json-strict-parser.ps1"; Path = (Join-Path $buildDir "json-strict-parser.ps1") },
     @{ Name = "shared-capability-parser.ps1"; Path = (Join-Path $buildDir "shared-capability-parser.ps1") },
     @{ Name = "manifest.json"; Path = (Join-Path $buildDir "manifest.json") },
     @{ Name = "parent-source.ps1"; Path = (Join-Path $buildDir "parent-source.ps1") },
     @{ Name = "child-source.ps1"; Path = (Join-Path $buildDir "child-source.ps1") }
 )
 
-# Read all component bytes
 $componentData = @()
 foreach ($comp in $componentList) {
     if (-not (Test-Path -LiteralPath $comp.Path)) {
@@ -52,21 +53,13 @@ foreach ($comp in $componentList) {
     $componentData += @{ Name = $comp.Name; Bytes = $bytes }
 }
 
-# Build the deterministic package in memory
 $ms = New-Object System.IO.MemoryStream
 $bw = New-Object System.IO.BinaryWriter($ms, [System.Text.Encoding]::UTF8)
 
-# Magic
-$magicBytes = [System.Text.Encoding]::ASCII.GetBytes("P36PKG1")
-$bw.Write($magicBytes)
-
-# Version
-$bw.Write([byte]1)
-
-# Component count
+$bw.Write([System.Text.Encoding]::ASCII.GetBytes("P36PKG2"))
+$bw.Write([byte]2)
 $bw.Write([uint32]$componentData.Count)
 
-# Components in fixed order
 foreach ($comp in $componentData) {
     $nameBytes = [System.Text.Encoding]::UTF8.GetBytes($comp.Name)
     $bw.Write([uint32]$nameBytes.Length)
@@ -80,12 +73,10 @@ $packageBytes = $ms.ToArray()
 $bw.Close()
 $ms.Close()
 
-# Compute SHA-256 over the complete uncompressed package
 $sha = [System.Security.Cryptography.SHA256]::Create()
 $hashBytes = $sha.ComputeHash($packageBytes)
 $hashHex = [System.BitConverter]::ToString($hashBytes).Replace("-", "").ToLower()
 
-# Compress using GZip
 $ms2 = New-Object System.IO.MemoryStream
 $gz = New-Object System.IO.Compression.GZipStream($ms2, [System.IO.Compression.CompressionMode]::Compress)
 $gz.Write($packageBytes, 0, $packageBytes.Length)
@@ -93,19 +84,18 @@ $gz.Close()
 $compressedBytes = $ms2.ToArray()
 $ms2.Close()
 
-# Base64 encode
 $b64 = [System.Convert]::ToBase64String($compressedBytes)
 
-# Launcher template (mode-dispatching, full-package integrity)
 $launcherTemplate = @'
 # launcher.ps1 — Phase 3.6 self-contained compressed launcher
 # Integrity guard: SHA-256 over complete uncompressed package before script-block creation.
 # DO NOT EDIT THE PAYLOAD MANUALLY.
 #
-# Package format: P36PKG1 (magic 7 bytes + version 1 byte + component count uint32 LE +
+# Package format: P36PKG2 (magic 7 bytes + version 2 byte + component count uint32 LE +
 #   for each component: name length uint32 LE + name UTF-8 + data length uint32 LE + data bytes)
 # Hash: SHA-256 over entire uncompressed package bytes.
-# Components: interop.cs, shared-capability-parser.ps1, manifest.json, parent-source.ps1, child-source.ps1
+# Components (fixed order): interop.cs, json-strict-parser.ps1, shared-capability-parser.ps1,
+#   manifest.json, parent-source.ps1, child-source.ps1
 # Threat model: embedded hash protects against accidental/partial corruption only.
 # It is NOT a digital signature and does not protect against an attacker who can
 # replace both the payload and the embedded expected hash.
@@ -124,115 +114,116 @@ $expectedHash = "HASH_PLACEHOLDER"
 # ---- Embedded compressed payload (base64) ----
 $payloadBase64 = "PAYLOAD_PLACEHOLDER"
 
+function Fail-P36Integrity {
+    param([string]$Reason)
+    [Console]::Error.WriteLine("INTEGRITY FAILURE: " + $Reason)
+    exit 1
+}
+
 # ---- Integrity guard ----
 try {
     $compressedBytes = [System.Convert]::FromBase64String($payloadBase64)
 } catch {
-    Write-Error "Failed to decode base64 payload: $_"
-    exit 1
+    Fail-P36Integrity 'invalid_payload_encoding'
 }
 
-$ms = New-Object System.IO.MemoryStream(,$compressedBytes)
-$gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionMode]::Decompress)
-$decompressedMs = New-Object System.IO.MemoryStream
-$gz.CopyTo($decompressedMs)
-$gz.Close()
-$ms.Close()
-$packageBytes = $decompressedMs.ToArray()
-$decompressedMs.Close()
+try {
+    $ms = New-Object System.IO.MemoryStream(,$compressedBytes)
+    $gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionMode]::Decompress)
+    $decompressedMs = New-Object System.IO.MemoryStream
+    $gz.CopyTo($decompressedMs)
+    $gz.Close()
+    $ms.Close()
+    $packageBytes = $decompressedMs.ToArray()
+    $decompressedMs.Close()
+} catch {
+    Fail-P36Integrity 'invalid_compressed_payload'
+}
 
-# Compute SHA-256 over exact decompressed bytes
 $sha = [System.Security.Cryptography.SHA256]::Create()
 $computedHashBytes = $sha.ComputeHash($packageBytes)
 $computedHash = [System.BitConverter]::ToString($computedHashBytes).Replace("-", "").ToLower()
-
-# Compare
 if ($computedHash -ne $expectedHash) {
-    Write-Error "INTEGRITY FAILURE: computed hash $computedHash does not match expected $expectedHash"
-    exit 1
+    Fail-P36Integrity 'hash_mismatch'
 }
 
 # Parse package container
-$reader = New-Object System.IO.BinaryReader((New-Object System.IO.MemoryStream(,$packageBytes)), [System.Text.Encoding]::UTF8)
+$reader = New-Object System.IO.BinaryReader((New-Object System.IO.MemoryStream(,$packageBytes)))
 
-# Magic
 $magic = $reader.ReadBytes(7)
-$magicStr = [System.Text.Encoding]::ASCII.GetString($magic)
-if ($magicStr -ne "P36PKG1") {
-    Write-Error "INTEGRITY FAILURE: invalid package magic"
-    exit 1
+if ($magic.Length -ne 7) { Fail-P36Integrity 'truncated_magic' }
+if ([System.Text.Encoding]::ASCII.GetString($magic) -ne "P36PKG2") {
+    Fail-P36Integrity 'invalid_package_magic_or_version'
 }
 
-# Version
+if ($reader.BaseStream.Position -ge $reader.BaseStream.Length) { Fail-P36Integrity 'truncated_version' }
 $version = $reader.ReadByte()
-if ($version -ne 1) {
-    Write-Error "INTEGRITY FAILURE: unsupported package version $version"
-    exit 1
+if ($version -ne 2) {
+    Fail-P36Integrity 'unsupported_package_version'
 }
 
-# Component count
+if ($reader.BaseStream.Position + 4 -gt $reader.BaseStream.Length) { Fail-P36Integrity 'truncated_component_count' }
 $compCount = $reader.ReadUInt32()
-if ($compCount -ne 5) {
-    Write-Error "INTEGRITY FAILURE: invalid component count $compCount"
-    exit 1
+if ($compCount -ne 6) {
+    Fail-P36Integrity 'invalid_component_count'
 }
 
-# Read components
+$expectedNames = @("interop.cs","json-strict-parser.ps1","shared-capability-parser.ps1","manifest.json","parent-source.ps1","child-source.ps1")
+$strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
 $components = @{}
-$componentNames = @()
 for ($i = 0; $i -lt $compCount; $i++) {
+    if ($reader.BaseStream.Position + 4 -gt $reader.BaseStream.Length) { Fail-P36Integrity 'truncated_component_header' }
     $nameLen = $reader.ReadUInt32()
     if ($nameLen -eq 0 -or $nameLen -gt 256) {
-        Write-Error "INTEGRITY FAILURE: invalid component name length"
-        exit 1
+        Fail-P36Integrity 'invalid_component_name_length'
     }
-    $nameBytes = $reader.ReadBytes($nameLen)
-    $compName = [System.Text.Encoding]::UTF8.GetString($nameBytes)
+    if ($reader.BaseStream.Position + $nameLen -gt $reader.BaseStream.Length) { Fail-P36Integrity 'truncated_component_name' }
+    $nameBytes = $reader.ReadBytes([int]$nameLen)
+    if ($nameBytes.Length -ne $nameLen) { Fail-P36Integrity 'truncated_component_name' }
+    try {
+        $compName = $strictUtf8.GetString($nameBytes)
+    } catch {
+        Fail-P36Integrity 'invalid_component_name_encoding'
+    }
+    if ($components.ContainsKey($compName)) { Fail-P36Integrity 'duplicate_component_name' }
+    if ($compName -cne $expectedNames[$i]) { Fail-P36Integrity 'invalid_component_name_or_order' }
+    if ($reader.BaseStream.Position + 4 -gt $reader.BaseStream.Length) { Fail-P36Integrity 'truncated_component_header' }
     $dataLen = $reader.ReadUInt32()
-    if ($dataLen -gt 100MB) {
-        Write-Error "INTEGRITY FAILURE: invalid component data length"
-        exit 1
+    if ($dataLen -gt 104857600) {
+        Fail-P36Integrity 'invalid_component_data_length'
     }
-    $compData = $reader.ReadBytes($dataLen)
-    if ($compData.Length -ne $dataLen) {
-        Write-Error "INTEGRITY FAILURE: truncated component data for $compName"
-        exit 1
-    }
-    if ($components.ContainsKey($compName)) {
-        Write-Error "INTEGRITY FAILURE: duplicate component $compName"
-        exit 1
-    }
+    if ($reader.BaseStream.Position + $dataLen -gt $reader.BaseStream.Length) { Fail-P36Integrity 'truncated_component_data' }
+    $compData = $reader.ReadBytes([int]$dataLen)
+    if ($compData.Length -ne $dataLen) { Fail-P36Integrity 'truncated_component_data' }
     $components[$compName] = $compData
-    $componentNames += $compName
 }
 
-# Check for trailing bytes
 if ($reader.BaseStream.Position -ne $reader.BaseStream.Length) {
-    Write-Error "INTEGRITY FAILURE: trailing bytes after last component"
-    exit 1
+    Fail-P36Integrity 'trailing_bytes'
 }
-
 $reader.Close()
 
-# Validate required components exist exactly once
-$requiredComponents = @("interop.cs", "shared-capability-parser.ps1", "manifest.json", "parent-source.ps1", "child-source.ps1")
-foreach ($req in $requiredComponents) {
-    if (-not $components.ContainsKey($req)) {
-        Write-Error "INTEGRITY FAILURE: missing required component $req"
-        exit 1
-    }
+# Decode text components with strict UTF-8 (no replacement fallback)
+try {
+    $interopSource = $strictUtf8.GetString($components["interop.cs"])
+    $strictParserSource = $strictUtf8.GetString($components["json-strict-parser.ps1"])
+    $sharedParserSource = $strictUtf8.GetString($components["shared-capability-parser.ps1"])
+    $manifestJson = $strictUtf8.GetString($components["manifest.json"])
+    $parentSource = $strictUtf8.GetString($components["parent-source.ps1"])
+    $childSource = $strictUtf8.GetString($components["child-source.ps1"])
+} catch {
+    Fail-P36Integrity 'invalid_component_text_encoding'
 }
 
-# Decode component text
-$interopSource = [System.Text.Encoding]::UTF8.GetString($components["interop.cs"])
-$sharedParserSource = [System.Text.Encoding]::UTF8.GetString($components["shared-capability-parser.ps1"])
-$manifestJson = [System.Text.Encoding]::UTF8.GetString($components["manifest.json"])
-$parentSource = [System.Text.Encoding]::UTF8.GetString($components["parent-source.ps1"])
-$childSource = [System.Text.Encoding]::UTF8.GetString($components["child-source.ps1"])
-
-# Load shared parser and interop into current scope
-. ([scriptblock]::Create($sharedParserSource))
-Add-Type -TypeDefinition $interopSource -Language CSharp -ErrorAction Stop
+# Load interop, strict parser and shared parser into current scope.
+try {
+    Add-Type -TypeDefinition $interopSource -Language CSharp -ErrorAction Stop
+    . ([scriptblock]::Create($strictParserSource))
+    . ([scriptblock]::Create($sharedParserSource))
+} catch {
+    Write-Error 'LAUNCHER LOAD FAILURE'
+    exit 1
+}
 
 # Validate mode and dispatch
 if ($Mode -eq "Parent") {
@@ -241,14 +232,14 @@ if ($Mode -eq "Parent") {
         exit 1
     }
     $sb = [scriptblock]::Create($parentSource)
-    & $sb -LauncherPath $PSCommandPath -PackageManifestJson $manifestJson -PackageSharedParserSource $sharedParserSource
+    & $sb -LauncherPath $PSCommandPath -PackageManifestJson $manifestJson -PackageStrictJsonParserSource $strictParserSource -PackageSharedParserSource $sharedParserSource
 } elseif ($Mode -eq "Child") {
     if ($BatchNumber -lt 1 -or $BatchNumber -gt 6) {
         Write-Error "INVALID INVOCATION: BatchNumber must be 1-6 in Child mode"
         exit 1
     }
     $sb = [scriptblock]::Create($childSource)
-    & $sb -BatchNumber $BatchNumber -LauncherPath $PSCommandPath -PackageManifestJson $manifestJson -PackageSharedParserSource $sharedParserSource
+    & $sb -BatchNumber $BatchNumber -LauncherPath $PSCommandPath -PackageManifestJson $manifestJson -PackageStrictJsonParserSource $strictParserSource -PackageSharedParserSource $sharedParserSource
 } else {
     Write-Error "INVALID INVOCATION: unknown mode $Mode"
     exit 1
@@ -257,10 +248,11 @@ if ($Mode -eq "Parent") {
 
 $launcherContent = $launcherTemplate.Replace("HASH_PLACEHOLDER", $hashHex).Replace("PAYLOAD_PLACEHOLDER", $b64)
 
-# Write launcher
-[System.IO.File]::WriteAllText((Join-Path $buildDir $OutputFile), $launcherContent, [System.Text.Encoding]::UTF8)
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $buildDir $OutputFile), $launcherContent, $utf8NoBom)
 
 Write-Output "Build complete."
+Write-Output "Package format: P36PKG2 v2"
 Write-Output "Package components: $($componentData.Count)"
 Write-Output "Package size: $($packageBytes.Length) bytes"
 Write-Output "SHA-256: $hashHex"

@@ -69,6 +69,7 @@ function Test-P36SyntheticLeak {
 if ($Scenario -ne 'main') {
     . (Join-Path $testsDir 'synth-lib.ps1')
     Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $testsDir 'fake-interop.cs'))) -Language CSharp -ErrorAction Stop
+    $strictSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'json-strict-parser.ps1'))
     $sharedSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'shared-capability-parser.ps1'))
     $manifestJson = [System.IO.File]::ReadAllText((Join-Path $buildDir 'manifest.json'))
     $baseline = New-P36SynthTempRoot
@@ -94,6 +95,7 @@ if ($Scenario -ne 'main') {
             $args = @{
                 LauncherPath = 'C:\synth\launcher.ps1'
                 PackageManifestJson = $manifestJson
+                PackageStrictJsonParserSource = $strictSource
                 PackageSharedParserSource = $sharedSource
                 TestConfigArgs = $configArgs
             }
@@ -118,6 +120,7 @@ if ($Scenario -ne 'main') {
                 BatchNumber = 1
                 LauncherPath = 'C:\synth\launcher.ps1'
                 PackageManifestJson = $manifestJson
+                PackageStrictJsonParserSource = $strictSource
                 PackageSharedParserSource = $sharedSource
                 TestConfigArgs = $configArgs
             }
@@ -145,6 +148,7 @@ if ($Scenario -ne 'main') {
 
 # ---------------- main suite ----------------
 
+$strictSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'json-strict-parser.ps1'))
 $sharedSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'shared-capability-parser.ps1'))
 $parentSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'parent-source.ps1'))
 $childSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'child-source.ps1'))
@@ -157,10 +161,59 @@ try {
     Write-P36TestResult 'interop.cs compiles under Windows PowerShell 5.1' $false 'C# compilation failed'
     exit 1
 }
+. ([scriptblock]::Create($strictSource))
 . ([scriptblock]::Create($sharedSource))
+
+# ---- canonical strict JSON parser regression matrix ----
+$strictCases = @(
+    @{ N = 'empty input'; J = ''; S = 'malformed_json'; R = 'empty_input' },
+    @{ N = 'whitespace-only input'; J = '   '; S = 'malformed_json'; R = 'empty_input' },
+    @{ N = 'simple unique object'; J = '{"a":1,"b":2}'; S = 'valid'; R = 'OK' },
+    @{ N = 'empty object'; J = '{}'; S = 'valid'; R = 'OK' },
+    @{ N = 'array root'; J = '[1,2,3]'; S = 'valid'; R = 'OK' },
+    @{ N = 'scalar root'; J = '"x"'; S = 'valid'; R = 'OK' },
+    @{ N = 'valid nested object/array'; J = '{"a":{"b":[1,2,{"c":3}]}}'; S = 'valid'; R = 'OK' },
+    @{ N = 'exact duplicate root key'; J = '{"a":1,"a":2}'; S = 'duplicate_key'; R = 'duplicate_property_name' },
+    @{ N = 'case-variant root key'; J = '{"Name":1,"name":2}'; S = 'duplicate_key'; R = 'duplicate_property_name' },
+    @{ N = 'escaped-equivalent root key'; J = '{"a":1,"\u0061":2}'; S = 'duplicate_key'; R = 'duplicate_property_name' },
+    @{ N = 'escaped version key'; J = '{"ver\u0073ion":1,"version":2}'; S = 'duplicate_key'; R = 'duplicate_property_name' },
+    @{ N = 'nested duplicate'; J = '{"outer":{"key":1,"KEY":2}}'; S = 'duplicate_key'; R = 'duplicate_property_name' },
+    @{ N = 'duplicate inside array object'; J = '{"items":[{"x":1,"\u0078":2}]}'; S = 'duplicate_key'; R = 'duplicate_property_name' },
+    @{ N = 'same key in sibling objects'; J = '{"left":{"id":1},"right":{"id":2}}'; S = 'valid'; R = 'OK' },
+    @{ N = 'valid short escapes'; J = '{"s":"q\" b\\ s\/ \b\f\n\r\t"}'; S = 'valid'; R = 'OK' },
+    @{ N = 'valid unicode and surrogate pair'; J = '{"s":"\u0041 \uD83D\uDE00"}'; S = 'valid'; R = 'OK' },
+    @{ N = 'invalid escape letter'; J = '{"a":"\x41"}'; S = 'malformed_json'; R = 'invalid_escape' },
+    @{ N = 'truncated unicode escape'; J = '{"a":"\u12"}'; S = 'malformed_json'; R = 'truncated_unicode_escape' },
+    @{ N = 'invalid unicode hex digit'; J = '{"a":"\u12G4"}'; S = 'malformed_json'; R = 'invalid_unicode_escape' },
+    @{ N = 'unpaired high surrogate'; J = '{"a":"\uD800"}'; S = 'malformed_json'; R = 'unpaired_high_surrogate' },
+    @{ N = 'unpaired low surrogate'; J = '{"a":"\uDC00"}'; S = 'malformed_json'; R = 'unpaired_low_surrogate' },
+    @{ N = 'raw control char'; J = ('{"a":"' + [char]10 + '"}'); S = 'malformed_json'; R = 'unescaped_control_character' },
+    @{ N = 'leading zero number'; J = '{"a":01}'; S = 'malformed_json'; R = 'leading_zero' },
+    @{ N = 'incomplete fraction'; J = '{"a":1.}'; S = 'malformed_json'; R = 'invalid_fraction' },
+    @{ N = 'incomplete exponent'; J = '{"a":1e}'; S = 'malformed_json'; R = 'invalid_exponent' },
+    @{ N = 'trailing comma'; J = '{"a":1,}'; S = 'malformed_json'; R = 'trailing_comma' },
+    @{ N = 'trailing content'; J = '{"a":1} {"b":2}'; S = 'malformed_json'; R = 'trailing_content' }
+)
+foreach ($tc in $strictCases) {
+    $sr = Get-P36StrictJsonValidation -Json $tc.J
+    Write-P36TestResult ('Parser: ' + $tc.N) ($sr.Status -eq $tc.S -and $sr.Reason -eq $tc.R) ("status=" + $sr.Status + " reason=" + $sr.Reason)
+}
+$d64 = ('[' * 64) + (']' * 64)
+$d65 = ('[' * 65) + (']' * 65)
+$sr = Get-P36StrictJsonValidation -Json $d64
+Write-P36TestResult 'Parser: exactly maximum depth 64 valid' ($sr.Status -eq 'valid') ("status=" + $sr.Status + " reason=" + $sr.Reason)
+$sr = Get-P36StrictJsonValidation -Json $d65
+Write-P36TestResult 'Parser: depth 65 rejected' ($sr.Status -eq 'malformed_json' -and $sr.Reason -eq 'nesting_limit_exceeded') ("status=" + $sr.Status + " reason=" + $sr.Reason)
+$sr = Get-P36StrictJsonValidation -Json '{"a":1,"a":2}'
+$sr2 = Get-P36StrictJsonValidation -Json '{"ok":true}'
+Write-P36TestResult 'Parser: duplicate failure resets state' ($sr.Status -eq 'duplicate_key' -and $sr2.Status -eq 'valid') ("second=" + $sr2.Status)
+$sr = Get-P36StrictJsonValidation -Json '{"bad":'
+$sr2 = Get-P36StrictJsonValidation -Json '{"ok":true}'
+Write-P36TestResult 'Parser: malformed failure resets state' ($sr.Status -eq 'malformed_json' -and $sr2.Status -eq 'valid') ("second=" + $sr2.Status)
 
 # Syntax parsing (PowerShell 5.1 parser)
 foreach ($pair in @(
+    @{ N = 'json-strict-parser.ps1'; P = (Join-Path $buildDir 'json-strict-parser.ps1') },
     @{ N = 'shared-capability-parser.ps1'; P = (Join-Path $buildDir 'shared-capability-parser.ps1') },
     @{ N = 'parent-source.ps1'; P = (Join-Path $buildDir 'parent-source.ps1') },
     @{ N = 'child-source.ps1'; P = (Join-Path $buildDir 'child-source.ps1') },
@@ -292,6 +345,33 @@ $out = Invoke-P36ConfigFailure -Name 'dup_sid' -Overrides @{ expectedCapabilityS
 Write-P36TestResult 'Duplicate capability SIDs rejected' ($out.Ok -and $out.Reason -eq 'config_duplicate_sid') ("reason=" + $out.Reason)
 $out = Invoke-P36ConfigFailure -Name 'bad_sid' -Overrides @{ expectedUserSid = 'not-a-sid' }
 Write-P36TestResult 'Invalid SID format rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_sid') ("reason=" + $out.Reason)
+$baseSid = 'S-1-5-21-4242424242-4242424242-4242424242-'
+$sid1 = @(($baseSid + '6001'))
+$sid2 = @(($baseSid + '6001'), ($baseSid + '6002'))
+$sid4 = @(($baseSid + '6001'), ($baseSid + '6002'), ($baseSid + '6003'), ($baseSid + '6004'))
+$sidDup = @(($baseSid + '6001'), ($baseSid + '6001'), ($baseSid + '6002'))
+$sidBad = @(($baseSid + '6001'), ($baseSid + '6002'), 'not-a-sid')
+$sidWrongType = @(($baseSid + '6001'), ($baseSid + '6002'), 6003)
+$out = Invoke-P36ConfigFailure -Name 'sid_1' -Overrides @{ expectedCapabilitySids = $sid1 }
+Write-P36TestResult 'Capability SID cardinality 1 rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_sid') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'sid_2' -Overrides @{ expectedCapabilitySids = $sid2 }
+Write-P36TestResult 'Capability SID cardinality 2 rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_sid') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'sid_4' -Overrides @{ expectedCapabilitySids = $sid4 }
+Write-P36TestResult 'Capability SID cardinality 4 rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_sid') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'sid_dup3' -Overrides @{ expectedCapabilitySids = $sidDup }
+Write-P36TestResult '3 capability SID entries with duplicate rejected' ($out.Ok -and $out.Reason -eq 'config_duplicate_sid') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'sid_bad3' -Overrides @{ expectedCapabilitySids = $sidBad }
+Write-P36TestResult '3 capability SID entries with invalid syntax rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_sid') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'sid_type3' -Overrides @{ expectedCapabilitySids = $sidWrongType }
+Write-P36TestResult '3 capability SID entries with wrong element type rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_sid') ("reason=" + $out.Reason)
+$caseSid3 = New-P36SignedCase -Name 'sid_3_ok'
+$sid3 = @(($baseSid + '6001'), ($baseSid + '6002'), ($baseSid + '6003'))
+$caseSid3['Config']['expectedCapabilitySids'] = $sid3
+Write-P36SynthConfigFile -Path $caseSid3.ConfigPath -Config $caseSid3['Config']
+Protect-P36Case $caseSid3
+$r = Get-PrivateConfig -TestMode -TestPublicKey $caseSid3.Rsa -TestConfigPath $caseSid3.ConfigPath
+Write-P36TestResult 'Capability SID cardinality 3 accepted with exact values' ($null -ne $r -and $script:P36_CONFIG_REASON -eq 'OK' -and $r.expectedCapabilitySids.Count -eq 3 -and $r.expectedCapabilitySids[0] -eq $sid3[0] -and $r.expectedCapabilitySids[1] -eq $sid3[1] -and $r.expectedCapabilitySids[2] -eq $sid3[2]) ("reason=" + $script:P36_CONFIG_REASON)
+Close-P36Case $caseSid3
 $out = Invoke-P36ConfigFailure -Name 'bad_hash' -Overrides @{ expectedRawInventoryHash = 'xyz' }
 Write-P36TestResult 'Invalid hash format rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_hash') ("reason=" + $out.Reason)
 $out = Invoke-P36ConfigFailure -Name 'bad_ver' -Overrides @{ version = 2 }
@@ -305,6 +385,12 @@ Write-P36TestResult 'Empty config rejected' ($out.Ok -and $out.Reason -eq 'confi
 $dupRaw = '{"version":1,"version":1}'
 $out = Invoke-P36ConfigFailure -Name 'dup_key' -Raw -RawContent $dupRaw
 Write-P36TestResult 'Duplicate JSON key rejected' ($out.Ok -and $out.Reason -eq 'config_duplicate_key') ("reason=" + $out.Reason)
+$dupEscRaw = '{"version":1,"\u0076ersion":1}'
+$out = Invoke-P36ConfigFailure -Name 'dup_key_esc' -Raw -RawContent $dupEscRaw
+Write-P36TestResult 'Escaped-equivalent JSON key rejected' ($out.Ok -and $out.Reason -eq 'config_duplicate_key') ("reason=" + $out.Reason)
+$rootArrayRaw = '[1,2,3]'
+$out = Invoke-P36ConfigFailure -Name 'root_array' -Raw -RawContent $rootArrayRaw
+Write-P36TestResult 'Invalid config root type rejected' ($out.Ok -and $out.Reason -eq 'config_wrong_type') ("reason=" + $out.Reason)
 Write-P36TestResult 'Duplicate-key detector accepts unique JSON' (Test-NoDuplicateJsonKeys -JsonStr '{"a":1,"b":2}') 'unique rejected'
 Write-P36TestResult 'Duplicate-key detector rejects duplicate JSON' (-not (Test-NoDuplicateJsonKeys -JsonStr '{"a":1,"a":2}')) 'duplicate accepted'
 
@@ -464,10 +550,10 @@ function Get-P36PackageFromLauncher {
     return @{ Expected = $expected; Computed = $computed; Magic = $magic; Version = $version; Count = $count; Components = $comps; Trailing = $trailing; Package = $pkg }
 }
 $pkgInfo = Get-P36PackageFromLauncher -LauncherText $launcherSource
-Write-P36TestResult 'Launcher package decodes and hash matches' ($null -ne $pkgInfo -and $pkgInfo.Magic -eq 'P36PKG1' -and $pkgInfo.Version -eq 1 -and $pkgInfo.Count -eq 5 -and $pkgInfo.Computed -eq $pkgInfo.Expected -and $pkgInfo.Trailing -eq 0) 'package metadata mismatch'
+Write-P36TestResult 'Launcher package decodes and hash matches' ($null -ne $pkgInfo -and $pkgInfo.Magic -eq 'P36PKG2' -and $pkgInfo.Version -eq 2 -and $pkgInfo.Count -eq 6 -and $pkgInfo.Computed -eq $pkgInfo.Expected -and $pkgInfo.Trailing -eq 0) 'package metadata mismatch'
 $allMatch = $true
 if ($null -ne $pkgInfo) {
-    foreach ($n in @('interop.cs','shared-capability-parser.ps1','manifest.json','parent-source.ps1','child-source.ps1')) {
+    foreach ($n in @('interop.cs','json-strict-parser.ps1','shared-capability-parser.ps1','manifest.json','parent-source.ps1','child-source.ps1')) {
         $standalone = [System.IO.File]::ReadAllBytes((Join-Path $buildDir $n))
         if (-not $pkgInfo.Components.ContainsKey($n)) { $allMatch = $false; continue }
         if ($pkgInfo.Components[$n].Length -ne $standalone.Length) { $allMatch = $false; continue }
@@ -477,11 +563,11 @@ if ($null -ne $pkgInfo) {
 Write-P36TestResult 'All embedded components match standalone files byte-for-byte' $allMatch 'component mismatch'
 
 # Rebuild determinism: recompute package from components and compare
-$order = @('interop.cs','shared-capability-parser.ps1','manifest.json','parent-source.ps1','child-source.ps1')
+$order = @('interop.cs','json-strict-parser.ps1','shared-capability-parser.ps1','manifest.json','parent-source.ps1','child-source.ps1')
 $ms = New-Object System.IO.MemoryStream
 $bw = New-Object System.IO.BinaryWriter($ms, [System.Text.Encoding]::UTF8)
-$bw.Write([System.Text.Encoding]::ASCII.GetBytes('P36PKG1'))
-$bw.Write([byte]1)
+$bw.Write([System.Text.Encoding]::ASCII.GetBytes('P36PKG2'))
+$bw.Write([byte]2)
 $bw.Write([uint32]$order.Count)
 foreach ($n in $order) {
     $bytes = [System.IO.File]::ReadAllBytes((Join-Path $buildDir $n))

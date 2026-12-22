@@ -424,12 +424,8 @@ function Get-PrivateConfig {
     }
 
     if ($obj.version -isnot [int] -and $obj.version -isnot [long]) {
-        $parsedVersion = 0
-        if (-not [int]::TryParse($obj.version.ToString(), [ref]$parsedVersion)) {
-            $script:P36_CONFIG_REASON = 'config_wrong_type'
-            return $null
-        }
-        $obj.version = $parsedVersion
+        $script:P36_CONFIG_REASON = 'config_wrong_type'
+        return $null
     }
     if ($obj.version -ne 1) {
         $script:P36_CONFIG_REASON = 'config_unsupported_version'

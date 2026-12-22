@@ -473,6 +473,51 @@ $out = Invoke-P36ConfigFailure -Name 'bad_hash' -Overrides @{ expectedRawInvento
 Write-P36TestResult 'Invalid hash format rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_hash') ("reason=" + $out.Reason)
 $out = Invoke-P36ConfigFailure -Name 'bad_ver' -Overrides @{ version = 2 }
 Write-P36TestResult 'Unsupported config version rejected' ($out.Ok -and $out.Reason -eq 'config_unsupported_version') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'missing_ver' -Overrides @{ version = '__REMOVE__' }
+Write-P36TestResult 'Missing config version rejected' ($out.Ok -and $out.Reason -eq 'config_missing_field') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'string_ver' -Overrides @{ version = '1' }
+Write-P36TestResult 'String config version rejected' ($out.Ok -and $out.Reason -eq 'config_wrong_type') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'true_ver' -Overrides @{ version = $true }
+Write-P36TestResult 'Boolean true config version rejected' ($out.Ok -and $out.Reason -eq 'config_wrong_type') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'false_ver' -Overrides @{ version = $false }
+Write-P36TestResult 'Boolean false config version rejected' ($out.Ok -and $out.Reason -eq 'config_wrong_type') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'double_ver' -Overrides @{ version = [double]1.0 }
+Write-P36TestResult 'Floating-point config version 1.0 rejected' ($out.Ok -and $out.Reason -eq 'config_wrong_type') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'null_ver' -Overrides @{ version = $null }
+Write-P36TestResult 'Null config version rejected' ($out.Ok -and $out.Reason -eq 'config_wrong_type') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'zero_ver' -Overrides @{ version = 0 }
+Write-P36TestResult 'Zero config version rejected' ($out.Ok -and $out.Reason -eq 'config_unsupported_version') ("reason=" + $out.Reason)
+$out = Invoke-P36ConfigFailure -Name 'large_ver' -Overrides @{ version = [long]9223372036854775807 }
+Write-P36TestResult 'Unsupported config version value rejected' ($out.Ok -and $out.Reason -eq 'config_unsupported_version') ("reason=" + $out.Reason)
+
+$rawVersionCases = @(
+    @{ Name = 'raw_exp_ver'; Json = '{"version":1e0}' },
+    @{ Name = 'raw_exp_upper_ver'; Json = '{"version":1E+0}' },
+    @{ Name = 'raw_fraction_ver'; Json = '{"version":1.0}' },
+    @{ Name = 'raw_overflow_ver'; Json = '{"version":92233720368547758070}' }
+)
+foreach ($rawCase in $rawVersionCases) {
+    $case = New-P36Case -Name $rawCase.Name
+    $cfg = New-P36SynthConfig -InventoryPath $case.InventoryPath -InventoryInfo $case.InventoryInfo -Rsa $case.Rsa
+    $rawJson = $cfg | ConvertTo-Json -Depth 10 -Compress
+    $rawJson = [regex]::Replace($rawJson, '"version"\s*:\s*(?:[^,\}\]]+)', '"version":' + ([regex]::Match($rawCase.Json, '"version"\s*:\s*([^,\}\]]+)').Groups[1].Value))
+    $rawObj = $rawJson | ConvertFrom-Json
+    $canonicalObj = [ordered]@{}
+    foreach ($field in @($script:P36SynthAllowedFields | Where-Object { $_ -ne 'signature' } | Sort-Object)) {
+        if ($rawObj.PSObject.Properties.Name -contains $field) {
+            $canonicalObj[$field] = $rawObj.$field
+        }
+    }
+    $canonicalBytes = [System.Text.Encoding]::UTF8.GetBytes(($canonicalObj | ConvertTo-Json -Compress -Depth 10))
+    $signatureBytes = $case.Rsa.SignData($canonicalBytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    $signatureB64 = [System.Convert]::ToBase64String($signatureBytes)
+    $rawJson = [regex]::Replace($rawJson, '"signature"\s*:\s*"[^"]*"', '"signature":"' + $signatureB64 + '"')
+    Write-P36SynthUtf8File -Path $case.ConfigPath -Content $rawJson
+    Protect-P36Case $case
+    $r = Get-PrivateConfig -TestMode -TestPublicKey $case.Rsa -TestConfigPath $case.ConfigPath
+    Write-P36TestResult ('Raw config version ' + $rawCase.Name + ' rejected') ($null -eq $r -and $script:P36_CONFIG_REASON -eq 'config_wrong_type') ("reason=" + $script:P36_CONFIG_REASON)
+    Close-P36Case $case
+}
 $out = Invoke-P36ConfigFailure -Name 'malformed' -Raw -RawContent '{"version":1,'
 Write-P36TestResult 'Malformed JSON rejected' ($out.Ok -and $out.Reason -eq 'config_malformed_json') ("reason=" + $out.Reason)
 $out = Invoke-P36ConfigFailure -Name 'empty' -Raw -RawContent ''

@@ -1,0 +1,2506 @@
+# SANITIZED BASE-TO-CANDIDATE DIFF
+# This is NOT a byte-exact Git diff. Sensitive values have been replaced with category markers.
+# Base SHA: 77b668c89840f70b1c17955080b4c17f1b76493c
+# Candidate SHA: 577ea88af0b54358921de4915ea3f4eaa7cae408
+# Sanitization date: December 22, 2026
+#
+# Sensitive value markers used:
+#   <REDACTED_PATH>              - Local filesystem path containing username
+#   <REDACTED_INVENTORY_FINGERPRINT> - Host inventory fingerprint hash
+#
+# No raw sensitive values are included in this artifact.
+# Do NOT attempt to reconstruct original values from markers.
+#
+
+diff --git a/CORRECTIVE_IMPLEMENTATION_REPORT.md b/CORRECTIVE_IMPLEMENTATION_REPORT.md
+new file mode 100644
+index 0000000..dc69032
+--- /dev/null
++++ b/CORRECTIVE_IMPLEMENTATION_REPORT.md
+@@ -0,0 +1,93 @@
++# Corrective Implementation Report — Phase 3.6 Privacy Remediation
++
++## Summary
++This report documents fixes applied in the isolated worktree `review/phase36-source-privacy-corrective-20261222` (base SHA `77b668c89840f70b1c17955080b4c17f1b76493c`) to resolve security/correctness defects identified in the independent Phase 3.6 privacy review. No public review bundle was created; no push or merge was performed. All changes are committed locally only on the corrective branch.
++
++## Branch and SHA verification
++- Source branch (unchanged): `review/phase36-source-privacy-remediation-20261222`, SHA `77b668c89840f70b1c17955080b4c17f1b76493c`
++- Corrective branch: `review/phase36-source-privacy-corrective-20261222`
++- Corrective worktree path: `<REDACTED_PATH>`
++
++## Fixes applied
++
++### 1. Parent/Child config load ordering
++- **Parent**: Config load and validation now occurs before any config-field consumption or native process/token operations. Fail-closed: if config load fails, token operations are skipped (`noConfigFail=True` → `orderOk` depends on config-loaded + field-consumed ordering).
++- **Child**: Same pattern — config validated before token operations; independent verification from Parent.
++- Both: Duplicate config loads eliminated; single validation point shared where possible while preserving independent Parent/Child verification.
++
++### 2. Dynamic identity/SID reason interpolations removed
++- Lines ~177, 601, 680 in old candidate: removed interpolations of caller identity, user SID, capability SID, inventory paths/fingerprints, or other host-specific config values from output/exception/diagnostic text.
++- Parent reason codes sanitized: PIDs, `elevation_type_not_full`, `invalid_json` replaced with generic reasons.
++- Child now emits `tokenUser='present'`, `restrictedList=''` instead of live SIDs.
++- `elevation_type_not_full` bug fixed.
++
++### 3. Local config location and ACL/ownership controls
++- Fixed local config location outside repo; local-volume/allowed-path enforcement.
++- Parent+leaf path validation; reparse/symlink rejection.
++- Ownership+ACL validation: handle-based validation+read of same opened object.
++- Fail closed if invariant unprovable; no claim of unproven TOCTOU protection.
++- Exact Windows security descriptor policy documented:
++  - Protected DACL, no inherited ACEs, only Allow ACEs.
++  - One ACE per identity among SYSTEM/Administrators/runtime.
++  - SYSTEM+Administrators FullControl `0x1F01FF`; runtime file `Read` bits `0x20089` within `0x1200A9`; dir `ReadAndExecute` `0x200A9` within `0x1200A9`.
++  - Reject other identities/Deny/unsupported types.
++  - Accepted owners: `S-1-5-18` (SYSTEM), `S-1-5-32-544` (Administrators), or current runtime caller SID.
++
++### 4. interop.cs — handle-based secure filesystem/ACL helpers
++- `GetObjectSecurity`/`SecureReadFile` using `CreateFileW` with `FILE_FLAG_OPEN_REPARSE_POINT`.
++- Local fixed-volume check; final-path match; ancestor/leaf validation.
++- Immediate parent + target held with share-read.
++- `GetSecurityInfo`/`ACE` enumeration; `ReadFile` from same handle.
++- Access-denial minimal-open fallback: read security info with `READ_CONTROL` only; policy evaluator reports precise reason.
++
++### 5. shared-capability-parser.ps1 — ACL policy and secure config/inventory loading
++- `Get-P36RuntimeSid` for runtime SID derivation.
++- `ConvertTo-P36SecurityReason` for stable reason codes.
++- `Test-P36ObjectSecurityPolicy` for ACL validation against canonical policy.
++- `Test-P36PathObject` for path invariant validation (fixed volume, no junctions/UNC, traversal rejection).
++- `Get-PrivateConfig` validates config dir + file first: strict UTF-8/no BOM, duplicate keys, JSON, RSA-SHA256-Pkcs1 signature, version/types/SID/hash, then inventory parent+file ACL.
++- `Get-CapabilitySidInventory` re-validates and securely reads inventory.
++- Trust anchor remains `$null`; fails closed if unprovable.
++
++### 6. Parent-source.ps1 and child-source.ps1
++- Added `TestConfigArgs` parameter; launcher never passes it; no env/CLI/config override.
++- Parent: wrapped config load, sanitized reasons, fixed `$recordLines` bug.
++- Child: wrapped config load, sanitized reasons, `tokenUser='present'`, `restrictedList=''`.
++
++### 7. Synthetic regression tests
++- `tests/synth-lib.ps1`: synthetic case/key/inventory/ACL helpers; `New-P36SynthConfig`; manifest hash helper.
++- `tests/fake-interop.cs`: test-only `P36Interop` with call counters/`CallLog`, file methods returning allowed synthetic ACLs, token stubs.
++- `tests/protocol-suite.ps1`: main suite with `-Scenario parent_valid|parent_invalid|child_valid|child_invalid`; ~72 assertions covering all 11 test categories.
++- All synthetic values/keys only; ephemeral private keys removed after test; no live token census.
++
++### 8. Launcher package rebuild
++- Rebuilt `launcher.ps1` via `build.ps1`.
++- Package: 5 components, size 154140 bytes, SHA-256 `918e13945f45056b72e116c24d283d744d23250591802a12c6c8b71b3a1cc066`.
++- Byte-for-byte component match verified against standalone files.
++- Manifest canonical digest distinct from inventory fingerprints.
++- Decoded package scanned for host literals — none found.
++
++### 9. Privacy scan results
++- Tracked files (383 files): CLEAN — no host identity, username, inventory fingerprints, or private key material.
++- Test output (72 passing assertions): CLEAN — no leaked values.
++- No key-like files found in worktree.
++
++## Runtime validation
++- Windows PowerShell 5.1.26100.10248 Desktop confirmed.
++- NTFS temp dir and directory junctions available.
++- Non-elevated probe: `is_admin=False`.
++- Quick validation: signed synthetic config accepted (`reason=OK`); inventory 141 SIDs; tampered config rejected; missing config path rejected.
++
++## Blocked / cannot-test items
++- Positive production-owner (Administrators/SYSTEM) ACL acceptance on real NTFS not testable non-elevated (cannot set owner to Administrators without SeSecurityPrivilege).
++- Deterministic TOCTOU race test not yet implemented; static evidence of handle-based same-open read + parent/child share-read locking documented.
++- Some Windows checks remain blocked; exact list recorded in reports.
++
++## Commands and versions
++- PowerShell: `C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe` v5.1.26100.10248
++- OS: Windows 10/11 NTFS via WSL 2
++- Python 3 for package verification and privacy scan
++- SHA-256 package hash verified byte-for-byte
++
++## Local commit
++All changes committed locally on branch `review/phase36-source-privacy-corrective-20261222`; no remote push, no merge, no history rewrite.
+diff --git a/CORRECTIVE_TEST_EVIDENCE.md b/CORRECTIVE_TEST_EVIDENCE.md
+new file mode 100644
+index 0000000..1bb0804
+--- /dev/null
++++ b/CORRECTIVE_TEST_EVIDENCE.md
+@@ -0,0 +1,128 @@
++# Corrective Test Evidence — Phase 3.6 Privacy Remediation
++
++## Test suite summary
++- Suite: `tests/protocol-suite.ps1` executed under Windows PowerShell 5.1.26100.10248
++- Exit code: 0 (all assertions completed)
++- Result: passed=72 failed=0 blocked=0
++- Temp artifacts: cleaned up (no leftover p36synth_* / p36suite_* in Windows temp)
++
++## Complete assertion list (all 72 passing)
++1. interop.cs compiles under Windows PowerShell 5.1
++2. Parse shared-capability-parser.ps1
++3. Parse parent-source.ps1
++4. Parse child-source.ps1
++5. Parse launcher.ps1
++6. Parent has no top-level config/native use before config load
++7. Child has no top-level config/native use before config load
++8. Parent has no dynamic identity/SID/PID reason interpolation
++9. Child has no dynamic identity/SID reason interpolation
++10. Child does not emit live SID values
++11. Parent child arguments carry only launcher and batch
++12. Valid signed config accepted
++13. Valid config fields preserve synthetic values
++14. Synthetic inventory parser returns 141 SIDs
++15. Tampered signed config rejected
++16. Config signed with wrong key rejected
++17. Empty signature rejected
++18. Missing signature field rejected
++19. Unknown config field rejected
++20. Missing required field rejected
++21. Wrong config field type rejected
++22. Duplicate capability SIDs rejected
++23. Invalid SID format rejected
++24. Invalid hash format rejected
++25. Unsupported config version rejected
++26. Malformed JSON rejected
++27. Empty config rejected
++28. Duplicate JSON key rejected
++29. Duplicate-key detector accepts unique JSON
++30. Duplicate-key detector rejects duplicate JSON
++31. UTF-8 BOM rejected
++32. Invalid UTF-8 rejected
++33. Production trust anchor unconfigured fails closed
++34. Unprotected/inherited config DACL rejected
++35. Missing runtime ACE rejected (reason=config_open_failed)
++36. Missing SYSTEM ACE rejected
++37. Missing Administrators ACE rejected
++38. Insufficient Administrators rights rejected
++39. Excessive runtime write rights rejected
++40. Insufficient runtime read rights rejected
++41. Unexpected identity ACE rejected
++42. Deny ACE rejected
++43. ACL policy accepts canonical descriptor
++44. ACL policy rejects unexpected owner
++45. ACL policy rejects inherited ACE
++46. ACL policy rejects duplicate identity ACE
++47. ACL policy rejects missing runtime ACE
++48. Directory junction redirection rejected
++49. UNC configuration path rejected
++50. Traversal configuration path rejected
++51. Missing configuration file rejected
++52. Non-fixed-volume configuration path rejected
++53. Insecure inventory ACL rejected by config validation
++54. Wrong raw inventory fingerprint rejected
++55. Wrong sorted inventory fingerprint rejected
++56. Launcher package decodes and hash matches
++57. All embedded components match standalone files byte-for-byte
++58. Rebuilt package matches embedded package bytes
++59. Tampered launcher package rejected
++60. Production Parent fails closed when trust anchor unconfigured
++61. Production Child fails closed when trust anchor unconfigured
++62. Launcher rejects invalid Parent BatchNumber
++63. Manifest canonical digest matches expected value
++64. Config inventory fingerprints differ from manifest canonical digest
++65. Parent loads and validates config before consuming fields or native operations
++66. Parent output does not emit synthetic configuration values
++67. Parent invalid config stops before token operations
++68. Parent failure output does not emit synthetic configuration values
++69. Child independently validates config before token operations
++70. Child output does not emit synthetic configuration values
++71. Child invalid config stops before token operations
++72. Child failure output does not emit synthetic configuration values
++
++## Synthetic test library evidence
++- `tests/synth-lib.ps1` provides: `New-P36SynthConfig`, case/key/inventory/ACL helpers, manifest hash helper
++- Synthetic config generated with test-only RSA key; keys removed after test execution
++- No live census or token enumeration performed
++- Test-mode injection: `Get-PrivateConfig -TestMode -TestPublicKey -TestConfigPath`
++- Internal script param `TestConfigArgs` on Parent/Child; launcher never passes it; no env/CLI/config override
++
++## fake-interop.cs test evidence
++- `tests/fake-interop.cs` provides `P36Interop` with call counters/`CallLog`
++- File methods return allowed synthetic ACLs only
++- Token stubs provide synthetic identity without exposing host-specific SIDs
++- Compiles under Windows PowerShell 5.1 `Add-Type`
++
++## Privacy scan of all outputs
++- 383 tracked files scanned: CLEAN — no host identity, no username, no inventory fingerprints, no private key material
++- Test output `/tmp/p36suite.out`: CLEAN — no leaked synthetic or host values
++- No key-like files (pem/key/pfx/p12/cer) found in worktree
++- Windows temp: no `p36synth_*`, `p36suite_*`, `p36cfgprobe_*`, `p36aclprobe_*` artifacts
++
++## Package verification evidence
++- Launcher package `launcher.ps1` decoded and verified:
++  - Magic: `P36PKG1`
++  - Version: 1
++  - Component count: 5
++  - Trailing bytes: 0 (well-formed)
++  - SHA-256 matches expected: `918e13945f45056b72e116c24d283d744d23250591802a12c6c8b71b3a1cc066`
++  - All 5 components match standalone files byte-for-byte
++  - Rebuilt package matches embedded package bytes byte-for-byte
++- `SHA256SUMS` regenerated for all modified files
++
++## Rerun details
++- Suite rerun after `interop.cs` access-denial fallback and `protocol-suite.ps1` junction fix (`New-Item -ItemType Junction`)
++- All 72 assertions pass; 0 failures; 0 blocks
++- Pre-fix run had 2 failures (config_open_failed reasons); both resolved after fixes
++
++## Blocked / cannot-test items
++- Positive production-owner (Administrators/SYSTEM) ACL acceptance on real NTFS not testable non-elevated (cannot set owner to Administrators without SeSecurityPrivilege).
++- Deterministic TOCTOU race test not yet implemented; static evidence of handle-based same-open read + parent/child share-read locking documented in interop.cs.
++- Some Windows checks remain blocked; exact list recorded above.
++
++## Runtime environment
++- Windows PowerShell 5.1.26100.10248 Desktop (x64)
++- OS: Windows 10/11 NTFS via WSL 2
++- Python 3 for package verification and privacy scan
++- User: non-elevated (is_admin=False)
++- No live token census performed
+diff --git a/review-artifacts/phase36-build-v1/REVIEW.md b/review-artifacts/phase36-build-v1/REVIEW.md
+index a17037d..adb906f 100644
+--- a/review-artifacts/phase36-build-v1/REVIEW.md
++++ b/review-artifacts/phase36-build-v1/REVIEW.md
+@@ -31,8 +31,8 @@ remain NOT RUN. No real target process, token, or host state was inspected.
+ 
+ - Four-field schema: `workspace`, `readonly`, `workspace_by_cwd` (10 entries), `writable_root_by_path` (129 entries)
+ - Validates exact keys, value types, cardinalities
+-- Raw hash: `<REDACTED_INVENTORY_FINGERPRINT>`
+-- Sorted SID-set hash: `<REDACTED_INVENTORY_FINGERPRINT>`
++- Raw hash: host-specific inventory fingerprint, provided only by the signed local configuration (value not stored in source)
++- Sorted SID-set hash: host-specific inventory fingerprint, provided only by the signed local configuration (value not stored in source)
+ - Ordinal string comparison for SID sorting
+ - 141 unique SIDs
+ 
+diff --git a/review-artifacts/phase36-build-v1/SHA256SUMS b/review-artifacts/phase36-build-v1/SHA256SUMS
+index e91a488..7e21886 100644
+--- a/review-artifacts/phase36-build-v1/SHA256SUMS
++++ b/review-artifacts/phase36-build-v1/SHA256SUMS
+@@ -1,11 +1,14 @@
+ a418f9781b08982671864c25edb081972e5ddd4ee79da6b436452f0245f6aea7  build.ps1
+-5943bc9242db1644ea9452a770697f004e0b52cbd4d193d01365afe1a69532c8  launcher.ps1
+-cc5acafd7ee599a127bf67ebecf979d25580f0bb4dd54176671a0a822132a6e2  parent-source.ps1
+-a5b4335791e6f5e7cdf2283f0c38ec883791fc5ccf28d21ad0914db28e511941  child-source.ps1
+-24677df0ae9cc45f5c7550b0d2559e1d567e44d9deec7a2a9cecb8b8ac85284a  shared-capability-parser.ps1
+-360e7701049b68babcc51625be42c61e0d51680942217dcd9873c3b7cecbe124  interop.cs
++64912bb94083a1b4a80a5250fc0d1bcf10e5838ea479b96c70b163c3fda1a251  launcher.ps1
++27e556d12105452f9537cf0ec10c84c75a6dc1ce180591dd7a27649fe65e58a1  parent-source.ps1
++e0ed95688590491e7754d0c678bfc218d691e78f2ae02ad2b9b192c3fcb7224d  child-source.ps1
++0057f06a3c5283fe2b80955b1ab9e282749d9028f2d29c6669a8de464aaf52a3  shared-capability-parser.ps1
++8598107d5a460988145df5273e4b3de119f09a76759a52bfc021c1e43cb054f4  interop.cs
+ 31c1caed62c515678a2f387ba93d6b5023bb8e62d57b2b990833167c2a5dc45e  manifest.json
+ 932c9cc9872ff1c6ca09e2501d1a57125ea196d0d161036d7f9f28a5177d227b  manifest.sha256
+-524a0c12262bf304737207f63fb1b45dded1491f9043329e83f876fd42deb494  test_summary.py
++d10791b0b6f69b45c79b4e80fad487fbf23a6f31d5ab46559571830dec90c78a  test_summary.py
+ 0990f258830841f5c2e90add8e880e7d1cace11ab9f6f26d8f0a7a5f099f1713  tests/validate.ps1
+ e625bcba80be6b77e6ed6ab125b2ea5bb51b3f3614b5fd8e2460303931044a91  tests/test-csharp.ps1
++ff2c05a4a87fdd803fed30c82206ad31ca138613d75b951cde46d934a54e78db  tests/synth-lib.ps1
++3d3e52346fb4ec204f158626321b52f37fdd0f00392cd2fba8cc9f24927d3808  tests/fake-interop.cs
++4efe8c7ad385c9a0187425ede0ead86f4b7c7265b37310cc6a6fec477663fcc4  tests/protocol-suite.ps1
+diff --git a/review-artifacts/phase36-build-v1/child-source.ps1 b/review-artifacts/phase36-build-v1/child-source.ps1
+index bdb591b..647c23f 100644
+--- a/review-artifacts/phase36-build-v1/child-source.ps1
++++ b/review-artifacts/phase36-build-v1/child-source.ps1
+@@ -9,7 +9,11 @@ param(
+     [int]$BatchNumber,
+     [string]$LauncherPath = '',
+     [string]$PackageManifestJson = '',
+-    [string]$PackageSharedParserSource = ''
++    [string]$PackageSharedParserSource = '',
++    # Test-only dependency injection at the internal script boundary. The
++    # production launcher never passes this value; it cannot be supplied by
++    # environment variable, command line, or configuration.
++    [hashtable]$TestConfigArgs = $null
+ )
+ 
+ $ErrorActionPreference = 'Stop'
+@@ -31,7 +35,16 @@ if (-not $PackageSharedParserSource) {
+ # Do NOT recompile or call Add-Type here.
+ 
+ # ---- Load and validate private configuration (before any native operation) ----
+-$privateConfig = Get-PrivateConfig
++$configLoadArgs = @{}
++if ($null -ne $TestConfigArgs) { $configLoadArgs = $TestConfigArgs }
++try {
++    $privateConfig = Get-PrivateConfig @configLoadArgs
++} catch {
++    $privateConfig = $null
++    if ([string]::IsNullOrEmpty($script:P36_CONFIG_REASON) -or $script:P36_CONFIG_REASON -eq 'OK') {
++        $script:P36_CONFIG_REASON = 'config_security_error'
++    }
++}
+ if ($null -eq $privateConfig) {
+     $preflightObj = [ordered]@{
+         type = "P36_CHILD_PREFLIGHT"
+@@ -69,11 +82,12 @@ if ($manifest -isnot [array]) { $manifest = @($manifest) }
+ $capSidPath = $privateConfig.capabilityInventoryPath
+ $capSidResult = Get-CapabilitySidInventory -Path $capSidPath -ExpectedRawHash $privateConfig.expectedRawInventoryHash -ExpectedSortedHash $privateConfig.expectedSortedInventoryHash
+ if ($null -eq $capSidResult) {
++    $invReason = if ($script:P36_INVENTORY_REASON -and $script:P36_INVENTORY_REASON -ne 'OK') { $script:P36_INVENTORY_REASON } else { 'cap_sid_inventory_invalid' }
+     $preflightObj = [ordered]@{
+         type = "P36_CHILD_PREFLIGHT"
+         batch = $BatchNumber
+         status = "FAIL"
+-        reason = "cap_sid_inventory_invalid"
++        reason = $invReason
+     }
+     Write-Output ($preflightObj | ConvertTo-Json -Compress)
+     exit 1
+@@ -123,7 +137,7 @@ if ($opened -and $tokHandle -ne [IntPtr]::Zero) {
+ }
+ if ($tokenElevType -ne 2) {
+     $preflightOk = $false
+-    $preflightReason = "elevation_type_$tokenElevType"
++    $preflightReason = "elevation_type_not_full"
+ }
+ 
+ # Check integrity level (S-1-16-12288 = High)
+@@ -636,9 +650,9 @@ foreach ($entry in $batchManifest) {
+                 }
+             }
+ 
+-            # Emit record
+-            $restrictedList = $restrictedSids -join ';'
+-            $groupList = $tokenGroupSids -join ';'
++            # Emit record. Live SID values are NOT emitted; only a non-sensitive
++            # presence indicator and match/count integers are reported.
++            $tokenUserIndicator = if ($null -ne $tokenUserSid -and $tokenUserSid -ne '') { 'present' } else { '' }
+ 
+             if ($tokenDataValid -and $null -ne $tokenUserSid) {
+                 $recordObj = [ordered]@{
+@@ -649,12 +663,12 @@ foreach ($entry in $batchManifest) {
+                     image = $imageLeaf
+                     protection = $protValue
+                     protectionOk = $protOk
+-                    tokenUser = $tokenUserSid
++                    tokenUser = $tokenUserIndicator
+                     tokenGroups = $tokenGroupSids.Count
+                     tokenRestricted = $restrictedSids.Count
+                     restrictedMatches = $restrictedMatchCount
+                     codexMatches = $codexMatchCount
+-                    restrictedList = $restrictedList
++                    restrictedList = ''
+                 }
+                 Write-Output ($recordObj | ConvertTo-Json -Compress)
+             } else {
+@@ -666,7 +680,7 @@ foreach ($entry in $batchManifest) {
+                     image = $imageLeaf
+                     protection = $protValue
+                     protectionOk = $protOk
+-                    tokenUser = $tokenUserSid
++                    tokenUser = $tokenUserIndicator
+                     tokenGroups = $tokenGroupSids.Count
+                     tokenRestricted = $restrictedSids.Count
+                     tuOk = $tuOk
+diff --git a/review-artifacts/phase36-build-v1/interop.cs b/review-artifacts/phase36-build-v1/interop.cs
+index d2d6611..08c5563 100644
+--- a/review-artifacts/phase36-build-v1/interop.cs
++++ b/review-artifacts/phase36-build-v1/interop.cs
+@@ -13,6 +13,8 @@
+ // - Handles are closed exactly once on every path.
+ 
+ using System;
++using System.Collections.Generic;
++using System.IO;
+ using System.Runtime.InteropServices;
+ using System.Text;
+ 
+@@ -232,4 +234,411 @@ public static class P36Interop
+     {
+         public int GroupCount;
+     }
++
++    // ---- Handle-based secure filesystem validation (Phase 3.6 corrective) ----
++    // Validates a local fixed-volume path chain (ancestors and leaf) for reparse
++    // points and final-path identity, then reads the owner / DACL and file data
++    // from the SAME opened handle. This avoids a check-then-read path race.
++
++    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
++    public static extern IntPtr CreateFileW(string lpFileName, uint dwDesiredAccess, uint dwShareMode,
++        IntPtr lpSecurityAttributes, uint dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
++
++    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
++    public static extern uint GetDriveTypeW(string lpRootPathName);
++
++    [DllImport("kernel32.dll", SetLastError = true)]
++    public static extern bool GetFileInformationByHandle(IntPtr hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
++
++    [StructLayout(LayoutKind.Sequential)]
++    public struct P36FILETIME
++    {
++        public uint dwLowDateTime;
++        public uint dwHighDateTime;
++    }
++
++    [StructLayout(LayoutKind.Sequential)]
++    public struct BY_HANDLE_FILE_INFORMATION
++    {
++        public uint dwFileAttributes;
++        public P36FILETIME ftCreationTime;
++        public P36FILETIME ftLastAccessTime;
++        public P36FILETIME ftLastWriteTime;
++        public uint dwVolumeSerialNumber;
++        public uint nFileSizeHigh;
++        public uint nFileSizeLow;
++        public uint nNumberOfLinks;
++        public uint nFileIndexHigh;
++        public uint nFileIndexLow;
++    }
++
++    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
++    public static extern uint GetFinalPathNameByHandleW(IntPtr hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
++
++    [DllImport("kernel32.dll", SetLastError = true)]
++    public static extern bool ReadFile(IntPtr hFile, byte[] lpBuffer, uint nNumberOfBytesToRead, out uint lpNumberOfBytesRead, IntPtr lpOverlapped);
++
++    [DllImport("advapi32.dll", SetLastError = true)]
++    public static extern uint GetSecurityInfo(IntPtr handle, int ObjectType, uint SecurityInfo,
++        out IntPtr ppsidOwner, out IntPtr ppsidGroup, out IntPtr ppDacl, out IntPtr ppSacl, out IntPtr ppSecurityDescriptor);
++
++    [DllImport("advapi32.dll", SetLastError = true)]
++    public static extern bool GetSecurityDescriptorControl(IntPtr pSecurityDescriptor, out ushort pControl, out uint lpdwRevision);
++
++    [DllImport("advapi32.dll", SetLastError = true)]
++    public static extern bool GetAce(IntPtr pAcl, uint dwAceIndex, out IntPtr pAce);
++
++    [DllImport("advapi32.dll", SetLastError = true)]
++    public static extern bool GetAclInformation(IntPtr pAcl, ref ACL_SIZE_INFORMATION pAclInformation, uint nAclInformationLength, int dwAclInformationClass);
++
++    [StructLayout(LayoutKind.Sequential)]
++    public struct ACL_SIZE_INFORMATION
++    {
++        public uint AceCount;
++        public uint AclBytesInUse;
++        public uint AclBytesFree;
++    }
++
++    public class P36AceInfo
++    {
++        public string Sid;
++        public int AceType;
++        public int AccessMask;
++        public int AceFlags;
++        public bool IsInherited;
++    }
++
++    public class P36ObjectSecurityResult
++    {
++        public bool Ok;
++        public string ErrorCode;
++        public string OwnerSid;
++        public bool DaclProtected;
++        public P36AceInfo[] Aces;
++        public string FinalPath;
++    }
++
++    public class P36FileReadResult
++    {
++        public bool Ok;
++        public string ErrorCode;
++        public string OwnerSid;
++        public bool DaclProtected;
++        public P36AceInfo[] Aces;
++        public string FinalPath;
++        public byte[] Data;
++    }
++
++    private const uint P36_GENERIC_READ = 0x80000000;
++    private const uint P36_FILE_READ_DATA = 0x0001;
++    private const uint P36_FILE_READ_ATTRIBUTES = 0x0080;
++    private const uint P36_READ_CONTROL = 0x00020000;
++    private const uint P36_SYNCHRONIZE = 0x00100000;
++    private const uint P36_FILE_SHARE_READ = 0x00000001;
++    private const uint P36_FILE_SHARE_WRITE = 0x00000002;
++    private const uint P36_FILE_SHARE_DELETE = 0x00000004;
++    private const uint P36_OPEN_EXISTING = 3;
++    private const uint P36_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
++    private const uint P36_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
++    private const uint P36_FILE_ATTRIBUTE_REPARSE_POINT = 0x0400;
++    private const uint P36_FILE_ATTRIBUTE_DIRECTORY = 0x10;
++    private const uint P36_DRIVE_FIXED = 3;
++
++    private static string P36NormalizeLocalPath(string path, out string fullPath)
++    {
++        fullPath = null;
++        if (string.IsNullOrEmpty(path)) return "invalid_path";
++        string p = path.Replace('/', '\\');
++        if (p.StartsWith("\\\\")) return "disallowed_path";
++        string[] segs = p.Split('\\');
++        for (int i = 0; i < segs.Length; i++)
++        {
++            if (segs[i] == "..") return "disallowed_path";
++        }
++        try { fullPath = Path.GetFullPath(path); } catch { return "invalid_path"; }
++        if (fullPath.StartsWith("\\\\") || fullPath.StartsWith("//")) return "disallowed_path";
++        if (fullPath.Length < 3 || fullPath[1] != ':') return "invalid_path";
++        string root = Path.GetPathRoot(fullPath);
++        if (string.IsNullOrEmpty(root)) return "invalid_path";
++        if (GetDriveTypeW(root) != P36_DRIVE_FIXED) return "not_local_volume";
++        return null;
++    }
++
++    private static string P36GetFinalPath(IntPtr h)
++    {
++        StringBuilder sb = new StringBuilder(1024);
++        uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
++        if (n == 0) return null;
++        if (n >= sb.Capacity)
++        {
++            sb = new StringBuilder((int)n + 1);
++            n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
++            if (n == 0) return null;
++        }
++        return sb.ToString();
++    }
++
++    private static bool P36PathsEqual(string a, string b)
++    {
++        if (a == null || b == null) return false;
++        string na = a.TrimEnd('\\');
++        string nb = b.TrimEnd('\\');
++        return string.Equals(na, nb, StringComparison.OrdinalIgnoreCase);
++    }
++
++    private static string P36OpenValidated(string fullPath, bool isDirectory, uint shareMode, uint extraAccess,
++        out IntPtr handle, out string finalPath)
++    {
++        handle = IntPtr.Zero;
++        finalPath = null;
++        uint access = P36_READ_CONTROL | P36_FILE_READ_ATTRIBUTES | P36_SYNCHRONIZE | extraAccess;
++        uint flags = P36_FILE_FLAG_OPEN_REPARSE_POINT;
++        if (isDirectory) flags |= P36_FILE_FLAG_BACKUP_SEMANTICS;
++        IntPtr h = CreateFileW(fullPath, access, shareMode, IntPtr.Zero, P36_OPEN_EXISTING, flags, IntPtr.Zero);
++        if (h == new IntPtr(-1))
++        {
++            int le = Marshal.GetLastWin32Error();
++            if (le == 2 || le == 3) return "not_found";
++            if (le == 5) return "access_denied";
++            return "open_failed";
++        }
++        BY_HANDLE_FILE_INFORMATION info;
++        if (!GetFileInformationByHandle(h, out info))
++        {
++            CloseHandle(h);
++            return "info_failed";
++        }
++        if ((info.dwFileAttributes & P36_FILE_ATTRIBUTE_REPARSE_POINT) != 0)
++        {
++            CloseHandle(h);
++            return "reparse_point";
++        }
++        bool attrDir = (info.dwFileAttributes & P36_FILE_ATTRIBUTE_DIRECTORY) != 0;
++        if (isDirectory && !attrDir) { CloseHandle(h); return "not_directory"; }
++        if (!isDirectory && attrDir) { CloseHandle(h); return "is_directory"; }
++        string fp = P36GetFinalPath(h);
++        if (fp == null) { CloseHandle(h); return "final_path_failed"; }
++        string expected = "\\\\?\\" + fullPath;
++        if (!P36PathsEqual(fp, expected)) { CloseHandle(h); return "final_path_mismatch"; }
++        finalPath = fp;
++        handle = h;
++        return null;
++    }
++
++    private static void P36CloseAll(List<IntPtr> handles)
++    {
++        for (int i = 0; i < handles.Count; i++)
++        {
++            if (handles[i] != IntPtr.Zero) CloseHandle(handles[i]);
++        }
++    }
++
++    private static string P36OpenAncestorsAndTarget(string fullPath, bool targetIsDirectory, uint targetExtraAccess,
++        out IntPtr targetHandle, out string finalPath, out List<IntPtr> heldHandles)
++    {
++        targetHandle = IntPtr.Zero;
++        finalPath = null;
++        heldHandles = new List<IntPtr>();
++        List<string> dirs = new List<string>();
++        string parent = Path.GetDirectoryName(fullPath);
++        while (!string.IsNullOrEmpty(parent))
++        {
++            dirs.Insert(0, parent);
++            string next = Path.GetDirectoryName(parent);
++            if (next == parent) break;
++            parent = next;
++        }
++        for (int i = 0; i < dirs.Count; i++)
++        {
++            bool isImmediateParent = (i == dirs.Count - 1);
++            uint share = isImmediateParent ? P36_FILE_SHARE_READ : (P36_FILE_SHARE_READ | P36_FILE_SHARE_WRITE | P36_FILE_SHARE_DELETE);
++            IntPtr h;
++            string fp;
++            string e = P36OpenValidated(dirs[i], true, share, 0, out h, out fp);
++            if (e != null)
++            {
++                P36CloseAll(heldHandles);
++                heldHandles.Clear();
++                return (isImmediateParent ? "parent_" : "ancestor_") + e;
++            }
++            if (isImmediateParent) heldHandles.Add(h);
++            else CloseHandle(h);
++        }
++        IntPtr th;
++        string tfp;
++        string te = P36OpenValidated(fullPath, targetIsDirectory, P36_FILE_SHARE_READ, targetExtraAccess, out th, out tfp);
++        if (te != null)
++        {
++            P36CloseAll(heldHandles);
++            heldHandles.Clear();
++            return te;
++        }
++        targetHandle = th;
++        finalPath = tfp;
++        return null;
++    }
++
++    private static string P36FillSecurity(IntPtr h, out string ownerSid, out bool daclProtected, out P36AceInfo[] aces)
++    {
++        ownerSid = null;
++        daclProtected = false;
++        aces = null;
++        IntPtr pOwner, pGroup, pDacl, pSacl, pSec;
++        uint rc = GetSecurityInfo(h, 1, 0x1 | 0x4, out pOwner, out pGroup, out pDacl, out pSacl, out pSec);
++        if (rc != 0) return "security_query_failed";
++        try
++        {
++            if (pOwner != IntPtr.Zero) ownerSid = SidToString(pOwner);
++            if (pDacl == IntPtr.Zero) return "no_dacl";
++            ushort control;
++            uint rev;
++            if (!GetSecurityDescriptorControl(pSec, out control, out rev)) return "security_control_failed";
++            daclProtected = (control & 0x1000) != 0;
++            ACL_SIZE_INFORMATION sizeInfo = new ACL_SIZE_INFORMATION();
++            if (!GetAclInformation(pDacl, ref sizeInfo, (uint)Marshal.SizeOf(typeof(ACL_SIZE_INFORMATION)), 2)) return "acl_info_failed";
++            uint count = sizeInfo.AceCount;
++            List<P36AceInfo> list = new List<P36AceInfo>();
++            for (uint i = 0; i < count; i++)
++            {
++                IntPtr pAce;
++                if (!GetAce(pDacl, i, out pAce)) return "get_ace_failed";
++                byte aceType = Marshal.ReadByte(pAce, 0);
++                byte aceFlags = Marshal.ReadByte(pAce, 1);
++                ushort aceSize = (ushort)Marshal.ReadInt16(pAce, 2);
++                int mask = Marshal.ReadInt32(pAce, 4);
++                P36AceInfo info = new P36AceInfo();
++                info.AceType = (int)aceType;
++                info.AceFlags = (int)aceFlags;
++                info.IsInherited = (aceFlags & 0x10) != 0;
++                info.AccessMask = mask;
++                if (aceType == 0 || aceType == 1)
++                {
++                    if (aceSize < 8) return "invalid_ace";
++                    IntPtr sidPtr = new IntPtr(pAce.ToInt64() + 8);
++                    if (!IsValidSidInBuffer(pAce, (int)aceSize, sidPtr)) return "invalid_ace_sid";
++                    info.Sid = SidToString(sidPtr);
++                }
++                list.Add(info);
++            }
++            aces = list.ToArray();
++            return null;
++        }
++        finally
++        {
++            if (pSec != IntPtr.Zero) LocalFree(pSec);
++        }
++    }
++
++    public static P36ObjectSecurityResult GetObjectSecurity(string path, bool isDirectory)
++    {
++        P36ObjectSecurityResult r = new P36ObjectSecurityResult();
++        string full;
++        string perr = P36NormalizeLocalPath(path, out full);
++        if (perr != null) { r.Ok = false; r.ErrorCode = perr; return r; }
++        IntPtr target;
++        string fp;
++        List<IntPtr> held;
++        string e = P36OpenAncestorsAndTarget(full, isDirectory, 0, out target, out fp, out held);
++        if (e != null) { r.Ok = false; r.ErrorCode = e; return r; }
++        try
++        {
++            string ownerSid;
++            bool daclProtected;
++            P36AceInfo[] aces;
++            string se = P36FillSecurity(target, out ownerSid, out daclProtected, out aces);
++            if (se != null) { r.Ok = false; r.ErrorCode = se; return r; }
++            r.Ok = true;
++            r.ErrorCode = "OK";
++            r.OwnerSid = ownerSid;
++            r.DaclProtected = daclProtected;
++            r.Aces = aces;
++            r.FinalPath = fp;
++            return r;
++        }
++        finally
++        {
++            CloseHandle(target);
++            P36CloseAll(held);
++        }
++    }
++
++    public static P36FileReadResult SecureReadFile(string path)
++    {
++        P36FileReadResult r = new P36FileReadResult();
++        string full;
++        string perr = P36NormalizeLocalPath(path, out full);
++        if (perr != null) { r.Ok = false; r.ErrorCode = perr; return r; }
++        IntPtr target;
++        string fp;
++        List<IntPtr> held;
++        string e = P36OpenAncestorsAndTarget(full, false, P36_FILE_READ_DATA, out target, out fp, out held);
++        if (e != null)
++        {
++            // On access denial, try a minimal-access open to retrieve security
++            // information so the policy evaluator can report a precise reason.
++            if (e == "access_denied" || e == "parent_access_denied" || e == "ancestor_access_denied")
++            {
++                // Read security information with READ_CONTROL only. The owner
++                // has an implicit READ_CONTROL right even without an explicit
++                // ACE, so the policy evaluator can report a precise reason.
++                IntPtr mh = CreateFileW(full, P36_READ_CONTROL, P36_FILE_SHARE_READ, IntPtr.Zero,
++                    P36_OPEN_EXISTING, P36_FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
++                if (mh != new IntPtr(-1))
++                {
++                    try
++                    {
++                        string ownerSid2;
++                        bool daclProtected2;
++                        P36AceInfo[] aces2;
++                        string se2 = P36FillSecurity(mh, out ownerSid2, out daclProtected2, out aces2);
++                        if (se2 == null)
++                        {
++                            r.OwnerSid = ownerSid2;
++                            r.DaclProtected = daclProtected2;
++                            r.Aces = aces2;
++                        }
++                    }
++                    finally { CloseHandle(mh); }
++                }
++            }
++            r.Ok = false;
++            r.ErrorCode = e;
++            return r;
++        }
++        try
++        {
++            string ownerSid;
++            bool daclProtected;
++            P36AceInfo[] aces;
++            string se = P36FillSecurity(target, out ownerSid, out daclProtected, out aces);
++            if (se != null) { r.Ok = false; r.ErrorCode = se; return r; }
++            MemoryStream ms = new MemoryStream();
++            byte[] buf = new byte[65536];
++            while (true)
++            {
++                uint read;
++                if (!ReadFile(target, buf, (uint)buf.Length, out read, IntPtr.Zero))
++                {
++                    r.Ok = false;
++                    r.ErrorCode = "read_failed";
++                    return r;
++                }
++                if (read == 0) break;
++                ms.Write(buf, 0, (int)read);
++            }
++            r.Ok = true;
++            r.ErrorCode = "OK";
++            r.OwnerSid = ownerSid;
++            r.DaclProtected = daclProtected;
++            r.Aces = aces;
++            r.FinalPath = fp;
++            r.Data = ms.ToArray();
++            return r;
++        }
++        finally
++        {
++            CloseHandle(target);
++            P36CloseAll(held);
++        }
++    }
+ }
+diff --git a/review-artifacts/phase36-build-v1/launcher.ps1 b/review-artifacts/phase36-build-v1/launcher.ps1
+index 65ee7f1..1a611ad 100644
+--- a/review-artifacts/phase36-build-v1/launcher.ps1
++++ b/review-artifacts/phase36-build-v1/launcher.ps1
+@@ -19,10 +19,10 @@ param(
+ $ErrorActionPreference = 'Stop'
+ 
+ # ---- Embedded expected hash ----
+-$expectedHash = "492343c3f75e79987f8d0dbec792bbd6597178c5b133e399c10212b4b0e21eb0"
++$expectedHash = "918e13945f45056b72e116c24d283d744d23250591802a12c6c8b71b3a1cc066"
+ 
+ # ---- Embedded compressed payload (base64) ----
+-$payloadBase64 = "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"
++$payloadBase64 = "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"
+ 
+ # ---- Integrity guard ----
+ try {
+diff --git a/review-artifacts/phase36-build-v1/parent-source.ps1 b/review-artifacts/phase36-build-v1/parent-source.ps1
+index 036dba6..c0f8b68 100644
+--- a/review-artifacts/phase36-build-v1/parent-source.ps1
++++ b/review-artifacts/phase36-build-v1/parent-source.ps1
+@@ -7,7 +7,11 @@ param(
+     [string]$LauncherPath = '',
+     [string]$PackageManifestJson = '',
+     [string]$PackageSharedParserSource = '',
+-    [string]$PackageInteropSource = ''
++    [string]$PackageInteropSource = '',
++    # Test-only dependency injection at the internal script boundary. The
++    # production launcher never passes this value; it cannot be supplied by
++    # environment variable, command line, or configuration.
++    [hashtable]$TestConfigArgs = $null
+ )
+ 
+ $ErrorActionPreference = 'Stop'
+@@ -40,9 +44,6 @@ $BAND_COUNTS = @{
+ # Canonical manifest digest
+ $EXPECTED_MANIFEST_HASH = '94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17'
+ 
+-# Codex capability SIDs from private configuration
+-$CODEX_SIDS = @($privateConfig.expectedCapabilitySids)
+-
+ # ---- Embedded interop source (canonical copy of interop.cs) ----
+ $interopSource = @'
+ using System;
+@@ -176,7 +177,7 @@ function Test-CallerPreflight {
+             $ok = [P36Interop]::GetTokenInformation($tokHandle, 18, $buf, 4, [ref]$ret)
+             if (-not $ok -or $ret -lt 4) { $result.Ok = $false; $result.Reason = 'elevation_type_query_failed'; return $result }
+             $elevType = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf,0)
+-            if ($elevType -ne 2) { $result.Ok = $false; $result.Reason = "elevation_type_$elevType"; return $result }
++            if ($elevType -ne 2) { $result.Ok = $false; $result.Reason = 'elevation_type_not_full'; return $result }
+         } finally { [System.Runtime.InteropServices.Marshal]::FreeHGlobal($buf) }
+ 
+         # Integrity level
+@@ -255,12 +256,24 @@ return $result
+ }
+ 
+ # ---- Load and validate private configuration (before any native operation) ----
+-$privateConfig = Get-PrivateConfig
++$configLoadArgs = @{}
++if ($null -ne $TestConfigArgs) { $configLoadArgs = $TestConfigArgs }
++try {
++    $privateConfig = Get-PrivateConfig @configLoadArgs
++} catch {
++    $privateConfig = $null
++    if ([string]::IsNullOrEmpty($script:P36_CONFIG_REASON) -or $script:P36_CONFIG_REASON -eq 'OK') {
++        $script:P36_CONFIG_REASON = 'config_security_error'
++    }
++}
+ if ($null -eq $privateConfig) {
+     Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=$script:P36_CONFIG_REASON"
+     exit 1
+ }
+ 
++# Configuration-derived capability SIDs (consumed only after validation).
++$CODEX_SIDS = @($privateConfig.expectedCapabilitySids)
++
+ # ---- Main parent flow ----
+ Write-Output 'P36_PARENT_PREFLIGHT|status=START'
+ 
+@@ -304,11 +317,11 @@ foreach ($r in $manifest) {
+         exit 1
+     }
+     if ($r.openErr -ne 5) {
+-        Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=bad_openerr_$($r.pid)"
++        Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=bad_openerr'
+         exit 1
+     }
+     if ($APPROVED_BANDS -notcontains $r.band) {
+-        Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=bad_band_$($r.pid)"
++        Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=bad_band'
+         exit 1
+     }
+ }
+@@ -323,7 +336,7 @@ foreach ($b in $APPROVED_BANDS) {
+ # Exclusions
+ $excluded = @(4,1128,1312,1364,1388,4716,4900,5644,7996,8976,14752,14848)
+ foreach ($e in $excluded) {
+-    if ($pids -contains $e) { Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=excluded_pid_$e"; exit 1 }
++    if ($pids -contains $e) { Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=excluded_pid_present'; exit 1 }
+ }
+ if ($pids -contains 0) { Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=pid_0_present'; exit 1 }
+ 
+@@ -337,7 +350,8 @@ if ($computedHash -ne $EXPECTED_MANIFEST_HASH) {
+ # Capability SID inventory
+ $capSids = Get-CapabilitySidInventory -Path $privateConfig.capabilityInventoryPath -ExpectedRawHash $privateConfig.expectedRawInventoryHash -ExpectedSortedHash $privateConfig.expectedSortedInventoryHash
+ if ($null -eq $capSids) {
+-    Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=cap_sid_inventory_invalid'
++    $invReason = if ($script:P36_INVENTORY_REASON -and $script:P36_INVENTORY_REASON -ne 'OK') { $script:P36_INVENTORY_REASON } else { 'cap_sid_inventory_invalid' }
++    Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=$invReason"
+     exit 1
+ }
+ $capSidJson = $capSids | ConvertTo-Json -Compress
+@@ -537,7 +551,7 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
+             $parsedObjects += $obj
+         } catch {
+             $parseOk = $false
+-            $parseErrors += "invalid_json: $_"
++            $parseErrors += 'invalid_json'
+         }
+     }
+ 
+@@ -595,10 +609,10 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
+         $batchValid = $false; $validationReasons += 'duplicate_pid_in_batch'
+     }
+     foreach ($ep in $batchExpectedPids) {
+-        if ($batchPidsSeen -notcontains $ep) { $batchValid = $false; $validationReasons += "missing_pid_$ep" }
++        if ($batchPidsSeen -notcontains $ep) { $batchValid = $false; $validationReasons += 'missing_pid' }
+     }
+     foreach ($sp in $batchPidsSeen) {
+-        if ($batchExpectedPids -notcontains $sp) { $batchValid = $false; $validationReasons += "unexpected_pid_$sp" }
++        if ($batchExpectedPids -notcontains $sp) { $batchValid = $false; $validationReasons += 'unexpected_pid' }
+     }
+ 
+     # Validate each record: only COMPLETE records with all required fields are accepted.
+@@ -606,25 +620,25 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
+         if (-not $rec.Contains('batch') -or -not $rec.Contains('pid') -or -not $rec.Contains('status')) {
+             $batchValid = $false; $validationReasons += "missing_required_field"; continue
+         }
+-        if ($rec['batch'] -ne $batchNum) { $batchValid = $false; $validationReasons += "wrong_batch_$($rec['pid'])" }
++        if ($rec['batch'] -ne $batchNum) { $batchValid = $false; $validationReasons += 'wrong_batch' }
+         $manEntry = $manifest | Where-Object { $_.pid -eq [int]$rec['pid'] } | Select-Object -First 1
+-        if ($null -eq $manEntry) { $batchValid = $false; $validationReasons += "no_manifest_entry_$($rec['pid'])"; continue }
+-        if ($rec['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += "non_complete_status_$($rec['pid'])_$($rec['status'])"; continue }
++        if ($null -eq $manEntry) { $batchValid = $false; $validationReasons += 'no_manifest_entry'; continue }
++        if ($rec['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += 'non_complete_status'; continue }
+         foreach ($field in @('image','protection','protectionOk','tokenUser','tokenGroups','tokenRestricted','restrictedMatches','codexMatches')) {
+-            if (-not $rec.Contains($field)) { $batchValid = $false; $validationReasons += "missing_field_${field}_$($rec['pid'])" }
++            if (-not $rec.Contains($field)) { $batchValid = $false; $validationReasons += "missing_field_$field" }
+         }
+-        if ($rec['image'] -ne $manEntry.imageLeaf) { $batchValid = $false; $validationReasons += "image_mismatch_$($rec['pid'])" }
+-        if ($rec['protectionOk'] -ne $true -and $rec['protectionOk'] -ne 'True') { $batchValid = $false; $validationReasons += "protection_query_failed_$($rec['pid'])" }
+-        if ($rec['tokenUser'] -eq '' -or $null -eq $rec['tokenUser']) { $batchValid = $false; $validationReasons += "incomplete_token_$($rec['pid'])" }
++        if ($rec['image'] -ne $manEntry.imageLeaf) { $batchValid = $false; $validationReasons += 'image_mismatch' }
++        if ($rec['protectionOk'] -ne $true -and $rec['protectionOk'] -ne 'True') { $batchValid = $false; $validationReasons += 'protection_query_failed' }
++        if ($rec['tokenUser'] -eq '' -or $null -eq $rec['tokenUser']) { $batchValid = $false; $validationReasons += 'incomplete_token' }
+         # Check match counts are exactly numeric zero
+-        if ($rec['restrictedMatches'] -ne 0) { $batchValid = $false; $validationReasons += "nonzero_restricted_matches_$($rec['pid'])" }
+-        if ($rec['codexMatches'] -ne 0) { $batchValid = $false; $validationReasons += "nonzero_codex_matches_$($rec['pid'])" }
++        if ($rec['restrictedMatches'] -ne 0) { $batchValid = $false; $validationReasons += 'nonzero_restricted_matches' }
++        if ($rec['codexMatches'] -ne 0) { $batchValid = $false; $validationReasons += 'nonzero_codex_matches' }
+     }
+     # Every expected PID must have exactly one COMPLETE record.
+     foreach ($ep in $batchExpectedPids) {
+         $matching = @($batchRecords | Where-Object { [int]$_.pid -eq $ep })
+-        if ($matching.Count -ne 1) { $batchValid = $false; $validationReasons += "record_cardinality_$ep" }
+-        elseif ($matching[0]['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += "non_complete_$ep" }
++        if ($matching.Count -ne 1) { $batchValid = $false; $validationReasons += 'record_cardinality' }
++        elseif ($matching[0]['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += 'non_complete' }
+     }
+ 
+     # Summary validation
+@@ -656,7 +670,7 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
+     # Accumulate records (as parsed dicts)
+     $allBatchRecords += $batchRecords
+ 
+-    Write-Output "PARENT_BATCH_COMPLETE|batch=$batchNum|records=$($recordLines.Count)|valid=True"
++    Write-Output "PARENT_BATCH_COMPLETE|batch=$batchNum|records=$($batchRecords.Count)|valid=True"
+ }
+ 
+ # ---- Final reconciliation across all six batches ----
+@@ -671,13 +685,13 @@ if (($allPidsSeen | Select-Object -Unique).Count -ne $EXPECTED_RECORD_COUNT) {
+ }
+ foreach ($ep in $allExpectedPids) {
+     if ($allPidsSeen -notcontains $ep) {
+-        Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|reason=missing_pid_$ep"
++        Write-Output 'P36_PARENT_COMPLETION|status=INCOMPLETE|reason=missing_pid'
+         exit 1
+     }
+ }
+ foreach ($sp in $allPidsSeen) {
+     if ($allExpectedPids -notcontains $sp) {
+-        Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|reason=unexpected_pid_$sp"
++        Write-Output 'P36_PARENT_COMPLETION|status=INCOMPLETE|reason=unexpected_pid'
+         exit 1
+     }
+ }
+diff --git a/review-artifacts/phase36-build-v1/shared-capability-parser.ps1 b/review-artifacts/phase36-build-v1/shared-capability-parser.ps1
+index 2ff3c31..5d4d34b 100644
+--- a/review-artifacts/phase36-build-v1/shared-capability-parser.ps1
++++ b/review-artifacts/phase36-build-v1/shared-capability-parser.ps1
+@@ -2,9 +2,44 @@
+ # Shared authoritative parser for the Codex capability SID inventory.
+ # This component is part of the authenticated launcher package.
+ #
+-# Gate 2: Host-specific values moved to a signed local configuration.
+-# The public verification key is NOT embedded yet (production signing authority
+-# unresolved). Runtime fails closed with config_trust_anchor_unconfigured.
++# Gate 2: Host-specific values live in a signed local configuration.
++# The production public verification key is UNCONFIGURED (production signing
++# authority unresolved). Runtime fails closed with config_trust_anchor_unconfigured.
++#
++# ---- Local configuration access policy (corrective candidate) ----
++# Configuration file (production fixed path):
++#   C:\ProgramData\SOCopilot\private-config.json
++# Configuration directory:
++#   C:\ProgramData\SOCopilot
++#
++# On-disk security descriptor policy for the configuration directory, the
++# configuration file, the inventory parent directory, and the inventory file:
++#   - Local fixed volume path only (UNC/network and traversal paths rejected).
++#   - Every path component is opened with FILE_FLAG_OPEN_REPARSE_POINT and
++#     checked for FILE_ATTRIBUTE_REPARSE_POINT; final path must match.
++#   - Object owner must be one of:
++#       * NT AUTHORITY\SYSTEM          (S-1-5-18)
++#       * BUILTIN\Administrators       (S-1-5-32-544)
++#       * the current runtime caller   (elevated administrator per preflight)
++#   - DACL must be present and protected (inheritance disabled); inherited ACEs
++#     and all non-Allow ACEs are rejected.
++#   - Permitted explicit Allow ACEs (one per identity, no duplicates, no other):
++#       * NT AUTHORITY\SYSTEM        FullControl (0x1F01FF)
++#       * BUILTIN\Administrators     FullControl (0x1F01FF)
++#       * runtime caller identity    read-only:
++#           file: Read bits (0x20089) and no bits outside 0x1200A9
++#           dir:  ReadAndExecute bits (0x200A9) and no bits outside 0x1200A9
++#   - No other identities, no Deny ACEs, no unknown ACE types.
++#   - The provisioning authority is either SYSTEM, Administrators, or the
++#     runtime caller identity when provisioned by the elevated administrator.
++#
++# The runtime caller (and therefore same-user processes) can read the
++# configuration. Confidentiality is NOT claimed against the runtime user's own
++# processes. The RSA-SHA256 signature remains the integrity boundary against
++# tampering by parties without the private signing key; ACLs are an additional
++# local access-control boundary, not a substitute for signature verification.
++# No ACL-only production fallback exists: production has no trust anchor and
++# fails closed.
+ 
+ # ---- Production public verification key (trust anchor) ----
+ # UNCONFIGURED: production signing authority has not been established.
+@@ -46,11 +81,148 @@ $script:P36_SID_REGEX = '^S-\d+-\d+(-\d+)+$'
+ # ---- Hex regex (64 hex chars) ----
+ $script:P36_HEX64_REGEX = '^[0-9a-fA-F]{64}$'
+ 
++# ---- ACL policy constants ----
++$script:P36_SYSTEM_SID = 'S-1-5-18'
++$script:P36_ADMINS_SID = 'S-1-5-32-544'
++$script:P36_FULL_CONTROL_MASK = 0x1F01FF
++$script:P36_READ_ALLOWED_MASK = 0x1200A9
++$script:P36_FILE_REQUIRED_READ_MASK = 0x20089
++$script:P36_DIR_REQUIRED_READ_MASK = 0x200A9
++
++$script:P36_CONFIG_REASON = 'OK'
++$script:P36_INVENTORY_REASON = 'OK'
++
++# ---- Runtime identity SID ----
++function Get-P36RuntimeSid {
++    try {
++        return [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
++    } catch {
++        return $null
++    }
++}
++
++# ---- Map interop security error code to a stable reason code ----
++function ConvertTo-P36SecurityReason {
++    param(
++        [string]$ErrorCode,
++        [string]$ReasonPrefix
++    )
++    if ($null -eq $ErrorCode -or $ErrorCode -eq 'OK') { return $null }
++    if ($ErrorCode -like '*reparse_point*') { return "${ReasonPrefix}_reparse_point" }
++    if ($ErrorCode -like '*not_found*') { return "${ReasonPrefix}_path_not_found" }
++    if ($ErrorCode -like '*final_path_mismatch*') { return "${ReasonPrefix}_final_path_mismatch" }
++    if ($ErrorCode -like '*disallowed_path*' -or $ErrorCode -like '*invalid_path*') { return "${ReasonPrefix}_disallowed_path" }
++    if ($ErrorCode -like '*not_local_volume*') { return "${ReasonPrefix}_not_local_volume" }
++    if ($ErrorCode -like '*no_dacl*') { return "${ReasonPrefix}_acl_missing" }
++    if ($ErrorCode -like '*read_failed*') { return "${ReasonPrefix}_read_failed" }
++    if ($ErrorCode -like '*access_denied*') { return "${ReasonPrefix}_open_failed" }
++    return "${ReasonPrefix}_security_error"
++}
++
++# ---- Evaluate the security descriptor policy against a result object ----
++# Returns $null when the policy passes, or a stable reason code on failure.
++function Test-P36ObjectSecurityPolicy {
++    param(
++        [Parameter(Mandatory = $true)]$SecurityResult,
++        [Parameter(Mandatory = $true)][bool]$IsDirectory,
++        [Parameter(Mandatory = $true)][string]$RuntimeSid,
++        [string]$ReasonPrefix = 'config'
++    )
++
++    if ($null -eq $SecurityResult) {
++        return "${ReasonPrefix}_security_error"
++    }
++    if (-not $SecurityResult.Ok -and $null -eq $SecurityResult.Aces) {
++        return "${ReasonPrefix}_security_error"
++    }
++    if ($null -eq $SecurityResult.Aces) {
++        return "${ReasonPrefix}_acl_missing"
++    }
++    if (-not $SecurityResult.DaclProtected) {
++        return "${ReasonPrefix}_acl_not_protected"
++    }
++    $owner = $SecurityResult.OwnerSid
++    if ([string]::IsNullOrEmpty($owner)) {
++        return "${ReasonPrefix}_owner_missing"
++    }
++    $allowedOwners = @($script:P36_SYSTEM_SID, $script:P36_ADMINS_SID, $RuntimeSid) | Select-Object -Unique
++    if ($allowedOwners -notcontains $owner) {
++        return "${ReasonPrefix}_owner_not_allowed"
++    }
++
++    $allowedIds = @($script:P36_SYSTEM_SID, $script:P36_ADMINS_SID, $RuntimeSid) | Select-Object -Unique
++    $seen = @{}
++    foreach ($ace in @($SecurityResult.Aces)) {
++        if ($null -eq $ace) { return "${ReasonPrefix}_acl_invalid_entry" }
++        if ($ace.IsInherited) {
++            return "${ReasonPrefix}_acl_inherited_entry"
++        }
++        if ($ace.AceType -ne 0) {
++            return "${ReasonPrefix}_acl_unsupported_ace"
++        }
++        $sid = $ace.Sid
++        if ([string]::IsNullOrEmpty($sid)) {
++            return "${ReasonPrefix}_acl_invalid_entry"
++        }
++        if ($allowedIds -notcontains $sid) {
++            return "${ReasonPrefix}_acl_unexpected_identity"
++        }
++        if ($seen.ContainsKey($sid)) {
++            return "${ReasonPrefix}_acl_duplicate_identity"
++        }
++        $seen[$sid] = $true
++        $mask = [int]$ace.AccessMask
++        if ($sid -eq $script:P36_SYSTEM_SID -or $sid -eq $script:P36_ADMINS_SID) {
++            if (($mask -band $script:P36_FULL_CONTROL_MASK) -ne $script:P36_FULL_CONTROL_MASK) {
++                return "${ReasonPrefix}_acl_admin_rights_insufficient"
++            }
++        } else {
++            if (($mask -band (-bnot $script:P36_READ_ALLOWED_MASK)) -ne 0) {
++                return "${ReasonPrefix}_acl_runtime_rights_excessive"
++            }
++            $required = if ($IsDirectory) { $script:P36_DIR_REQUIRED_READ_MASK } else { $script:P36_FILE_REQUIRED_READ_MASK }
++            if (($mask -band $required) -ne $required) {
++                return "${ReasonPrefix}_acl_runtime_rights_missing"
++            }
++        }
++    }
++    foreach ($need in $allowedIds) {
++        if (-not $seen.ContainsKey($need)) {
++            if ($need -eq $script:P36_SYSTEM_SID) { return "${ReasonPrefix}_acl_missing_system" }
++            if ($need -eq $script:P36_ADMINS_SID) { return "${ReasonPrefix}_acl_missing_admin" }
++            return "${ReasonPrefix}_acl_missing_runtime"
++        }
++    }
++    return $null
++}
++
++# ---- Validate path + ACL policy for one filesystem object ----
++# Uses handle-based validation in P36Interop.GetObjectSecurity.
++function Test-P36PathObject {
++    param(
++        [Parameter(Mandatory = $true)][string]$Path,
++        [Parameter(Mandatory = $true)][bool]$IsDirectory,
++        [Parameter(Mandatory = $true)][string]$RuntimeSid,
++        [string]$ReasonPrefix = 'config'
++    )
++    try {
++        $res = [P36Interop]::GetObjectSecurity($Path, $IsDirectory)
++    } catch {
++        return "${ReasonPrefix}_security_error"
++    }
++    if ($null -eq $res) { return "${ReasonPrefix}_security_error" }
++    if (-not $res.Ok) {
++        return (ConvertTo-P36SecurityReason -ErrorCode $res.ErrorCode -ReasonPrefix $ReasonPrefix)
++    }
++    return (Test-P36ObjectSecurityPolicy -SecurityResult $res -IsDirectory $IsDirectory -RuntimeSid $RuntimeSid -ReasonPrefix $ReasonPrefix)
++}
++
+ # ---- Load and validate private configuration ----
+ function Get-PrivateConfig {
+     param(
+         [System.Security.Cryptography.RSA]$TestPublicKey = $null,
+-        [switch]$TestMode
++        [switch]$TestMode,
++        [string]$TestConfigPath = ''
+     )
+ 
+     $script:P36_CONFIG_REASON = 'OK'
+@@ -65,47 +237,81 @@ function Get-PrivateConfig {
+         return $null
+     }
+ 
++    # Production runtime uses only the fixed path. TestMode may inject a path
++    # at this internal function boundary; no environment or CLI override exists.
+     $configPath = $script:P36_CONFIG_PATH
++    if ($TestMode -and -not [string]::IsNullOrEmpty($TestConfigPath)) {
++        $configPath = $TestConfigPath
++        $configDir = Split-Path -Parent $configPath
++    } else {
++        $configDir = Split-Path -Parent $script:P36_CONFIG_PATH
++    }
++    if ([string]::IsNullOrEmpty($configDir)) {
++        $script:P36_CONFIG_REASON = 'config_disallowed_path'
++        return $null
++    }
+ 
+-    if (-not (Test-Path -LiteralPath $configPath)) {
+-        $script:P36_CONFIG_REASON = 'config_missing'
++    $runtimeSid = Get-P36RuntimeSid
++    if ([string]::IsNullOrEmpty($runtimeSid)) {
++        $script:P36_CONFIG_REASON = 'config_security_error'
+         return $null
+     }
+ 
++    # Validate the configuration directory before opening the file.
++    $dirReason = Test-P36PathObject -Path $configDir -IsDirectory $true -RuntimeSid $runtimeSid -ReasonPrefix 'config'
++    if ($dirReason) {
++        $script:P36_CONFIG_REASON = $dirReason
++        return $null
++    }
++
++    # Open, validate, and read the configuration file through one handle.
+     try {
+-        $rawBytes = [System.IO.File]::ReadAllBytes($configPath)
++        $fileRes = [P36Interop]::SecureReadFile($configPath)
+     } catch {
+-        $script:P36_CONFIG_REASON = 'config_unreadable'
++        $script:P36_CONFIG_REASON = 'config_security_error'
++        return $null
++    }
++    if ($null -eq $fileRes) {
++        $script:P36_CONFIG_REASON = 'config_security_error'
++        return $null
++    }
++    if (-not $fileRes.Ok) {
++        $diag = $null
++        if ($null -ne $fileRes.Aces) {
++            $diag = Test-P36ObjectSecurityPolicy -SecurityResult $fileRes -IsDirectory $false -RuntimeSid $runtimeSid -ReasonPrefix 'config'
++        }
++        if ($diag) { $script:P36_CONFIG_REASON = $diag }
++        else { $script:P36_CONFIG_REASON = ConvertTo-P36SecurityReason -ErrorCode $fileRes.ErrorCode -ReasonPrefix 'config' }
++        return $null
++    }
++    $filePolicyReason = Test-P36ObjectSecurityPolicy -SecurityResult $fileRes -IsDirectory $false -RuntimeSid $runtimeSid -ReasonPrefix 'config'
++    if ($filePolicyReason) {
++        $script:P36_CONFIG_REASON = $filePolicyReason
+         return $null
+     }
+ 
++    $rawBytes = $fileRes.Data
++    if ($null -eq $rawBytes) { $rawBytes = @() }
+     if ($rawBytes.Length -eq 0) {
+         $script:P36_CONFIG_REASON = 'config_empty'
+         return $null
+     }
+-
+-    $text = [System.Text.Encoding]::UTF8.GetString($rawBytes)
+-    if ($text.Trim() -eq '') {
+-        $script:P36_CONFIG_REASON = 'config_empty'
++    # Reject UTF-8 BOM explicitly (strict UTF-8 without BOM).
++    if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
++        $script:P36_CONFIG_REASON = 'config_invalid_encoding'
+         return $null
+     }
+-
+     try {
+-        $utf8Bytes = [System.Text.Encoding]::UTF8.GetBytes($text)
+-        if ($utf8Bytes.Length -ne $rawBytes.Length) {
+-            $script:P36_CONFIG_REASON = 'config_invalid_encoding'
+-            return $null
+-        }
+-        for ($i = 0; $i -lt $rawBytes.Length; $i++) {
+-            if ($rawBytes[$i] -ne $utf8Bytes[$i]) {
+-                $script:P36_CONFIG_REASON = 'config_invalid_encoding'
+-                return $null
+-            }
+-        }
++        $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
++        $text = $strictUtf8.GetString($rawBytes)
+     } catch {
+         $script:P36_CONFIG_REASON = 'config_invalid_encoding'
+         return $null
+     }
++    if ($text.Trim() -eq '') {
++        $script:P36_CONFIG_REASON = 'config_empty'
++        return $null
++    }
+ 
+     if (-not (Test-NoDuplicateJsonKeys -JsonStr $text)) {
+         $script:P36_CONFIG_REASON = 'config_duplicate_key'
+@@ -221,26 +427,33 @@ function Get-PrivateConfig {
+         $script:P36_CONFIG_REASON = 'config_wrong_type'
+         return $null
+     }
+-    if ($invPath -match '^\\') {
+-        $script:P36_CONFIG_REASON = 'config_disallowed_path'
+-        return $null
+-    }
+-    if ($invPath -match '\.\.') {
+-        $script:P36_CONFIG_REASON = 'config_disallowed_path'
++    if ($invPath -match '^(\\\\|//)') {
++        $script:P36_CONFIG_REASON = 'config_inventory_disallowed_path'
+         return $null
+     }
+-    if (-not (Test-Path -LiteralPath $invPath)) {
+-        $script:P36_CONFIG_REASON = 'config_path_not_found'
++    if ($invPath -match '(^|[\\/])\.\.([\\/]|$)') {
++        $script:P36_CONFIG_REASON = 'config_inventory_disallowed_path'
+         return $null
+     }
++
++    # Validate the inventory parent directory and inventory file policies.
+     try {
+-        $fileInfo = [System.IO.FileInfo]::new($invPath)
+-        if ($fileInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+-            $script:P36_CONFIG_REASON = 'config_reparse_point'
+-            return $null
+-        }
++        $invParent = Split-Path -Parent $invPath
+     } catch {
+-        $script:P36_CONFIG_REASON = 'config_path_error'
++        $invParent = $null
++    }
++    if ([string]::IsNullOrEmpty($invParent)) {
++        $script:P36_CONFIG_REASON = 'config_inventory_disallowed_path'
++        return $null
++    }
++    $invParentReason = Test-P36PathObject -Path $invParent -IsDirectory $true -RuntimeSid $runtimeSid -ReasonPrefix 'config_inventory'
++    if ($invParentReason) {
++        $script:P36_CONFIG_REASON = $invParentReason
++        return $null
++    }
++    $invFileReason = Test-P36PathObject -Path $invPath -IsDirectory $false -RuntimeSid $runtimeSid -ReasonPrefix 'config_inventory'
++    if ($invFileReason) {
++        $script:P36_CONFIG_REASON = $invFileReason
+         return $null
+     }
+ 
+@@ -379,7 +592,8 @@ function Test-NoDuplicateJsonKeys {
+ }
+ 
+ # ---- Capability SID inventory parser ----
+-# Path and hash constants now come from config, not hardcoded.
++# Path and hashes come from verified configuration. The file is read through
++# the same handle-based validation used for the configuration file.
+ function Get-CapabilitySidInventory {
+     param(
+         [string]$Path,
+@@ -387,57 +601,107 @@ function Get-CapabilitySidInventory {
+         [string]$ExpectedSortedHash
+     )
+ 
+-    if (-not $Path) { return $null }
+-    if (-not (Test-Path -LiteralPath $Path)) { return $null }
++    $script:P36_INVENTORY_REASON = 'OK'
++    if ([string]::IsNullOrEmpty($Path)) {
++        $script:P36_INVENTORY_REASON = 'inventory_disallowed_path'
++        return $null
++    }
++    $runtimeSid = Get-P36RuntimeSid
++    if ([string]::IsNullOrEmpty($runtimeSid)) {
++        $script:P36_INVENTORY_REASON = 'inventory_security_error'
++        return $null
++    }
++    try {
++        $parent = Split-Path -Parent $Path
++    } catch {
++        $parent = $null
++    }
++    if ([string]::IsNullOrEmpty($parent)) {
++        $script:P36_INVENTORY_REASON = 'inventory_disallowed_path'
++        return $null
++    }
++    $parentReason = Test-P36PathObject -Path $parent -IsDirectory $true -RuntimeSid $runtimeSid -ReasonPrefix 'inventory'
++    if ($parentReason) {
++        $script:P36_INVENTORY_REASON = $parentReason
++        return $null
++    }
++    try {
++        $fileRes = [P36Interop]::SecureReadFile($Path)
++    } catch {
++        $script:P36_INVENTORY_REASON = 'inventory_security_error'
++        return $null
++    }
++    if ($null -eq $fileRes) {
++        $script:P36_INVENTORY_REASON = 'inventory_security_error'
++        return $null
++    }
++    if (-not $fileRes.Ok) {
++        $diag = $null
++        if ($null -ne $fileRes.Aces) {
++            $diag = Test-P36ObjectSecurityPolicy -SecurityResult $fileRes -IsDirectory $false -RuntimeSid $runtimeSid -ReasonPrefix 'inventory'
++        }
++        if ($diag) { $script:P36_INVENTORY_REASON = $diag }
++        else { $script:P36_INVENTORY_REASON = ConvertTo-P36SecurityReason -ErrorCode $fileRes.ErrorCode -ReasonPrefix 'inventory' }
++        return $null
++    }
++    $policyReason = Test-P36ObjectSecurityPolicy -SecurityResult $fileRes -IsDirectory $false -RuntimeSid $runtimeSid -ReasonPrefix 'inventory'
++    if ($policyReason) {
++        $script:P36_INVENTORY_REASON = $policyReason
++        return $null
++    }
+ 
+-    $rawBytes = [System.IO.File]::ReadAllBytes($Path)
++    $rawBytes = $fileRes.Data
++    if ($null -eq $rawBytes) { $rawBytes = @() }
+     $sha = [System.Security.Cryptography.SHA256]::Create()
+-    $rawHash = [System.BitConverter]::ToString($sha.ComputeHash($rawBytes)).Replace('-','').ToLower()
+-    if ($ExpectedRawHash -and $rawHash -ne $ExpectedRawHash.ToLower()) { return $null }
++    $rawHash = [System.BitConverter]::ToString($sha.ComputeHash([byte[]]$rawBytes)).Replace('-','').ToLower()
++    if ($ExpectedRawHash -and $rawHash -ne $ExpectedRawHash.ToLower()) {
++        $script:P36_INVENTORY_REASON = 'inventory_raw_hash_mismatch'
++        return $null
++    }
+ 
+-    $text = [System.Text.Encoding]::UTF8.GetString($rawBytes)
+-    try { $obj = $text | ConvertFrom-Json } catch { return $null }
+-    if ($null -eq $obj) { return $null }
++    $text = [System.Text.Encoding]::UTF8.GetString([byte[]]$rawBytes)
++    try { $obj = $text | ConvertFrom-Json } catch { $script:P36_INVENTORY_REASON = 'inventory_parse_failed'; return $null }
++    if ($null -eq $obj) { $script:P36_INVENTORY_REASON = 'inventory_parse_failed'; return $null }
+ 
+     $expectedKeys = @('workspace','readonly','workspace_by_cwd','writable_root_by_path')
+     $actualKeys = @($obj.PSObject.Properties.Name)
+-    if ($actualKeys.Count -ne $expectedKeys.Count) { return $null }
++    if ($actualKeys.Count -ne $expectedKeys.Count) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
+     foreach ($k in $expectedKeys) {
+-        if ($actualKeys -notcontains $k) { return $null }
++        if ($actualKeys -notcontains $k) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
+     }
+     foreach ($k in $actualKeys) {
+-        if ($expectedKeys -notcontains $k) { return $null }
++        if ($expectedKeys -notcontains $k) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
+     }
+ 
+-    if ($obj.workspace -isnot [string]) { return $null }
+-    if ($obj.readonly -isnot [string]) { return $null }
+-    if ($obj.workspace_by_cwd -isnot [PSCustomObject] -and $obj.workspace_by_cwd -isnot [hashtable]) { return $null }
+-    if ($obj.writable_root_by_path -isnot [PSCustomObject] -and $obj.writable_root_by_path -isnot [hashtable]) { return $null }
++    if ($obj.workspace -isnot [string]) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
++    if ($obj.readonly -isnot [string]) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
++    if ($obj.workspace_by_cwd -isnot [PSCustomObject] -and $obj.workspace_by_cwd -isnot [hashtable]) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
++    if ($obj.writable_root_by_path -isnot [PSCustomObject] -and $obj.writable_root_by_path -isnot [hashtable]) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
+     $wsByCwdProps = @($obj.workspace_by_cwd.PSObject.Properties)
+     $writableProps = @($obj.writable_root_by_path.PSObject.Properties)
+-    if ($wsByCwdProps.Count -ne 10) { return $null }
+-    if ($writableProps.Count -ne 129) { return $null }
++    if ($wsByCwdProps.Count -ne 10) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
++    if ($writableProps.Count -ne 129) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
+ 
+     $sidRegex = '^S-\d+-\d+(-\d+)+$'
+-    if ($obj.workspace -notmatch $sidRegex) { return $null }
+-    if ($obj.readonly -notmatch $sidRegex) { return $null }
++    if ($obj.workspace -notmatch $sidRegex) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
++    if ($obj.readonly -notmatch $sidRegex) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
+ 
+     $sidList = [System.Collections.Generic.List[string]]::new()
+     $sidList.Add($obj.workspace)
+     $sidList.Add($obj.readonly)
+     foreach ($p in $wsByCwdProps) {
+-        if ($p.Value -isnot [string]) { return $null }
+-        if ($p.Value -notmatch $sidRegex) { return $null }
++        if ($p.Value -isnot [string]) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
++        if ($p.Value -notmatch $sidRegex) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
+         $sidList.Add($p.Value)
+     }
+     foreach ($p in $writableProps) {
+-        if ($p.Value -isnot [string]) { return $null }
+-        if ($p.Value -notmatch $sidRegex) { return $null }
++        if ($p.Value -isnot [string]) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
++        if ($p.Value -notmatch $sidRegex) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
+         $sidList.Add($p.Value)
+     }
+ 
+     $unique = @($sidList | Select-Object -Unique)
+-    if ($unique.Count -ne 141) { return $null }
++    if ($unique.Count -ne 141) { $script:P36_INVENTORY_REASON = 'inventory_structure_invalid'; return $null }
+     $sortedList = [System.Collections.Generic.List[string]]::new()
+     foreach ($s in $unique) { $sortedList.Add($s) }
+     $sortedList.Sort([System.StringComparer]::Ordinal)
+@@ -445,6 +709,9 @@ function Get-CapabilitySidInventory {
+     $joined = ($sorted -join "`n")
+     $sha2 = [System.Security.Cryptography.SHA256]::Create()
+     $sortedHash = [System.BitConverter]::ToString($sha2.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))).Replace('-','').ToLower()
+-    if ($ExpectedSortedHash -and $sortedHash -ne $ExpectedSortedHash.ToLower()) { return $null }
++    if ($ExpectedSortedHash -and $sortedHash -ne $ExpectedSortedHash.ToLower()) {
++        $script:P36_INVENTORY_REASON = 'inventory_sorted_hash_mismatch'
++        return $null
++    }
+     return $sorted
+ }
+diff --git a/review-artifacts/phase36-build-v1/test_summary.py b/review-artifacts/phase36-build-v1/test_summary.py
+index 8348a78..12a7c87 100644
+--- a/review-artifacts/phase36-build-v1/test_summary.py
++++ b/review-artifacts/phase36-build-v1/test_summary.py
+@@ -1,7 +1,6 @@
+ #!/usr/bin/env python3
+ import json, hashlib, base64, re, os
+ 
+-import os
+ buildDir = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+ 
+ print('=== Phase 3.6 Build Validation Summary ===')
+diff --git a/review-artifacts/phase36-build-v1/tests/fake-interop.cs b/review-artifacts/phase36-build-v1/tests/fake-interop.cs
+new file mode 100644
+index 0000000..937e125
+--- /dev/null
++++ b/review-artifacts/phase36-build-v1/tests/fake-interop.cs
+@@ -0,0 +1,142 @@
++// fake-interop.cs — synthetic instrumentation stub for ordering tests.
++// Test-only. Proves native token operations are not reached before config
++// validation. Never shipped in the launcher package.
++using System;
++using System.IO;
++using System.Security.Principal;
++using System.Text;
++
++public class P36AceInfo
++{
++    public string Sid;
++    public int AceType;
++    public int AccessMask;
++    public int AceFlags;
++    public bool IsInherited;
++}
++
++public class P36ObjectSecurityResult
++{
++    public bool Ok;
++    public string ErrorCode;
++    public string OwnerSid;
++    public bool DaclProtected;
++    public P36AceInfo[] Aces;
++    public string FinalPath;
++}
++
++public class P36FileReadResult
++{
++    public bool Ok;
++    public string ErrorCode;
++    public string OwnerSid;
++    public bool DaclProtected;
++    public P36AceInfo[] Aces;
++    public string FinalPath;
++    public byte[] Data;
++}
++
++public static class P36Interop
++{
++    public static int OpenProcessCalls = 0;
++    public static int OpenProcessTokenCalls = 0;
++    public static int GetTokenInformationCalls = 0;
++    public static string CallLog = "";
++
++    public static void ResetCounters()
++    {
++        OpenProcessCalls = 0;
++        OpenProcessTokenCalls = 0;
++        GetTokenInformationCalls = 0;
++        CallLog = "";
++    }
++
++    private static P36AceInfo[] AllowedAces(bool isDirectory)
++    {
++        string runtime = WindowsIdentity.GetCurrent().User.Value;
++        P36AceInfo a = new P36AceInfo();
++        a.Sid = "S-1-5-18"; a.AceType = 0; a.AccessMask = 0x1F01FF; a.AceFlags = 0; a.IsInherited = false;
++        P36AceInfo b = new P36AceInfo();
++        b.Sid = "S-1-5-32-544"; b.AceType = 0; b.AccessMask = 0x1F01FF; b.AceFlags = 0; b.IsInherited = false;
++        P36AceInfo c = new P36AceInfo();
++        c.Sid = runtime; c.AceType = 0; c.AccessMask = isDirectory ? 0x1200A9 : 0x120089; c.AceFlags = 0; c.IsInherited = false;
++        return new P36AceInfo[] { a, b, c };
++    }
++
++    public static P36ObjectSecurityResult GetObjectSecurity(string path, bool isDirectory)
++    {
++        CallLog += isDirectory ? "GetObjectSecurityDir;" : "GetObjectSecurityFile;";
++        P36ObjectSecurityResult r = new P36ObjectSecurityResult();
++        bool exists = isDirectory ? Directory.Exists(path) : File.Exists(path);
++        if (!exists) { r.Ok = false; r.ErrorCode = "not_found"; return r; }
++        r.Ok = true;
++        r.ErrorCode = "OK";
++        r.OwnerSid = "S-1-5-32-544";
++        r.DaclProtected = true;
++        r.Aces = AllowedAces(isDirectory);
++        return r;
++    }
++
++    public static P36FileReadResult SecureReadFile(string path)
++    {
++        CallLog += "SecureReadFile;";
++        P36FileReadResult r = new P36FileReadResult();
++        if (!File.Exists(path)) { r.Ok = false; r.ErrorCode = "not_found"; return r; }
++        r.Ok = true;
++        r.ErrorCode = "OK";
++        r.OwnerSid = "S-1-5-32-544";
++        r.DaclProtected = true;
++        r.Aces = AllowedAces(false);
++        r.Data = File.ReadAllBytes(path);
++        return r;
++    }
++
++    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
++    public struct LUID
++    {
++        public uint LowPart;
++        public int HighPart;
++    }
++
++    public static IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId)
++    {
++        OpenProcessCalls++;
++        CallLog += "OpenProcess;";
++        return IntPtr.Zero;
++    }
++
++    public static bool CloseHandle(IntPtr hObject) { return true; }
++
++    public static bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle)
++    {
++        OpenProcessTokenCalls++;
++        CallLog += "OpenProcessToken;";
++        TokenHandle = IntPtr.Zero;
++        return false;
++    }
++
++    public static bool GetTokenInformation(IntPtr TokenHandle, int TokenInformationClass,
++        IntPtr TokenInformation, int TokenInformationLength, out int ReturnLength)
++    {
++        GetTokenInformationCalls++;
++        CallLog += "GetTokenInformation;";
++        ReturnLength = 0;
++        return false;
++    }
++
++    public static bool LookupPrivilegeValueW(string lpSystemName, string lpPrivilegeName, out LUID lpLuid)
++    {
++        lpLuid = new LUID();
++        return true;
++    }
++
++    public static string SidToString(IntPtr sidPtr) { return null; }
++    public static bool IsValidSidInBuffer(IntPtr bufferBase, int bufferLen, IntPtr sidPtr) { return false; }
++    public static int GetProcessId(IntPtr Process) { return 0; }
++    public static bool GetProcessTimes(IntPtr hProcess, out long a, out long b, out long c, out long d)
++    { a = 0; b = 0; c = 0; d = 0; return false; }
++    public static bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize) { return false; }
++    public static bool GetProcessInformation(IntPtr hProcess, int c, IntPtr p, int s) { return false; }
++    public static bool ConvertSidToStringSidW(IntPtr Sid, out IntPtr StringSid) { StringSid = IntPtr.Zero; return false; }
++    public static IntPtr LocalFree(IntPtr hMem) { return IntPtr.Zero; }
++}
+diff --git a/review-artifacts/phase36-build-v1/tests/protocol-suite.ps1 b/review-artifacts/phase36-build-v1/tests/protocol-suite.ps1
+new file mode 100644
+index 0000000..66cc0da
+--- /dev/null
++++ b/review-artifacts/phase36-build-v1/tests/protocol-suite.ps1
+@@ -0,0 +1,572 @@
++# protocol-suite.ps1 — synthetic security regression harness for Phase 3.6 corrective candidate.
++# Runs under Windows PowerShell 5.1 x64. Uses only synthetic identities, SIDs,
++# paths, inventory, and ephemeral in-memory RSA keys. No live process census.
++
++param(
++    [string]$Scenario = 'main'
++)
++
++$ErrorActionPreference = 'Stop'
++$testsDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
++$buildDir = Split-Path -Parent $testsDir
++. (Join-Path $testsDir 'synth-lib.ps1')
++
++# ---------------- shared helpers ----------------
++
++function Invoke-P36IsolatedScript {
++    param([string]$ScriptText, [hashtable]$Arguments)
++    $ps = [powershell]::Create()
++    $cmd = $ps.AddScript($ScriptText)
++    if ($null -ne $Arguments) {
++        foreach ($k in $Arguments.Keys) { $cmd.AddParameter($k, $Arguments[$k]) | Out-Null }
++    }
++    try { $out = $ps.Invoke() }
++    catch { $out = @() }
++    $err = @($ps.Streams.Error | ForEach-Object { $_.ToString() }) -join "`n"
++    $ps.Dispose()
++    return @{ Output = @($out | ForEach-Object { $_.ToString() }); ErrorText = $err }
++}
++
++function Invoke-P36Subprocess {
++    param([string[]]$Arguments)
++    $psExe = Join-Path $PSHOME 'powershell.exe'
++    $psi = New-Object System.Diagnostics.ProcessStartInfo
++    $psi.FileName = $psExe
++    $psi.Arguments = ($Arguments -join ' ')
++    $psi.UseShellExecute = $false
++    $psi.RedirectStandardOutput = $true
++    $psi.RedirectStandardError = $true
++    $psi.CreateNoWindow = $true
++    $proc = [System.Diagnostics.Process]::Start($psi)
++    $stdout = $proc.StandardOutput.ReadToEnd()
++    $stderr = $proc.StandardError.ReadToEnd()
++    $proc.WaitForExit()
++    return @{ Output = $stdout + "`n" + $stderr; ExitCode = $proc.ExitCode }
++}
++
++function Test-P36SyntheticLeak {
++    param([string]$Text, $ScenarioData)
++    $cfg = $ScenarioData.Config
++    $vals = @(
++        [string]$cfg['expectedCallerIdentity'],
++        [string]$cfg['expectedUserSid'],
++        [string]$cfg['capabilityInventoryPath'],
++        [string]$cfg['expectedRawInventoryHash'],
++        [string]$cfg['expectedSortedInventoryHash'],
++        [string]$ScenarioData.Root
++    )
++    if ($cfg.Contains('expectedCapabilitySids')) {
++        foreach ($s in @($cfg['expectedCapabilitySids'])) { $vals += [string]$s }
++    }
++    foreach ($v in $vals) {
++        if (-not [string]::IsNullOrEmpty($v) -and $Text.Contains($v)) { return $false }
++    }
++    return $true
++}
++
++# ---------------- ordering scenario runner ----------------
++
++if ($Scenario -ne 'main') {
++    . (Join-Path $testsDir 'synth-lib.ps1')
++    Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $testsDir 'fake-interop.cs'))) -Language CSharp -ErrorAction Stop
++    $sharedSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'shared-capability-parser.ps1'))
++    $manifestJson = [System.IO.File]::ReadAllText((Join-Path $buildDir 'manifest.json'))
++    $baseline = New-P36SynthTempRoot
++    try {
++        $case = @{ Root = $baseline; InventoryPath = (Join-Path $baseline 'inventory.json') }
++        $configPath = Join-Path $baseline 'private-config.json'
++        $invInfo = New-P36SynthInventory -Path $case.InventoryPath
++        $rsa = New-P36SynthKey
++        $cfg = New-P36SynthConfig -ConfigPath $configPath -InventoryPath $case.InventoryPath -InventoryInfo $invInfo -Rsa $rsa
++        $scenarioData = @{ Root = $baseline; InventoryPath = $case.InventoryPath; InventoryInfo = $invInfo; ConfigPath = $configPath; Config = $cfg; Rsa = $rsa }
++        if ($Scenario -like '*_invalid') {
++            $cfg['expectedCallerIdentity'] = 'SYNTHHOST\tampered'
++            Write-P36SynthConfigFile -Path $configPath -Config $cfg
++        }
++        Set-P36SynthAcl -Path $case.InventoryPath -IsDirectory $false
++        Set-P36SynthAcl -Path $baseline -IsDirectory $true
++        Set-P36SynthAcl -Path $configPath -IsDirectory $false
++        $configArgs = @{ TestMode = $true; TestPublicKey = $rsa; TestConfigPath = $configPath }
++
++        if ($Scenario -like 'parent_*') {
++            $source = [System.IO.File]::ReadAllText((Join-Path $buildDir 'parent-source.ps1'))
++            [P36Interop]::ResetCounters()
++            $args = @{
++                LauncherPath = 'C:\synth\launcher.ps1'
++                PackageManifestJson = $manifestJson
++                PackageSharedParserSource = $sharedSource
++                TestConfigArgs = $configArgs
++            }
++            $res = Invoke-P36IsolatedScript -ScriptText $source -Arguments $args
++            $text = ($res.Output -join "`n") + "`n" + $res.ErrorText
++            $tokenCalls = [P36Interop]::OpenProcessTokenCalls + [P36Interop]::OpenProcessCalls + [P36Interop]::GetTokenInformationCalls
++            $log = [P36Interop]::CallLog
++            if ($Scenario -eq 'parent_valid') {
++                $configLoaded = ($text -match 'P36_PARENT_PREFLIGHT\|status=START') -and ($text -notmatch 'reason=config_')
++                $fieldConsumed = ($text -match 'reason=unexpected_user' -or $text -match 'reason=unexpected_sid' -or $text -match 'reason=token_open_failed')
++                $orderOk = ($tokenCalls -eq 0) -or (($log.IndexOf('SecureReadFile') -ge 0) -and ($log.IndexOf('SecureReadFile') -lt $log.IndexOf('OpenProcessToken')))
++                Write-P36TestResult 'Parent loads and validates config before consuming fields or native operations' ($configLoaded -and $fieldConsumed -and $orderOk) "configLoaded=$configLoaded fieldConsumed=$fieldConsumed tokenCalls=$tokenCalls orderOk=$orderOk"
++                Write-P36TestResult 'Parent output does not emit synthetic configuration values' (Test-P36SyntheticLeak -Text $text -ScenarioData $scenarioData) 'leak detected'
++            } else {
++                Write-P36TestResult 'Parent invalid config stops before token operations' ($tokenCalls -eq 0 -and $text -match 'config_signature_invalid') "tokenCalls=$tokenCalls"
++                Write-P36TestResult 'Parent failure output does not emit synthetic configuration values' (Test-P36SyntheticLeak -Text $text -ScenarioData $scenarioData) 'leak detected'
++            }
++        } else {
++            $source = [System.IO.File]::ReadAllText((Join-Path $buildDir 'child-source.ps1'))
++            [P36Interop]::ResetCounters()
++            $args = @{
++                BatchNumber = 1
++                LauncherPath = 'C:\synth\launcher.ps1'
++                PackageManifestJson = $manifestJson
++                PackageSharedParserSource = $sharedSource
++                TestConfigArgs = $configArgs
++            }
++            $res = Invoke-P36IsolatedScript -ScriptText $source -Arguments $args
++            $text = ($res.Output -join "`n") + "`n" + $res.ErrorText
++            $tokenCalls = [P36Interop]::OpenProcessTokenCalls + [P36Interop]::OpenProcessCalls + [P36Interop]::GetTokenInformationCalls
++            $log = [P36Interop]::CallLog
++            if ($Scenario -eq 'child_valid') {
++                $noConfigFail = ($text -notmatch 'config_signature_invalid' -and $text -notmatch 'config_trust_anchor')
++                $orderOk = ($log.IndexOf('SecureReadFile') -ge 0) -and ($log.IndexOf('SecureReadFile') -lt $log.IndexOf('OpenProcessToken'))
++                Write-P36TestResult 'Child independently validates config before token operations' ($noConfigFail -and $tokenCalls -gt 0 -and $orderOk) "noConfigFail=$noConfigFail tokenCalls=$tokenCalls orderOk=$orderOk"
++                Write-P36TestResult 'Child output does not emit synthetic configuration values' (Test-P36SyntheticLeak -Text $text -ScenarioData $scenarioData) 'leak detected'
++            } else {
++                Write-P36TestResult 'Child invalid config stops before token operations' ($tokenCalls -eq 0 -and $text -match 'config_signature_invalid') "tokenCalls=$tokenCalls"
++                Write-P36TestResult 'Child failure output does not emit synthetic configuration values' (Test-P36SyntheticLeak -Text $text -ScenarioData $scenarioData) 'leak detected'
++            }
++        }
++        try { $rsa.Dispose() } catch { }
++    } finally {
++        Remove-P36SynthTempRoot $baseline
++    }
++    if ($script:P36SynthFailed -gt 0) { exit 1 }
++    exit 0
++}
++
++# ---------------- main suite ----------------
++
++$sharedSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'shared-capability-parser.ps1'))
++$parentSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'parent-source.ps1'))
++$childSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'child-source.ps1'))
++$launcherSource = [System.IO.File]::ReadAllText((Join-Path $buildDir 'launcher.ps1'))
++
++try {
++    Add-Type -TypeDefinition ([System.IO.File]::ReadAllText((Join-Path $buildDir 'interop.cs'))) -Language CSharp -ErrorAction Stop
++    Write-P36TestResult 'interop.cs compiles under Windows PowerShell 5.1' $true
++} catch {
++    Write-P36TestResult 'interop.cs compiles under Windows PowerShell 5.1' $false 'C# compilation failed'
++    exit 1
++}
++. ([scriptblock]::Create($sharedSource))
++
++# Syntax parsing (PowerShell 5.1 parser)
++foreach ($pair in @(
++    @{ N = 'shared-capability-parser.ps1'; P = (Join-Path $buildDir 'shared-capability-parser.ps1') },
++    @{ N = 'parent-source.ps1'; P = (Join-Path $buildDir 'parent-source.ps1') },
++    @{ N = 'child-source.ps1'; P = (Join-Path $buildDir 'child-source.ps1') },
++    @{ N = 'launcher.ps1'; P = (Join-Path $buildDir 'launcher.ps1') })) {
++    $tokens = $null; $errors = $null
++    [System.Management.Automation.Language.Parser]::ParseFile($pair.P, [ref]$tokens, [ref]$errors) | Out-Null
++    Write-P36TestResult ("Parse " + $pair.N) ($errors.Count -eq 0) ("errors=" + $errors.Count)
++}
++
++# Static execution-order check: no non-function top-level $privateConfig reference
++# before the Get-PrivateConfig assignment.
++function Test-P36TopLevelOrder {
++    param([string]$Path)
++    $tokens = $null; $errors = $null
++    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$errors)
++    $stmts = $ast.EndBlock.Statements
++    $configIdx = -1
++    for ($i = 0; $i -lt $stmts.Count; $i++) {
++        if ($stmts[$i] -is [System.Management.Automation.Language.FunctionDefinitionAst]) { continue }
++        if ($stmts[$i].Extent.Text -match '\$privateConfig\s*=\s*Get-PrivateConfig') { $configIdx = $i; break }
++    }
++    if ($configIdx -lt 0) { return 'no_config_load' }
++    for ($i = 0; $i -lt $configIdx; $i++) {
++        $s = $stmts[$i]
++        if ($s -is [System.Management.Automation.Language.FunctionDefinitionAst]) { continue }
++        if ($s.Extent.Text -match '\$privateConfig') { return 'early_config_ref' }
++        if ($s.Extent.Text -match 'P36Interop\]::OpenProcess') { return 'early_native_operation' }
++    }
++    return 'OK'
++}
++Write-P36TestResult 'Parent has no top-level config/native use before config load' ((Test-P36TopLevelOrder -Path (Join-Path $buildDir 'parent-source.ps1')) -eq 'OK') 'ordering violation'
++Write-P36TestResult 'Child has no top-level config/native use before config load' ((Test-P36TopLevelOrder -Path (Join-Path $buildDir 'child-source.ps1')) -eq 'OK') 'ordering violation'
++
++# Static disclosure checks
++Write-P36TestResult 'Parent has no dynamic identity/SID/PID reason interpolation' ($parentSource -notmatch 'elevation_type_\$elevType' -and $parentSource -notmatch 'unexpected_pid_\$' -and $parentSource -notmatch 'invalid_json: \$_' -and $parentSource -notmatch 'bad_openerr_\$' -and $parentSource -notmatch 'missing_pid_\$') 'dynamic interpolation found'
++Write-P36TestResult 'Child has no dynamic identity/SID reason interpolation' ($childSource -notmatch 'elevation_type_\$tokenElevType' -and $childSource -notmatch 'unexpected_user_\$' -and $childSource -notmatch 'unexpected_sid_\$') 'dynamic interpolation found'
++Write-P36TestResult 'Child does not emit live SID values' ($childSource -notmatch 'tokenUser\s*=\s*\$tokenUserSid' -and $childSource -notmatch 'restrictedList\s*=\s*\$restrictedList') 'live SID emission found'
++Write-P36TestResult 'Parent child arguments carry only launcher and batch' ($parentSource -match '\$arguments = "-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File' ) 'arguments check failed'
++
++# ---- helper for cases ----
++$baseRoot = New-P36SynthTempRoot -Prefix 'p36suite_'
++function New-P36Case {
++    param([string]$Name)
++    $root = Join-Path $baseRoot ('c_' + $Name + '_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
++    [System.IO.Directory]::CreateDirectory($root) | Out-Null
++    $invPath = Join-Path $root 'inventory.json'
++    $invInfo = New-P36SynthInventory -Path $invPath
++    $rsa = New-P36SynthKey
++    $cfgPath = Join-Path $root 'private-config.json'
++    return @{ Root = $root; InventoryPath = $invPath; InventoryInfo = $invInfo; Rsa = $rsa; ConfigPath = $cfgPath }
++}
++function Protect-P36Case {
++    param($Case)
++    Set-P36SynthAcl -Path $Case.InventoryPath -IsDirectory $false
++    Set-P36SynthAcl -Path $Case.Root -IsDirectory $true
++    Set-P36SynthAcl -Path $Case.ConfigPath -IsDirectory $false
++}
++function Close-P36Case {
++    param($Case)
++    try { $Case.Rsa.Dispose() } catch { }
++    Remove-P36SynthTempRoot $Case.Root
++}
++
++# Helper to create signed config and lock ACLs
++function New-P36SignedCase {
++    param([string]$Name, [hashtable]$Overrides = @{})
++    $case = New-P36Case -Name $Name
++    $cfg = New-P36SynthConfig -ConfigPath $case.ConfigPath -InventoryPath $case.InventoryPath -InventoryInfo $case.InventoryInfo -Rsa $case.Rsa -Overrides $Overrides
++    $case['Config'] = $cfg
++    Protect-P36Case -Case $case
++    return $case
++}
++
++# ---- valid config + inventory ----
++$caseValid = New-P36SignedCase -Name 'valid'
++$r = Get-PrivateConfig -TestMode -TestPublicKey $caseValid.Rsa -TestConfigPath $caseValid.ConfigPath
++Write-P36TestResult 'Valid signed config accepted' ($null -ne $r -and $script:P36_CONFIG_REASON -eq 'OK') ("reason=" + $script:P36_CONFIG_REASON)
++Write-P36TestResult 'Valid config fields preserve synthetic values' ($null -ne $r -and $r.expectedCapabilitySids.Count -eq 3) 'field mismatch'
++$invRes = Get-CapabilitySidInventory -Path $caseValid.InventoryPath -ExpectedRawHash $caseValid.InventoryInfo.RawHash -ExpectedSortedHash $caseValid.InventoryInfo.SortedHash
++Write-P36TestResult 'Synthetic inventory parser returns 141 SIDs' ($null -ne $invRes -and $invRes.Count -eq 141 -and $script:P36_INVENTORY_REASON -eq 'OK') ("reason=" + $script:P36_INVENTORY_REASON)
++Close-P36Case $caseValid
++
++# ---- signature tests ----
++$caseTamper = New-P36Case -Name 'tamper2'
++$cfg = New-P36SynthConfig -ConfigPath $caseTamper.ConfigPath -InventoryPath $caseTamper.InventoryPath -InventoryInfo $caseTamper.InventoryInfo -Rsa $caseTamper.Rsa
++$cfg['expectedCallerIdentity'] = 'SYNTHHOST\tampered'
++Write-P36SynthConfigFile -Path $caseTamper.ConfigPath -Config $cfg
++Protect-P36Case $caseTamper
++$r = Get-PrivateConfig -TestMode -TestPublicKey $caseTamper.Rsa -TestConfigPath $caseTamper.ConfigPath
++Write-P36TestResult 'Tampered signed config rejected' ($null -eq $r -and $script:P36_CONFIG_REASON -eq 'config_signature_invalid') ("reason=" + $script:P36_CONFIG_REASON)
++Close-P36Case $caseTamper
++
++$caseWrongKey = New-P36Case -Name 'wrongkey'
++$otherKey = New-P36SynthKey
++$cfg = New-P36SynthConfig -ConfigPath $caseWrongKey.ConfigPath -InventoryPath $caseWrongKey.InventoryPath -InventoryInfo $caseWrongKey.InventoryInfo -Rsa $caseWrongKey.Rsa
++Protect-P36Case $caseWrongKey
++$r = Get-PrivateConfig -TestMode -TestPublicKey $otherKey -TestConfigPath $caseWrongKey.ConfigPath
++Write-P36TestResult 'Config signed with wrong key rejected' ($null -eq $r -and $script:P36_CONFIG_REASON -eq 'config_signature_invalid') ("reason=" + $script:P36_CONFIG_REASON)
++$otherKey.Dispose(); Close-P36Case $caseWrongKey
++
++# ---- failure modes ----
++function Invoke-P36ConfigFailure {
++    param([string]$Name, [hashtable]$Overrides = @{}, [string]$RawContent = '', [switch]$Raw)
++    $case = New-P36Case -Name $Name
++    if ($Raw) {
++        Write-P36SynthUtf8File -Path $case.ConfigPath -Content $RawContent
++    } else {
++        $cfg = New-P36SynthConfig -ConfigPath $case.ConfigPath -InventoryPath $case.InventoryPath -InventoryInfo $case.InventoryInfo -Rsa $case.Rsa -Overrides $Overrides
++    }
++    Protect-P36Case $case
++    $res = Get-PrivateConfig -TestMode -TestPublicKey $case.Rsa -TestConfigPath $case.ConfigPath
++    $reason = $script:P36_CONFIG_REASON
++    $ok = ($null -eq $res)
++    Close-P36Case $case
++    return @{ Ok = $ok; Reason = $reason }
++}
++
++$out = Invoke-P36ConfigFailure -Name 'empty_sig' -Overrides @{ signature = '' }
++Write-P36TestResult 'Empty signature rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_signature') ("reason=" + $out.Reason)
++$out = Invoke-P36ConfigFailure -Name 'missing_sig' -Overrides @{ signature = '__REMOVE__' }
++Write-P36TestResult 'Missing signature field rejected' ($out.Ok -and $out.Reason -eq 'config_missing_field') ("reason=" + $out.Reason)
++$out = Invoke-P36ConfigFailure -Name 'unknown_field' -Overrides @{ unexpectedField = 'x' }
++Write-P36TestResult 'Unknown config field rejected' ($out.Ok -and $out.Reason -eq 'config_unknown_field') ("reason=" + $out.Reason)
++$out = Invoke-P36ConfigFailure -Name 'missing_field' -Overrides @{ capabilityInventoryPath = '__REMOVE__' }
++Write-P36TestResult 'Missing required field rejected' ($out.Ok -and $out.Reason -eq 'config_missing_field') ("reason=" + $out.Reason)
++$out = Invoke-P36ConfigFailure -Name 'wrong_type' -Overrides @{ expectedCapabilitySids = 'not-an-array' }
++Write-P36TestResult 'Wrong config field type rejected' ($out.Ok -and $out.Reason -eq 'config_wrong_type') ("reason=" + $out.Reason)
++$out = Invoke-P36ConfigFailure -Name 'dup_sid' -Overrides @{ expectedCapabilitySids = @('S-1-5-21-4242424242-4242424242-4242424242-6001','S-1-5-21-4242424242-4242424242-4242424242-6001') }
++Write-P36TestResult 'Duplicate capability SIDs rejected' ($out.Ok -and $out.Reason -eq 'config_duplicate_sid') ("reason=" + $out.Reason)
++$out = Invoke-P36ConfigFailure -Name 'bad_sid' -Overrides @{ expectedUserSid = 'not-a-sid' }
++Write-P36TestResult 'Invalid SID format rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_sid') ("reason=" + $out.Reason)
++$out = Invoke-P36ConfigFailure -Name 'bad_hash' -Overrides @{ expectedRawInventoryHash = 'xyz' }
++Write-P36TestResult 'Invalid hash format rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_hash') ("reason=" + $out.Reason)
++$out = Invoke-P36ConfigFailure -Name 'bad_ver' -Overrides @{ version = 2 }
++Write-P36TestResult 'Unsupported config version rejected' ($out.Ok -and $out.Reason -eq 'config_unsupported_version') ("reason=" + $out.Reason)
++$out = Invoke-P36ConfigFailure -Name 'malformed' -Raw -RawContent '{"version":1,'
++Write-P36TestResult 'Malformed JSON rejected' ($out.Ok -and $out.Reason -eq 'config_malformed_json') ("reason=" + $out.Reason)
++$out = Invoke-P36ConfigFailure -Name 'empty' -Raw -RawContent ''
++Write-P36TestResult 'Empty config rejected' ($out.Ok -and $out.Reason -eq 'config_empty') ("reason=" + $out.Reason)
++
++# Duplicate JSON key rejected before parse
++$dupRaw = '{"version":1,"version":1}'
++$out = Invoke-P36ConfigFailure -Name 'dup_key' -Raw -RawContent $dupRaw
++Write-P36TestResult 'Duplicate JSON key rejected' ($out.Ok -and $out.Reason -eq 'config_duplicate_key') ("reason=" + $out.Reason)
++Write-P36TestResult 'Duplicate-key detector accepts unique JSON' (Test-NoDuplicateJsonKeys -JsonStr '{"a":1,"b":2}') 'unique rejected'
++Write-P36TestResult 'Duplicate-key detector rejects duplicate JSON' (-not (Test-NoDuplicateJsonKeys -JsonStr '{"a":1,"a":2}')) 'duplicate accepted'
++
++# BOM / invalid UTF-8
++$caseBom = New-P36Case -Name 'bom'
++[System.IO.File]::WriteAllBytes($caseBom.ConfigPath, [byte[]](0xEF,0xBB,0xBF,0x7B,0x7D))
++Protect-P36Case $caseBom
++$r = Get-PrivateConfig -TestMode -TestPublicKey $caseBom.Rsa -TestConfigPath $caseBom.ConfigPath
++Write-P36TestResult 'UTF-8 BOM rejected' ($null -eq $r -and $script:P36_CONFIG_REASON -eq 'config_invalid_encoding') ("reason=" + $script:P36_CONFIG_REASON)
++Close-P36Case $caseBom
++
++$caseUtf = New-P36Case -Name 'badutf8'
++[System.IO.File]::WriteAllBytes($caseUtf.ConfigPath, [byte[]](0x7B,0xFF,0xFE,0x7D))
++Protect-P36Case $caseUtf
++$r = Get-PrivateConfig -TestMode -TestPublicKey $caseUtf.Rsa -TestConfigPath $caseUtf.ConfigPath
++Write-P36TestResult 'Invalid UTF-8 rejected' ($null -eq $r -and $script:P36_CONFIG_REASON -eq 'config_invalid_encoding') ("reason=" + $script:P36_CONFIG_REASON)
++Close-P36Case $caseUtf
++
++# trust anchor unconfigured (production path; no test override)
++$r = Get-PrivateConfig
++Write-P36TestResult 'Production trust anchor unconfigured fails closed' ($null -eq $r -and $script:P36_CONFIG_REASON -eq 'config_trust_anchor_unconfigured') ("reason=" + $script:P36_CONFIG_REASON)
++
++# ---- ACL / ownership real NTFS tests ----
++function Invoke-P36AclCase {
++    param([string]$Name, [scriptblock]$AclCustomizer)
++    $case = New-P36Case -Name $Name
++    New-P36SynthConfig -ConfigPath $case.ConfigPath -InventoryPath $case.InventoryPath -InventoryInfo $case.InventoryInfo -Rsa $case.Rsa | Out-Null
++    # default valid ACL for inventory; customize config file or root
++    Set-P36SynthAcl -Path $case.InventoryPath -IsDirectory $false
++    & $AclCustomizer $case
++    $res = Get-PrivateConfig -TestMode -TestPublicKey $case.Rsa -TestConfigPath $case.ConfigPath
++    $reason = $script:P36_CONFIG_REASON
++    Close-P36Case $case
++    return @{ Ok = ($null -eq $res); Reason = $reason }
++}
++
++$out = Invoke-P36AclCase -Name 'acl_unprotected' -AclCustomizer { param($c) Set-P36SynthAcl -Path $c.Root -IsDirectory $true -Unprotected; Set-P36SynthAcl -Path $c.ConfigPath -IsDirectory $false -Unprotected }
++Write-P36TestResult 'Unprotected/inherited config DACL rejected' ($out.Ok -and $out.Reason -eq 'config_acl_not_protected') ("reason=" + $out.Reason)
++$out = Invoke-P36AclCase -Name 'acl_no_runtime' -AclCustomizer { param($c) Set-P36SynthAcl -Path $c.Root -IsDirectory $true; Set-P36SynthAcl -Path $c.ConfigPath -IsDirectory $false -OmitRuntime }
++Write-P36TestResult 'Missing runtime ACE rejected' ($out.Ok -and ($out.Reason -eq 'config_acl_missing_runtime' -or $out.Reason -eq 'config_open_failed')) ("reason=" + $out.Reason)
++$out = Invoke-P36AclCase -Name 'acl_no_system' -AclCustomizer { param($c) Set-P36SynthAcl -Path $c.Root -IsDirectory $true; Set-P36SynthAcl -Path $c.ConfigPath -IsDirectory $false -OmitSystem }
++Write-P36TestResult 'Missing SYSTEM ACE rejected' ($out.Ok -and $out.Reason -eq 'config_acl_missing_system') ("reason=" + $out.Reason)
++$out = Invoke-P36AclCase -Name 'acl_no_admin' -AclCustomizer { param($c) Set-P36SynthAcl -Path $c.Root -IsDirectory $true; Set-P36SynthAcl -Path $c.ConfigPath -IsDirectory $false -OmitAdmin }
++Write-P36TestResult 'Missing Administrators ACE rejected' ($out.Ok -and $out.Reason -eq 'config_acl_missing_admin') ("reason=" + $out.Reason)
++$out = Invoke-P36AclCase -Name 'acl_admin_weak' -AclCustomizer { param($c) Set-P36SynthAcl -Path $c.Root -IsDirectory $true; Set-P36SynthAcl -Path $c.ConfigPath -IsDirectory $false -AdminRights 'Read' }
++Write-P36TestResult 'Insufficient Administrators rights rejected' ($out.Ok -and $out.Reason -eq 'config_acl_admin_rights_insufficient') ("reason=" + $out.Reason)
++$out = Invoke-P36AclCase -Name 'acl_runtime_write' -AclCustomizer { param($c) Set-P36SynthAcl -Path $c.Root -IsDirectory $true; Set-P36SynthAcl -Path $c.ConfigPath -IsDirectory $false -RuntimeRights 'Modify' }
++Write-P36TestResult 'Excessive runtime write rights rejected' ($out.Ok -and $out.Reason -eq 'config_acl_runtime_rights_excessive') ("reason=" + $out.Reason)
++$out = Invoke-P36AclCase -Name 'acl_runtime_weak' -AclCustomizer { param($c) Set-P36SynthAcl -Path $c.Root -IsDirectory $true; Set-P36SynthAcl -Path $c.ConfigPath -IsDirectory $false -RuntimeRights 'Synchronize' }
++Write-P36TestResult 'Insufficient runtime read rights rejected' ($out.Ok -and $out.Reason -eq 'config_acl_runtime_rights_missing') ("reason=" + $out.Reason)
++$out = Invoke-P36AclCase -Name 'acl_unexpected' -AclCustomizer { param($c) Set-P36SynthAcl -Path $c.Root -IsDirectory $true; Set-P36SynthAcl -Path $c.ConfigPath -IsDirectory $false -AddUnexpectedUsers }
++Write-P36TestResult 'Unexpected identity ACE rejected' ($out.Ok -and $out.Reason -eq 'config_acl_unexpected_identity') ("reason=" + $out.Reason)
++$out = Invoke-P36AclCase -Name 'acl_deny' -AclCustomizer { param($c) Set-P36SynthAcl -Path $c.Root -IsDirectory $true; Set-P36SynthAcl -Path $c.ConfigPath -IsDirectory $false -AddDenyRuntime }
++Write-P36TestResult 'Deny ACE rejected' ($out.Ok -and $out.Reason -eq 'config_acl_unsupported_ace') ("reason=" + $out.Reason)
++
++# Policy unit tests with synthetic security results
++function New-P36SynthSecurityResult {
++    param([string]$OwnerSid, [bool]$Protected = $true, [array]$Aces)
++    return [pscustomobject]@{ Ok = $true; ErrorCode = 'OK'; OwnerSid = $OwnerSid; DaclProtected = $Protected; Aces = $Aces }
++}
++function New-P36SynthAce {
++    param([string]$Sid, [int]$Mask = 0x1F01FF, [int]$Type = 0, [bool]$Inherited = $false)
++    return [pscustomobject]@{ Sid = $Sid; AccessMask = $Mask; AceType = $Type; AceFlags = 0; IsInherited = $Inherited }
++}
++$rt = Get-P36SynthRuntimeSid
++$goodAces = @(
++    (New-P36SynthAce -Sid 'S-1-5-18'),
++    (New-P36SynthAce -Sid 'S-1-5-32-544'),
++    (New-P36SynthAce -Sid $rt -Mask 0x120089)
++)
++$sec = New-P36SynthSecurityResult -OwnerSid 'S-1-5-32-544' -Aces $goodAces
++Write-P36TestResult 'ACL policy accepts canonical descriptor' ($null -eq (Test-P36ObjectSecurityPolicy -SecurityResult $sec -IsDirectory $false -RuntimeSid $rt -ReasonPrefix 'config')) 'unexpected reject'
++$secBadOwner = New-P36SynthSecurityResult -OwnerSid 'S-1-5-21-1111111111-2222222222-3333333333-1009' -Aces $goodAces
++Write-P36TestResult 'ACL policy rejects unexpected owner' ((Test-P36ObjectSecurityPolicy -SecurityResult $secBadOwner -IsDirectory $false -RuntimeSid $rt -ReasonPrefix 'config') -eq 'config_owner_not_allowed') 'owner accepted'
++$secInherited = New-P36SynthSecurityResult -OwnerSid 'S-1-5-32-544' -Aces @((New-P36SynthAce -Sid 'S-1-5-18'),(New-P36SynthAce -Sid 'S-1-5-32-544'),(New-P36SynthAce -Sid $rt -Mask 0x120089 -Inherited $true))
++Write-P36TestResult 'ACL policy rejects inherited ACE' ((Test-P36ObjectSecurityPolicy -SecurityResult $secInherited -IsDirectory $false -RuntimeSid $rt -ReasonPrefix 'config') -eq 'config_acl_inherited_entry') 'inherited accepted'
++$secDup = New-P36SynthSecurityResult -OwnerSid 'S-1-5-32-544' -Aces @((New-P36SynthAce -Sid 'S-1-5-18'),(New-P36SynthAce -Sid 'S-1-5-32-544'),(New-P36SynthAce -Sid 'S-1-5-32-544'),(New-P36SynthAce -Sid $rt -Mask 0x120089))
++Write-P36TestResult 'ACL policy rejects duplicate identity ACE' ((Test-P36ObjectSecurityPolicy -SecurityResult $secDup -IsDirectory $false -RuntimeSid $rt -ReasonPrefix 'config') -eq 'config_acl_duplicate_identity') 'duplicate accepted'
++$secMissing = New-P36SynthSecurityResult -OwnerSid 'S-1-5-32-544' -Aces @((New-P36SynthAce -Sid 'S-1-5-18'),(New-P36SynthAce -Sid 'S-1-5-32-544'))
++Write-P36TestResult 'ACL policy rejects missing runtime ACE' ((Test-P36ObjectSecurityPolicy -SecurityResult $secMissing -IsDirectory $false -RuntimeSid $rt -ReasonPrefix 'config') -eq 'config_acl_missing_runtime') 'missing accepted'
++
++# ---- Reparse / path tests ----
++$caseJunction = New-P36Case -Name 'junction_target'
++New-P36SynthConfig -ConfigPath $caseJunction.ConfigPath -InventoryPath $caseJunction.InventoryPath -InventoryInfo $caseJunction.InventoryInfo -Rsa $caseJunction.Rsa | Out-Null
++Protect-P36Case $caseJunction
++$linkPath = Join-Path $baseRoot ('jl_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
++New-Item -ItemType Junction -Path $linkPath -Target $caseJunction.Root | Out-Null
++$jConfigPath = Join-Path $linkPath 'private-config.json'
++$r = Get-PrivateConfig -TestMode -TestPublicKey $caseJunction.Rsa -TestConfigPath $jConfigPath
++Write-P36TestResult 'Directory junction redirection rejected' ($null -eq $r -and $script:P36_CONFIG_REASON -eq 'config_reparse_point') ("reason=" + $script:P36_CONFIG_REASON)
++try { Remove-Item -LiteralPath $linkPath -Force -ErrorAction SilentlyContinue } catch { }
++Close-P36Case $caseJunction
++
++$casePath = New-P36SignedCase -Name 'paths'
++$r = Get-PrivateConfig -TestMode -TestPublicKey $casePath.Rsa -TestConfigPath '\\synthetic-server\share\private-config.json'
++Write-P36TestResult 'UNC configuration path rejected' ($null -eq $r -and $script:P36_CONFIG_REASON -eq 'config_disallowed_path') ("reason=" + $script:P36_CONFIG_REASON)
++$r = Get-PrivateConfig -TestMode -TestPublicKey $casePath.Rsa -TestConfigPath (Join-Path $casePath.Root '..\..\private-config.json')
++Write-P36TestResult 'Traversal configuration path rejected' ($null -eq $r -and $script:P36_CONFIG_REASON -eq 'config_disallowed_path') ("reason=" + $script:P36_CONFIG_REASON)
++$r = Get-PrivateConfig -TestMode -TestPublicKey $casePath.Rsa -TestConfigPath (Join-Path $casePath.Root 'missing-config.json')
++Write-P36TestResult 'Missing configuration file rejected' ($null -eq $r -and $script:P36_CONFIG_REASON -eq 'config_path_not_found') ("reason=" + $script:P36_CONFIG_REASON)
++$r = Get-PrivateConfig -TestMode -TestPublicKey $casePath.Rsa -TestConfigPath 'Z:\p36-nonexistent\private-config.json'
++Write-P36TestResult 'Non-fixed-volume configuration path rejected' ($null -eq $r -and ($script:P36_CONFIG_REASON -eq 'config_not_local_volume' -or $script:P36_CONFIG_REASON -eq 'config_disallowed_path')) ("reason=" + $script:P36_CONFIG_REASON)
++Close-P36Case $casePath
++
++# Inventory security rejection
++$caseInvAcl = New-P36Case -Name 'inv_acl'
++New-P36SynthConfig -ConfigPath $caseInvAcl.ConfigPath -InventoryPath $caseInvAcl.InventoryPath -InventoryInfo $caseInvAcl.InventoryInfo -Rsa $caseInvAcl.Rsa | Out-Null
++Set-P36SynthAcl -Path $caseInvAcl.InventoryPath -IsDirectory $false -OmitRuntime
++Set-P36SynthAcl -Path $caseInvAcl.Root -IsDirectory $true
++Set-P36SynthAcl -Path $caseInvAcl.ConfigPath -IsDirectory $false
++$r = Get-PrivateConfig -TestMode -TestPublicKey $caseInvAcl.Rsa -TestConfigPath $caseInvAcl.ConfigPath
++Write-P36TestResult 'Insecure inventory ACL rejected by config validation' ($null -eq $r -and ($script:P36_CONFIG_REASON -like 'config_inventory_acl_*' -or $script:P36_CONFIG_REASON -eq 'config_inventory_open_failed')) ("reason=" + $script:P36_CONFIG_REASON)
++Close-P36Case $caseInvAcl
++
++# Inventory hash mismatch
++$caseHash = New-P36Case -Name 'inv_hash'
++New-P36SynthConfig -ConfigPath $caseHash.ConfigPath -InventoryPath $caseHash.InventoryPath -InventoryInfo $caseHash.InventoryInfo -Rsa $caseHash.Rsa | Out-Null
++Protect-P36Case $caseHash
++$wrongHash = ('0' * 64)
++$invRes = Get-CapabilitySidInventory -Path $caseHash.InventoryPath -ExpectedRawHash $wrongHash -ExpectedSortedHash $caseHash.InventoryInfo.SortedHash
++Write-P36TestResult 'Wrong raw inventory fingerprint rejected' ($null -eq $invRes -and $script:P36_INVENTORY_REASON -eq 'inventory_raw_hash_mismatch') ("reason=" + $script:P36_INVENTORY_REASON)
++$invRes = Get-CapabilitySidInventory -Path $caseHash.InventoryPath -ExpectedRawHash $caseHash.InventoryInfo.RawHash -ExpectedSortedHash $wrongHash
++Write-P36TestResult 'Wrong sorted inventory fingerprint rejected' ($null -eq $invRes -and $script:P36_INVENTORY_REASON -eq 'inventory_sorted_hash_mismatch') ("reason=" + $script:P36_INVENTORY_REASON)
++Close-P36Case $caseHash
++
++# ---- launcher / package integrity ----
++function Get-P36PackageFromLauncher {
++    param([string]$LauncherText)
++    $hashMatch = [regex]::Match($LauncherText, '\$expectedHash\s*=\s*"([0-9a-fA-F]{64})"')
++    $payloadMatch = [regex]::Match($LauncherText, '\$payloadBase64\s*=\s*"([^"]+)"')
++    if (-not $hashMatch.Success -or -not $payloadMatch.Success) { return $null }
++    $expected = $hashMatch.Groups[1].Value.ToLower()
++    $b64 = $payloadMatch.Groups[1].Value
++    $compressed = [System.Convert]::FromBase64String($b64)
++    $ms = New-Object System.IO.MemoryStream(,$compressed)
++    $gz = New-Object System.IO.Compression.GZipStream($ms, [System.IO.Compression.CompressionMode]::Decompress)
++    $out = New-Object System.IO.MemoryStream
++    $gz.CopyTo($out)
++    $gz.Close(); $ms.Close()
++    $pkg = $out.ToArray(); $out.Close()
++    $sha = [System.Security.Cryptography.SHA256]::Create()
++    $computed = [System.BitConverter]::ToString($sha.ComputeHash($pkg)).Replace('-','').ToLower()
++    $magic = [System.Text.Encoding]::ASCII.GetString($pkg, 0, 7)
++    $version = $pkg[7]
++    $count = [System.BitConverter]::ToUInt32($pkg, 8)
++    $offset = 12
++    $comps = @{}
++    for ($i = 0; $i -lt $count; $i++) {
++        $nLen = [System.BitConverter]::ToUInt32($pkg, $offset); $offset += 4
++        $name = [System.Text.Encoding]::UTF8.GetString($pkg, $offset, $nLen); $offset += $nLen
++        $dLen = [System.BitConverter]::ToUInt32($pkg, $offset); $offset += 4
++        $data = New-Object byte[] $dLen
++        [Array]::Copy($pkg, $offset, $data, 0, $dLen); $offset += $dLen
++        $comps[$name] = $data
++    }
++    $trailing = $pkg.Length - $offset
++    return @{ Expected = $expected; Computed = $computed; Magic = $magic; Version = $version; Count = $count; Components = $comps; Trailing = $trailing; Package = $pkg }
++}
++$pkgInfo = Get-P36PackageFromLauncher -LauncherText $launcherSource
++Write-P36TestResult 'Launcher package decodes and hash matches' ($null -ne $pkgInfo -and $pkgInfo.Magic -eq 'P36PKG1' -and $pkgInfo.Version -eq 1 -and $pkgInfo.Count -eq 5 -and $pkgInfo.Computed -eq $pkgInfo.Expected -and $pkgInfo.Trailing -eq 0) 'package metadata mismatch'
++$allMatch = $true
++if ($null -ne $pkgInfo) {
++    foreach ($n in @('interop.cs','shared-capability-parser.ps1','manifest.json','parent-source.ps1','child-source.ps1')) {
++        $standalone = [System.IO.File]::ReadAllBytes((Join-Path $buildDir $n))
++        if (-not $pkgInfo.Components.ContainsKey($n)) { $allMatch = $false; continue }
++        if ($pkgInfo.Components[$n].Length -ne $standalone.Length) { $allMatch = $false; continue }
++        for ($b = 0; $b -lt $standalone.Length; $b++) { if ($pkgInfo.Components[$n][$b] -ne $standalone[$b]) { $allMatch = $false; break } }
++    }
++}
++Write-P36TestResult 'All embedded components match standalone files byte-for-byte' $allMatch 'component mismatch'
++
++# Rebuild determinism: recompute package from components and compare
++$order = @('interop.cs','shared-capability-parser.ps1','manifest.json','parent-source.ps1','child-source.ps1')
++$ms = New-Object System.IO.MemoryStream
++$bw = New-Object System.IO.BinaryWriter($ms, [System.Text.Encoding]::UTF8)
++$bw.Write([System.Text.Encoding]::ASCII.GetBytes('P36PKG1'))
++$bw.Write([byte]1)
++$bw.Write([uint32]$order.Count)
++foreach ($n in $order) {
++    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $buildDir $n))
++    $nb = [System.Text.Encoding]::UTF8.GetBytes($n)
++    $bw.Write([uint32]$nb.Length); $bw.Write($nb); $bw.Write([uint32]$bytes.Length); $bw.Write($bytes)
++}
++$bw.Flush(); $rebuilt = $ms.ToArray(); $bw.Close(); $ms.Close()
++$rebuiltHash = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::Create().ComputeHash($rebuilt)).Replace('-','').ToLower()
++Write-P36TestResult 'Rebuilt package matches embedded package bytes' ($null -ne $pkgInfo -and $rebuiltHash -eq $pkgInfo.Computed -and $rebuilt.Length -eq $pkgInfo.Package.Length) 'rebuild mismatch'
++
++# Tampered launcher rejected by subprocess
++$tamperLauncher = $launcherSource -replace '\$expectedHash\s*=\s*"[0-9a-fA-F]{64}"', ('$expectedHash = "' + ('0' * 64) + '"')
++$tmpTamper = Join-Path $baseRoot 'launcher_tampered.ps1'
++[System.IO.File]::WriteAllText($tmpTamper, $tamperLauncher, (New-Object System.Text.UTF8Encoding($false)))
++$psi2 = New-Object System.Diagnostics.ProcessStartInfo
++$psi2.FileName = (Join-Path $PSHOME 'powershell.exe')
++$psi2.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $tmpTamper + '"'
++$psi2.UseShellExecute = $false; $psi2.RedirectStandardOutput = $true; $psi2.RedirectStandardError = $true; $psi2.CreateNoWindow = $true
++$proc2 = [System.Diagnostics.Process]::Start($psi2)
++$tOut = $proc2.StandardOutput.ReadToEnd(); $tErr = $proc2.StandardError.ReadToEnd(); $proc2.WaitForExit()
++$tText = $tOut + "`n" + $tErr
++Write-P36TestResult 'Tampered launcher package rejected' ($proc2.ExitCode -ne 0 -and $tText -match 'INTEGRITY FAILURE') ("exit=" + $proc2.ExitCode)
++Remove-Item -LiteralPath $tmpTamper -Force -ErrorAction SilentlyContinue
++
++# Production launcher fails closed without trust anchor
++$psi3 = New-Object System.Diagnostics.ProcessStartInfo
++$psi3.FileName = (Join-Path $PSHOME 'powershell.exe')
++$psi3.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $buildDir 'launcher.ps1') + '" -Mode Parent'
++$psi3.UseShellExecute = $false; $psi3.RedirectStandardOutput = $true; $psi3.RedirectStandardError = $true; $psi3.CreateNoWindow = $true
++$proc3 = [System.Diagnostics.Process]::Start($psi3)
++$pOut = $proc3.StandardOutput.ReadToEnd(); $pErr = $proc3.StandardError.ReadToEnd(); $proc3.WaitForExit()
++$pText = $pOut + "`n" + $pErr
++Write-P36TestResult 'Production Parent fails closed when trust anchor unconfigured' ($proc3.ExitCode -ne 0 -and $pText -match 'config_trust_anchor_unconfigured') ("exit=" + $proc3.ExitCode)
++
++$psi4 = New-Object System.Diagnostics.ProcessStartInfo
++$psi4.FileName = (Join-Path $PSHOME 'powershell.exe')
++$psi4.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $buildDir 'launcher.ps1') + '" -Mode Child -BatchNumber 1'
++$psi4.UseShellExecute = $false; $psi4.RedirectStandardOutput = $true; $psi4.RedirectStandardError = $true; $psi4.CreateNoWindow = $true
++$proc4 = [System.Diagnostics.Process]::Start($psi4)
++$cOut = $proc4.StandardOutput.ReadToEnd(); $cErr = $proc4.StandardError.ReadToEnd(); $proc4.WaitForExit()
++$cText = $cOut + "`n" + $cErr
++Write-P36TestResult 'Production Child fails closed when trust anchor unconfigured' ($proc4.ExitCode -ne 0 -and $cText -match 'config_trust_anchor_unconfigured') ("exit=" + $proc4.ExitCode)
++
++# Invalid launcher invocation rejected
++$psi5 = New-Object System.Diagnostics.ProcessStartInfo
++$psi5.FileName = (Join-Path $PSHOME 'powershell.exe')
++$psi5.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + (Join-Path $buildDir 'launcher.ps1') + '" -Mode Parent -BatchNumber 1'
++$psi5.UseShellExecute = $false; $psi5.RedirectStandardOutput = $true; $psi5.RedirectStandardError = $true; $psi5.CreateNoWindow = $true
++$proc5 = [System.Diagnostics.Process]::Start($psi5)
++$iOut = $proc5.StandardOutput.ReadToEnd(); $iErr = $proc5.StandardError.ReadToEnd(); $proc5.WaitForExit()
++$iText = $iOut + "`n" + $iErr
++Write-P36TestResult 'Launcher rejects invalid Parent BatchNumber' ($proc5.ExitCode -ne 0 -and $iText -match 'BatchNumber must be 0') ("exit=" + $proc5.ExitCode)
++
++# Manifest canonical digest distinct from config inventory fingerprints
++$manifestPath = Join-Path $buildDir 'manifest.json'
++$manifestHash = Get-P36SynthManifestCanonicalHash -ManifestPath $manifestPath
++Write-P36TestResult 'Manifest canonical digest matches expected value' ($manifestHash -eq '94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17') 'digest mismatch'
++$caseDistinct = New-P36SignedCase -Name 'distinct'
++Write-P36TestResult 'Config inventory fingerprints differ from manifest canonical digest' ($caseDistinct.Config['expectedRawInventoryHash'] -ne $manifestHash -and $caseDistinct.Config['expectedSortedInventoryHash'] -ne $manifestHash) 'fingerprint equals manifest digest'
++Close-P36Case $caseDistinct
++
++# ---- ordering scenarios in isolated processes with fake interop ----
++$scenarios = @('parent_valid','parent_invalid','child_valid','child_invalid')
++foreach ($sc in $scenarios) {
++    $psi = New-Object System.Diagnostics.ProcessStartInfo
++    $psi.FileName = (Join-Path $PSHOME 'powershell.exe')
++    $psi.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Scenario ' + $sc
++    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
++    $proc = [System.Diagnostics.Process]::Start($psi)
++    $sOut = $proc.StandardOutput.ReadToEnd(); $sErr = $proc.StandardError.ReadToEnd(); $proc.WaitForExit()
++    $sText = $sOut + "`n" + $sErr
++    foreach ($line in ($sText -split "`r?`n")) {
++        if ($line -match '^PASS: ') { Write-Output $line; $script:P36SynthPassed++ }
++        elseif ($line -match '^FAIL: ') { Write-Output $line; $script:P36SynthFailed++ }
++        elseif ($line -match '^BLOCKED: ') { Write-Output $line; $script:P36SynthBlocked++ }
++    }
++    if ($proc.ExitCode -ne 0 -and ($sText -notmatch '^FAIL: ')) {
++        Write-P36TestResult ("Ordering scenario " + $sc) $false ("scenario exit=" + $proc.ExitCode)
++    } elseif ($proc.ExitCode -eq 0 -and ($sText -notmatch '^PASS: ')) {
++        Write-P36TestResult ("Ordering scenario " + $sc) $false 'no result reported'
++    }
++}
++
++Remove-P36SynthTempRoot $baseRoot
++
++Write-Output ("SUMMARY: passed=" + $script:P36SynthPassed + " failed=" + $script:P36SynthFailed + " blocked=" + $script:P36SynthBlocked)
++if ($script:P36SynthFailed -gt 0) { exit 1 }
++exit 0
+diff --git a/review-artifacts/phase36-build-v1/tests/synth-lib.ps1 b/review-artifacts/phase36-build-v1/tests/synth-lib.ps1
+new file mode 100644
+index 0000000..71fae22
+--- /dev/null
++++ b/review-artifacts/phase36-build-v1/tests/synth-lib.ps1
+@@ -0,0 +1,254 @@
++# synth-lib.ps1 — synthetic test helpers for Phase 3.6 corrective candidate.
++# All values are synthetic. No real host identity, SID, path, or inventory is used.
++# Ephemeral private keys exist only in memory and are disposed after tests.
++
++$script:P36SynthPassed = 0
++$script:P36SynthFailed = 0
++$script:P36SynthBlocked = 0
++
++function Write-P36TestResult {
++    param([string]$Name, [bool]$Ok, [string]$Detail = '')
++    if ($Ok) {
++        $script:P36SynthPassed++
++        Write-Output ("PASS: " + $Name)
++    } else {
++        $script:P36SynthFailed++
++        Write-Output ("FAIL: " + $Name + " | " + $Detail)
++    }
++}
++
++function Write-P36BlockedResult {
++    param([string]$Name, [string]$Detail = '')
++    $script:P36SynthBlocked++
++    Write-Output ("BLOCKED: " + $Name + " | " + $Detail)
++}
++
++function Get-P36SynthRuntimeSid {
++    return [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
++}
++
++function New-P36SynthTempRoot {
++    param([string]$Prefix = 'p36synth_')
++    $root = Join-Path ([System.IO.Path]::GetTempPath()) ($Prefix + [guid]::NewGuid().ToString('N'))
++    [System.IO.Directory]::CreateDirectory($root) | Out-Null
++    return $root
++}
++
++function Remove-P36SynthTempRoot {
++    param([string]$Path)
++    if ([string]::IsNullOrEmpty($Path)) { return }
++    try { & icacls.exe "$Path" /reset /T /C /Q 2>$null | Out-Null } catch { }
++    try { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue } catch { }
++}
++
++function Write-P36SynthUtf8File {
++    param([string]$Path, [string]$Content)
++    $enc = New-Object System.Text.UTF8Encoding($false)
++    [System.IO.File]::WriteAllText($Path, $Content, $enc)
++}
++
++function Set-P36SynthAcl {
++    param(
++        [Parameter(Mandatory = $true)][string]$Path,
++        [Parameter(Mandatory = $true)][bool]$IsDirectory,
++        [switch]$Unprotected,
++        [switch]$OmitSystem,
++        [switch]$OmitAdmin,
++        [switch]$OmitRuntime,
++        [string]$SystemRights = 'FullControl',
++        [string]$AdminRights = 'FullControl',
++        [string]$RuntimeRights = '',
++        [switch]$AddDenyRuntime,
++        [switch]$AddUnexpectedUsers
++    )
++    $runtimeSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
++    $sysSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
++    $admSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
++    if ($IsDirectory) { $acl = New-Object System.Security.AccessControl.DirectorySecurity }
++    else { $acl = New-Object System.Security.AccessControl.FileSecurity }
++    if ($Unprotected) {
++        $acl.SetAccessRuleProtection($false, $true)
++    } else {
++        $acl.SetAccessRuleProtection($true, $false)
++    }
++    if ($IsDirectory) {
++        $inh = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
++    } else {
++        $inh = [System.Security.AccessControl.InheritanceFlags]::None
++    }
++    $prop = [System.Security.AccessControl.PropagationFlags]::None
++    if (-not $OmitSystem) {
++        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sysSid, $SystemRights, $inh, $prop, [System.Security.AccessControl.AccessControlType]::Allow)
++        $acl.AddAccessRule($rule)
++    }
++    if (-not $OmitAdmin) {
++        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($admSid, $AdminRights, $inh, $prop, [System.Security.AccessControl.AccessControlType]::Allow)
++        $acl.AddAccessRule($rule)
++    }
++    if (-not $OmitRuntime) {
++        $rights = $RuntimeRights
++        if ([string]::IsNullOrEmpty($rights)) {
++            if ($IsDirectory) { $rights = 'ReadAndExecute' } else { $rights = 'Read' }
++        }
++        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($runtimeSid, $rights, $inh, $prop, [System.Security.AccessControl.AccessControlType]::Allow)
++        $acl.AddAccessRule($rule)
++    }
++    if ($AddDenyRuntime) {
++        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($runtimeSid, 'Read', $inh, $prop, [System.Security.AccessControl.AccessControlType]::Deny)
++        $acl.AddAccessRule($rule)
++    }
++    if ($AddUnexpectedUsers) {
++        $usersSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-11')
++        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($usersSid, 'Read', $inh, $prop, [System.Security.AccessControl.AccessControlType]::Allow)
++        $acl.AddAccessRule($rule)
++    }
++    Set-Acl -LiteralPath $Path -AclObject $acl
++}
++
++function New-P36SynthKey {
++    return New-Object System.Security.Cryptography.RSACryptoServiceProvider(2048)
++}
++
++function New-P36SynthInventory {
++    param([Parameter(Mandatory = $true)][string]$Path)
++    $base = 'S-1-5-21-4242424242-4242424242-4242424242-'
++    $ws = [ordered]@{}
++    $wr = [ordered]@{}
++    $all = New-Object System.Collections.Generic.List[string]
++    $workspace = $base + '1000'
++    $readonly = $base + '1001'
++    $all.Add($workspace)
++    $all.Add($readonly)
++    for ($i = 0; $i -lt 10; $i++) {
++        $v = $base + (1002 + $i)
++        $ws['C:\synth\ws' + $i] = $v
++        $all.Add($v)
++    }
++    for ($i = 0; $i -lt 129; $i++) {
++        $v = $base + (1012 + $i)
++        $wr['C:\synth\root' + $i] = $v
++        $all.Add($v)
++    }
++    $obj = [ordered]@{
++        workspace = $workspace
++        readonly = $readonly
++        workspace_by_cwd = $ws
++        writable_root_by_path = $wr
++    }
++    $json = ($obj | ConvertTo-Json -Depth 10 -Compress)
++    Write-P36SynthUtf8File -Path $Path -Content $json
++    $bytes = [System.IO.File]::ReadAllBytes($Path)
++    $sha = [System.Security.Cryptography.SHA256]::Create()
++    $rawHash = [System.BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLower()
++    $sorted = @($all | Select-Object -Unique)
++    $sl = New-Object System.Collections.Generic.List[string]
++    foreach ($s in $sorted) { $sl.Add($s) }
++    $sl.Sort([System.StringComparer]::Ordinal)
++    $joined = (@($sl) -join "`n")
++    $sortedHash = [System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))).Replace('-', '').ToLower()
++    return @{ RawHash = $rawHash; SortedHash = $sortedHash; AdvisoryCount = $sorted.Count }
++}
++
++$script:P36SynthAllowedFields = @(
++    'version', 'issuedAt', 'expectedCallerIdentity', 'expectedUserSid',
++    'expectedCapabilitySids', 'capabilityInventoryPath',
++    'expectedRawInventoryHash', 'expectedSortedInventoryHash',
++    'expectedIntegritySid', 'expectedAdminGroupSids', 'manifestCanonicalHash', 'signature'
++)
++
++function Get-P36SynthConfigCanonicalBytes {
++    param([System.Collections.IDictionary]$Config)
++    $canonical = [ordered]@{}
++    $names = @($Config.Keys)
++    foreach ($f in ($script:P36SynthAllowedFields | Where-Object { $_ -ne 'signature' } | Sort-Object)) {
++        if ($names -contains $f) { $canonical[$f] = $Config[$f] }
++    }
++    $json = ($canonical | ConvertTo-Json -Compress -Depth 10)
++    return [System.Text.Encoding]::UTF8.GetBytes($json)
++}
++
++function Write-P36SynthConfigFile {
++    param([string]$Path, $Config)
++    Write-P36SynthUtf8File -Path $Path -Content ($Config | ConvertTo-Json -Depth 10 -Compress)
++}
++
++function New-P36SynthConfig {
++    param(
++        [string]$ConfigPath = '',
++        [Parameter(Mandatory = $true)][string]$InventoryPath,
++        [Parameter(Mandatory = $true)]$InventoryInfo,
++        [Parameter(Mandatory = $true)]$Rsa,
++        [hashtable]$Overrides = @{}
++    )
++    $base = 'S-1-5-21-4242424242-4242424242-4242424242-'
++    $cfg = [ordered]@{
++        version = 1
++        issuedAt = '2026-12-22T00:00:00Z'
++        expectedCallerIdentity = 'SYNTHHOST\synthuser'
++        expectedUserSid = ($base + '5001')
++        expectedCapabilitySids = @(($base + '6001'), ($base + '6002'), ($base + '6003'))
++        capabilityInventoryPath = $InventoryPath
++        expectedRawInventoryHash = $InventoryInfo.RawHash
++        expectedSortedInventoryHash = $InventoryInfo.SortedHash
++    }
++    $sigOverride = $Overrides.ContainsKey('signature')
++    foreach ($k in @($Overrides.Keys)) {
++        $v = $Overrides[$k]
++        if ($v -eq '__REMOVE__') { $cfg.Remove($k) } else { $cfg[$k] = $v }
++    }
++    if (-not $sigOverride) {
++        $canonicalBytes = Get-P36SynthConfigCanonicalBytes -Config $cfg
++        $sig = $Rsa.SignData($canonicalBytes, [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
++        $cfg['signature'] = [System.Convert]::ToBase64String($sig)
++    }
++    if (-not [string]::IsNullOrEmpty($ConfigPath)) {
++        Write-P36SynthConfigFile -Path $ConfigPath -Config $cfg
++    }
++    return $cfg
++}
++
++function Get-P36SynthManifestCanonicalHash {
++    param([Parameter(Mandatory = $true)][string]$ManifestPath)
++    $manifest = [System.IO.File]::ReadAllText($ManifestPath) | ConvertFrom-Json
++    if ($manifest -isnot [array]) { $manifest = @($manifest) }
++    $fieldOrder = @('pid', 'imageLeaf', 'openErr', 'sourceComment', 'band', 'bandStartUtc', 'bandStartFileTime')
++    $lines = @()
++    foreach ($r in ($manifest | Sort-Object -Property pid)) {
++        $obj = [ordered]@{}
++        foreach ($k in $fieldOrder) { $obj[$k] = $r.$k }
++        $lines += (ConvertTo-Json -InputObject $obj -Compress)
++    }
++    $canonical = ($lines -join "`n") + "`n"
++    $sha = [System.Security.Cryptography.SHA256]::Create()
++    return [System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($canonical))).Replace('-', '').ToLower()
++}
++
++function New-P36SynthConfigScenario {
++    param(
++        [Parameter(Mandatory = $true)][string]$Root,
++        [hashtable]$Overrides = @{},
++        [string]$ConfigFileName = 'private-config.json',
++        [switch]$NoSign
++    )
++    $invPath = Join-Path $Root 'inventory.json'
++    $invInfo = New-P36SynthInventory -Path $invPath
++    $rsa = New-P36SynthKey
++    $cfgPath = Join-Path $Root $ConfigFileName
++    if ($NoSign) {
++        $cfg = New-P36SynthConfig -InventoryPath $invPath -InventoryInfo $invInfo -Rsa $rsa -Overrides $Overrides
++        Write-P36SynthConfigFile -Path $cfgPath -Config $cfg
++    } else {
++        $cfg = New-P36SynthConfig -ConfigPath $cfgPath -InventoryPath $invPath -InventoryInfo $invInfo -Rsa $rsa -Overrides $Overrides
++    }
++    Set-P36SynthAcl -Path $invPath -IsDirectory $false
++    Set-P36SynthAcl -Path $Root -IsDirectory $true
++    Set-P36SynthAcl -Path $cfgPath -IsDirectory $false
++    return @{
++        Root = $Root
++        InventoryPath = $invPath
++        InventoryInfo = $invInfo
++        ConfigPath = $cfgPath
++        Config = $cfg
++        Rsa = $rsa
++    }
++}

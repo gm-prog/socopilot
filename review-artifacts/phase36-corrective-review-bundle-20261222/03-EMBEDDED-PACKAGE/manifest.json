@@ -1,0 +1,1388 @@
+[
+  {
+    "pid": 140,
+    "imageLeaf": "Secure System",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 184,
+    "imageLeaf": "Registry",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 744,
+    "imageLeaf": "smss.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1048,
+    "imageLeaf": "dwm.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1120,
+    "imageLeaf": "ProtectedModuleHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1212,
+    "imageLeaf": "wininit.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1220,
+    "imageLeaf": "csrss.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1340,
+    "imageLeaf": "services.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1368,
+    "imageLeaf": "LsaIso.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1524,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1536,
+    "imageLeaf": "fontdrvhost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1544,
+    "imageLeaf": "fontdrvhost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1628,
+    "imageLeaf": "WUDFHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1692,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1736,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1868,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1888,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1912,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1928,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1940,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 1972,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2024,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2036,
+    "imageLeaf": "hp-one-agent-service.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2112,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2136,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2156,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2192,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2272,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2408,
+    "imageLeaf": "IntelCpHDCPSvc.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2424,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2452,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2512,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2520,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2632,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2660,
+    "imageLeaf": "mcapexe.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 2856,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3012,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3020,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3044,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3052,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3056,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3144,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3192,
+    "imageLeaf": "igfxCUIServiceN.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3240,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3432,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3448,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3540,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3600,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3604,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3708,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3728,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3736,
+    "imageLeaf": "Memory Compression",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3744,
+    "imageLeaf": "AppHelperCap.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3752,
+    "imageLeaf": "DiagsCap.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3800,
+    "imageLeaf": "TouchpointAnalyticsClientService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3812,
+    "imageLeaf": "NetworkCap.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3828,
+    "imageLeaf": "SysInfoCap.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3840,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 3996,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 4032,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 4240,
+    "imageLeaf": "gamingservices.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 4328,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 4600,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 4612,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 4700,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 4860,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "0–4999",
+    "bandStartUtc": "2026-12-20T07:31:55.6380740Z",
+    "bandStartFileTime": 134422255156380740
+  },
+  {
+    "pid": 5012,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5272,
+    "imageLeaf": "unsecapp.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5300,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5444,
+    "imageLeaf": "GameInputRedistService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5452,
+    "imageLeaf": "ETDService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5464,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5472,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5488,
+    "imageLeaf": "OfficeClickToRun.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5500,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5528,
+    "imageLeaf": "HPCommRecovery.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5536,
+    "imageLeaf": "HPPrintScanDoctorService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5620,
+    "imageLeaf": "OneApp.IGCC.WinService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5628,
+    "imageLeaf": "esif_uf.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5636,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5656,
+    "imageLeaf": "IntelAudioService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5692,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5700,
+    "imageLeaf": "jhi_service.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5768,
+    "imageLeaf": "mfemms.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5788,
+    "imageLeaf": "ModuleCoreService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5812,
+    "imageLeaf": "MpDefenderCoreService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5908,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5940,
+    "imageLeaf": "mongod.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5988,
+    "imageLeaf": "RtkBtManServ.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 5996,
+    "imageLeaf": "PEFService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6004,
+    "imageLeaf": "SECOMN64.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6048,
+    "imageLeaf": "RtkAudUService64.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6056,
+    "imageLeaf": "RstMwService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6116,
+    "imageLeaf": "WMIRegistrationService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6124,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6140,
+    "imageLeaf": "wslservice.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6156,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6164,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6344,
+    "imageLeaf": "vmwp.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6732,
+    "imageLeaf": "vmcompute.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6896,
+    "imageLeaf": "vmmemWSL",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 6984,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 7468,
+    "imageLeaf": "McCSPServiceHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 7892,
+    "imageLeaf": "MMSSHOST.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 8128,
+    "imageLeaf": "mfevtps.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 8156,
+    "imageLeaf": "AggregatorHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 8256,
+    "imageLeaf": "MfeAVSvc.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 8340,
+    "imageLeaf": "gamingservicesnet.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 8420,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 8472,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 9032,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 9260,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 9728,
+    "imageLeaf": "ModuleCoreService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 9760,
+    "imageLeaf": "conhost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "5000–9999",
+    "bandStartUtc": "2026-12-20T07:31:56.6735806Z",
+    "bandStartFileTime": 134422255166735806
+  },
+  {
+    "pid": 10056,
+    "imageLeaf": "PresentationFontCache.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 10112,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 10256,
+    "imageLeaf": "WUDFHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 10316,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 10368,
+    "imageLeaf": "DefenderAiPlatformHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 10516,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 10604,
+    "imageLeaf": "NgcIso.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 10716,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 10928,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 10960,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 11360,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 11508,
+    "imageLeaf": "RtkAudUService64.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 11748,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 11808,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 11856,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 12132,
+    "imageLeaf": "BraveCrashHandler.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 13380,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "10000–14999",
+    "bandStartUtc": "2026-12-20T07:31:57.8775547Z",
+    "bandStartFileTime": 134422255178775547
+  },
+  {
+    "pid": 15608,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 15708,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 15720,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 15780,
+    "imageLeaf": "BraveCrashHandler64.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 16144,
+    "imageLeaf": "NisSrv.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 16960,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 17028,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 17308,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 17416,
+    "imageLeaf": "servicehost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 17884,
+    "imageLeaf": "SearchProtocolHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 17936,
+    "imageLeaf": "SearchFilterHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 17984,
+    "imageLeaf": "SearchFilterHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 18856,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711453",
+    "band": "15000–19999",
+    "bandStartUtc": "2026-12-20T07:31:58.9650132Z",
+    "bandStartFileTime": 134422255189650132
+  },
+  {
+    "pid": 20324,
+    "imageLeaf": "FileSyncHelper.exe",
+    "openErr": 5,
+    "sourceComment": "7882711742",
+    "band": "20000–24999",
+    "bandStartUtc": "2026-12-20T07:31:59.9304805Z",
+    "bandStartFileTime": 134422255199304805
+  },
+  {
+    "pid": 21000,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711742",
+    "band": "20000–24999",
+    "bandStartUtc": "2026-12-20T07:31:59.9304805Z",
+    "bandStartFileTime": 134422255199304805
+  },
+  {
+    "pid": 21260,
+    "imageLeaf": "SecurityHealthService.exe",
+    "openErr": 5,
+    "sourceComment": "7882711742",
+    "band": "20000–24999",
+    "bandStartUtc": "2026-12-20T07:31:59.9304805Z",
+    "bandStartFileTime": 134422255199304805
+  },
+  {
+    "pid": 21340,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711742",
+    "band": "20000–24999",
+    "bandStartUtc": "2026-12-20T07:31:59.9304805Z",
+    "bandStartFileTime": 134422255199304805
+  },
+  {
+    "pid": 21888,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711742",
+    "band": "20000–24999",
+    "bandStartUtc": "2026-12-20T07:31:59.9304805Z",
+    "bandStartFileTime": 134422255199304805
+  },
+  {
+    "pid": 22852,
+    "imageLeaf": "dasHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711742",
+    "band": "20000–24999",
+    "bandStartUtc": "2026-12-20T07:31:59.9304805Z",
+    "bandStartFileTime": 134422255199304805
+  },
+  {
+    "pid": 23088,
+    "imageLeaf": "dasHost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711742",
+    "band": "20000–24999",
+    "bandStartUtc": "2026-12-20T07:31:59.9304805Z",
+    "bandStartFileTime": 134422255199304805
+  },
+  {
+    "pid": 24316,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711742",
+    "band": "20000–24999",
+    "bandStartUtc": "2026-12-20T07:31:59.9304805Z",
+    "bandStartFileTime": 134422255199304805
+  },
+  {
+    "pid": 24676,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711742",
+    "band": "20000–24999",
+    "bandStartUtc": "2026-12-20T07:31:59.9304805Z",
+    "bandStartFileTime": 134422255199304805
+  },
+  {
+    "pid": 26628,
+    "imageLeaf": "svchost.exe",
+    "openErr": 5,
+    "sourceComment": "7882711742",
+    "band": "25000–29999",
+    "bandStartUtc": "2026-12-20T07:32:01.0806979Z",
+    "bandStartFileTime": 134422255210806979
+  }
+]

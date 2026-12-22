@@ -1,0 +1,32 @@
+{
+  "magic": "P36PKG1",
+  "version": 1,
+  "component_count": 5,
+  "total_size_bytes": 154140,
+  "trailing_bytes": 0,
+  "sha256": "918e13945f45056b72e116c24d283d744d23250591802a12c6c8b71b3a1cc066",
+  "expected_hash": "918e13945f45056b72e116c24d283d744d23250591802a12c6c8b71b3a1cc066",
+  "hash_match": true,
+  "components": {
+    "interop.cs": {
+      "size_bytes": 24367,
+      "sha256": "8598107d5a460988145df5273e4b3de119f09a76759a52bfc021c1e43cb054f4"
+    },
+    "shared-capability-parser.ps1": {
+      "size_bytes": 28381,
+      "sha256": "0057f06a3c5283fe2b80955b1ab9e282749d9028f2d29c6669a8de464aaf52a3"
+    },
+    "manifest.json": {
+      "size_bytes": 36339,
+      "sha256": "31c1caed62c515678a2f387ba93d6b5023bb8e62d57b2b990833167c2a5dc45e"
+    },
+    "parent-source.ps1": {
+      "size_bytes": 32921,
+      "sha256": "27e556d12105452f9537cf0ec10c84c75a6dc1ce180591dd7a27649fe65e58a1"
+    },
+    "child-source.ps1": {
+      "size_bytes": 31996,
+      "sha256": "e0ed95688590491e7754d0c678bfc218d691e78f2ae02ad2b9b192c3fcb7224d"
+    }
+  }
+}

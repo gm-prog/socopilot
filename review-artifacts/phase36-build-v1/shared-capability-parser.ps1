@@ -217,6 +217,29 @@ function Test-P36PathObject {
     return (Test-P36ObjectSecurityPolicy -SecurityResult $res -IsDirectory $IsDirectory -RuntimeSid $RuntimeSid -ReasonPrefix $ReasonPrefix)
 }
 
+# ---- Validate exact capability SID cardinality and uniqueness ----
+# Returns $null when exactly three ordinally unique SIDs are provided, or a stable config reason on failure.
+function Test-P36ExactThreeCapabilitySids {
+    param([string[]]$CapabilitySids)
+
+    if ($CapabilitySids.Count -eq 0) {
+        return 'config_invalid_sid'
+    }
+
+    $seenCapSids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($sid in $CapabilitySids) {
+        if (-not $seenCapSids.Add($sid)) {
+            return 'config_duplicate_sid'
+        }
+    }
+
+    if ($CapabilitySids.Count -ne 3) {
+        return 'config_invalid_sid'
+    }
+
+    return $null
+}
+
 # ---- Load and validate private configuration ----
 function Get-PrivateConfig {
     param(
@@ -438,19 +461,9 @@ function Get-PrivateConfig {
             return $null
         }
     }
-    $seenCapSids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-    $dupCapSid = $false
-    foreach ($s in $capSids) {
-        if (-not $seenCapSids.Add($s)) { $dupCapSid = $true; break }
-    }
-    if ($dupCapSid) {
-        $script:P36_CONFIG_REASON = 'config_duplicate_sid'
-        return $null
-    }
-
-    # Require exactly three capability SIDs per security specification
-    if ($capSids.Count -ne 3) {
-        $script:P36_CONFIG_REASON = 'config_invalid_sid'
+    $capSidValidationReason = Test-P36ExactThreeCapabilitySids -CapabilitySids $capSids
+    if ($null -ne $capSidValidationReason) {
+        $script:P36_CONFIG_REASON = $capSidValidationReason
         return $null
     }
 

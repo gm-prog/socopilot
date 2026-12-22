@@ -313,8 +313,22 @@ function Get-PrivateConfig {
         return $null
     }
 
-    if (-not (Test-NoDuplicateJsonKeys -JsonStr $text)) {
+    $strictValidator = Get-Command -Name Get-P36StrictJsonValidation -ErrorAction SilentlyContinue
+    if ($null -eq $strictValidator) {
+        $script:P36_CONFIG_REASON = 'config_strict_parser_missing'
+        return $null
+    }
+    $strictResult = Get-P36StrictJsonValidation -Json $text
+    if ($strictResult.Status -eq 'duplicate_key') {
         $script:P36_CONFIG_REASON = 'config_duplicate_key'
+        return $null
+    }
+    if ($strictResult.Status -ne 'valid') {
+        $script:P36_CONFIG_REASON = 'config_malformed_json'
+        return $null
+    }
+    if ($strictResult.RootKind -ne 'object') {
+        $script:P36_CONFIG_REASON = 'config_wrong_type'
         return $null
     }
 
@@ -330,15 +344,19 @@ function Get-PrivateConfig {
     }
 
     $actualFields = @($obj.PSObject.Properties.Name)
+    $allowedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($f in $script:P36_CONFIG_ALLOWED_FIELDS) { $allowedSet.Add($f) | Out-Null }
+    $actualSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($f in $actualFields) { $actualSet.Add($f) | Out-Null }
     foreach ($f in $actualFields) {
-        if ($script:P36_CONFIG_ALLOWED_FIELDS -notcontains $f) {
+        if (-not $allowedSet.Contains($f)) {
             $script:P36_CONFIG_REASON = 'config_unknown_field'
             return $null
         }
     }
 
     foreach ($f in $script:P36_CONFIG_REQUIRED_FIELDS) {
-        if ($actualFields -notcontains $f) {
+        if (-not $actualSet.Contains($f)) {
             $script:P36_CONFIG_REASON = 'config_missing_field'
             return $null
         }
@@ -351,9 +369,13 @@ function Get-PrivateConfig {
     }
 
     $canonicalObj = [ordered]@{}
-    $sortedFields = $script:P36_CONFIG_ALLOWED_FIELDS | Where-Object { $_ -ne 'signature' } | Sort-Object
-    foreach ($f in $sortedFields) {
-        if ($actualFields -contains $f) {
+    $sortedFieldList = [System.Collections.Generic.List[string]]::new()
+    foreach ($f in $script:P36_CONFIG_ALLOWED_FIELDS) {
+        if ($f -ne 'signature') { $sortedFieldList.Add($f) | Out-Null }
+    }
+    $sortedFieldList.Sort([System.StringComparer]::Ordinal)
+    foreach ($f in $sortedFieldList) {
+        if ($actualSet.Contains($f)) {
             $canonicalObj[$f] = $obj.$f
         }
     }
@@ -396,7 +418,7 @@ function Get-PrivateConfig {
         return $null
     }
 
-    if ($obj.expectedUserSid -isnot [string] -or $obj.expectedUserSid -notmatch $script:P36_SID_REGEX) {
+    if ($obj.expectedUserSid -isnot [string] -or $obj.expectedUserSid -cnotmatch $script:P36_SID_REGEX) {
         $script:P36_CONFIG_REASON = 'config_invalid_sid'
         return $null
     }
@@ -411,13 +433,17 @@ function Get-PrivateConfig {
         return $null
     }
     foreach ($s in $capSids) {
-        if ($s -isnot [string] -or $s -notmatch $script:P36_SID_REGEX) {
+        if ($s -isnot [string] -or $s -cnotmatch $script:P36_SID_REGEX) {
             $script:P36_CONFIG_REASON = 'config_invalid_sid'
             return $null
         }
     }
-    $uniqueCapSids = @($capSids | Select-Object -Unique)
-    if ($uniqueCapSids.Count -ne $capSids.Count) {
+    $seenCapSids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $dupCapSid = $false
+    foreach ($s in $capSids) {
+        if (-not $seenCapSids.Add($s)) { $dupCapSid = $true; break }
+    }
+    if ($dupCapSid) {
         $script:P36_CONFIG_REASON = 'config_duplicate_sid'
         return $null
     }
@@ -474,7 +500,7 @@ function Get-PrivateConfig {
     }
 
     if ($actualFields -contains 'expectedIntegritySid') {
-        if ($obj.expectedIntegritySid -isnot [string] -or $obj.expectedIntegritySid -notmatch $script:P36_SID_REGEX) {
+        if ($obj.expectedIntegritySid -isnot [string] -or $obj.expectedIntegritySid -cnotmatch $script:P36_SID_REGEX) {
             $script:P36_CONFIG_REASON = 'config_invalid_sid'
             return $null
         }
@@ -486,7 +512,7 @@ function Get-PrivateConfig {
             return $null
         }
         foreach ($s in $obj.expectedAdminGroupSids) {
-            if ($s -isnot [string] -or $s -notmatch $script:P36_SID_REGEX) {
+            if ($s -isnot [string] -or $s -cnotmatch $script:P36_SID_REGEX) {
                 $script:P36_CONFIG_REASON = 'config_invalid_sid'
                 return $null
             }
@@ -524,88 +550,13 @@ function Get-PrivateConfig {
     return $result
 }
 
-# ---- Duplicate JSON key detection (strict) ----
+# ---- Duplicate JSON key detection (thin wrapper over canonical strict parser) ----
 function Test-NoDuplicateJsonKeys {
     param([string]$JsonStr)
-    $keys = @()
-    $depth = 0
-    $inString = $false
-    $escaped = $false
-    $i = 0
-    $len = $JsonStr.Length
-    $pendingKey = ''
-    $isPendingKey = $false
-    while ($i -lt $len) {
-        $ch = $JsonStr.Substring($i, 1)
-        if ($escaped) {
-            if ($isPendingKey) { return $false }
-            $escaped = $false
-            $i++
-            continue
-        }
-        if ($inString) {
-            if ($ch -eq '\') {
-                $escaped = $true
-                if ($isPendingKey) { return $false }
-                $i++
-                continue
-            }
-            if ($ch -eq '"') {
-                $inString = $false
-                if ($isPendingKey) {
-                    $j = $i + 1
-                    while ($j -lt $len -and $JsonStr.Substring($j, 1) -match '\s') { $j++ }
-                    if ($j -lt $len -and $JsonStr.Substring($j, 1) -eq ':') {
-                        $keys += $pendingKey
-                    }
-                    $isPendingKey = $false
-                    $pendingKey = ''
-                }
-            } else {
-                if ($isPendingKey) { return $false }
-            }
-            $i++
-            continue
-        }
-        if ($ch -eq '"') {
-            $inString = $true
-            if ($depth -eq 1) {
-                $isPendingKey = $true
-                $pendingKey = ''
-            } else {
-                $isPendingKey = $false
-            }
-            $i++
-            continue
-        }
-        if ($ch -eq '{' -or $ch -eq '[') {
-            $depth++
-            $isPendingKey = $false
-            $i++
-            continue
-        }
-        if ($ch -eq '}' -or $ch -eq ']') {
-            $depth--
-            $isPendingKey = $false
-            $i++
-            continue
-        }
-        $isPendingKey = $false
-        $i++
+    if (-not (Get-Command -Name Get-P36StrictJsonValidation -ErrorAction SilentlyContinue)) {
+        return $false
     }
-    $uniqueKeys = @()
-    foreach ($k in $keys) {
-        $found = $false
-        foreach ($uk in $uniqueKeys) {
-            if ([string]::Equals($k, $uk, [System.StringComparison]::OrdinalIgnoreCase)) {
-                $found = $true
-                break
-            }
-        }
-        if (-not $found) { $uniqueKeys += $k }
-    }
-    return ($keys.Count -eq $uniqueKeys.Count)
-    return ($keys.Count -eq $uniqueKeys.Count)
+    return ((Get-P36StrictJsonValidation -Json $JsonStr).Status -eq 'valid')
 }
 
 # ---- Capability SID inventory parser ----

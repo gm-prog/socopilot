@@ -1,138 +1,87 @@
-# Phase 3.6 Source Privacy Remediation — Implementation Candidate Report
+# Phase 3.6 JSON Validation and Package Integration — Implementation Report
 
-## Candidate SHA
-- Base SHA: 32e55a2b34341fd59f199f0b929fd6c094e0f808
-- Candidate commit: (to be recorded after commit)
+## A. State and provenance
 
-## 1. Trust boundary
+- Worktree: `/home/samrat/socopilot-phase36-json-package-correction-worktree`
+- Branch: `fix/phase36-json-package-correction-20261222`
+- Starting HEAD: `823f4e13c15bc5fcf8550ce2e13280c3c61a5300`
+- Implementation commit: `927dd33f8a09171773ca1bcbf1d6536cf5f308ac`
+- Parent chain: `927dd33f8a09171773ca1bcbf1d6536cf5f308ac` -> `823f4e13c15bc5fcf8550ce2e13280c3c61a5300` -> `ca4fa342b9f19d0db85d7013b0f30a8e1e3c06ac`
+- Original candidate worktree (`/home/samrat/socopilot-phase36-publication-reconciliation-worktree`): clean at `ca4fa342b9f19d0db85d7013b0f30a8e1e3c06ac`; not modified.
+- No push, PR, merge, tag, or production repository write was performed.
 
-### Production trust anchor
-- The production public verification key is **UNCONFIGURED**.
-- `$script:P36_PRODUCTION_PUBLIC_KEY` is `$null`.
-- Runtime fails closed with `config_trust_anchor_unconfigured`.
-- This is an intentional safe state, not a completed deployment.
+## B. Files changed in implementation commit
 
-### Configuration location
-- Fixed local path: `C:\ProgramData\SOCopilot\private-config.json`
-- No environment variable or command-line redirection is permitted.
-- Both Parent and Child load the configuration independently from this fixed path.
+- `review-artifacts/phase36-build-v1/json-strict-parser.ps1` — canonical validator; removed unused duplicate string parser; documented depth convention; result contract is `Get-P36StrictJsonValidation -Json <string>` returning `Status` (`valid`, `duplicate_key`, `malformed_json`), `Reason`, `RootKind`. Decoded keys compared with `StringComparer.OrdinalIgnoreCase`. Maximum container depth is 64; 65 fails. State resets on every call.
+- `review-artifacts/phase36-build-v1/shared-capability-parser.ps1` — kept thin `Test-NoDuplicateJsonKeys` wrapper only; configuration validation already uses canonical validator, ordinal schema sets, and exact-three SID rule from `823f4e13`.
+- `review-artifacts/phase36-build-v1/parent-source.ps1` — removed Parent-local `Test-NoDuplicateJsonKeys`; added `-PackageStrictJsonParserSource`; loads authenticated strict parser before shared parser; JSONL lines now validated by canonical validator before `ConvertFrom-Json`; rejects arrays/scalars and unknown record types.
+- `review-artifacts/phase36-build-v1/child-source.ps1` — added required `-PackageStrictJsonParserSource`; loads strict parser before shared parser; fail-closed reason `strict_parser_missing`.
+- `review-artifacts/phase36-build-v1/build.ps1` — package contract moved to `P36PKG2` version 2 with six fixed components in order: `interop.cs`, `json-strict-parser.ps1`, `shared-capability-parser.ps1`, `manifest.json`, `parent-source.ps1`, `child-source.ps1`.
+- `review-artifacts/phase36-build-v1/launcher.ps1` — regenerated for `P36PKG2` v2; validates SHA-256 before script-block use; verifies exact count, names and order; strict UTF-8 decode; no trailing bytes; passes strict parser source to Parent and Child.
+- `review-artifacts/phase36-build-v1/tests/protocol-suite.ps1` — parser regression matrix, depth 64/65, state reset, escaped/case-variant/nested duplicate coverage, SID 1/2/3/4 cardinality, escaped duplicate config, wrong root type, updated six-component package and rebuild tests.
+- `review-artifacts/phase36-build-v1/tests/validate.ps1` — updated package integrity checks for `P36PKG2` v2 and six components.
+- `review-artifacts/phase36-build-v1/test_summary.py` — package hash/decode summary updated; fixed build directory resolution.
+- `review-artifacts/phase36-build-v1/SHA256SUMS` — regenerated for actual files, including `json-strict-parser.ps1`.
 
-### Trust model
-- RSA-SHA256 (PKCS#1 v1.5) signature over canonical JSON bytes.
-- Strict UTF-8 encoding without BOM.
-- Signature stored separately (in the `signature` field of the JSON object).
-- Canonical serialization: sorted keys, compact, excluding the signature field.
-- Public key embedded as a constant in the shared parser (currently null/unconfigured).
+Diff stat (implementation commit): 9 files changed, 391 insertions(+), 424 deletions(-).
+`git diff --check`: exit 0.
 
-### What is NOT protected
-- Malicious local administrator (can take ownership, change ACLs).
-- Modified executable or source tree (attacker can replace verification key).
-- Same-user process (if signing key were available to that user).
+## C. Parser contract
 
-## 2. Field mapping
+- Public function: `Get-P36StrictJsonValidation -Json <string>`.
+- Result: `Status` = `valid` | `duplicate_key` | `malformed_json`; `Reason` = stable non-sensitive code; `RootKind` = `object` | `array` | `scalar` | `none`.
+- Depth convention: each object or array container counts as one level. 64 nested containers pass; 65 fail with `malformed_json` / `nesting_limit_exceeded`.
+- Duplicate comparison: decoded property names, `StringComparer.OrdinalIgnoreCase`, per object scope at every nesting level.
+- Failure-state reset: all parser script variables reset at the start of every `Get-P36StrictJsonValidation` call.
 
-| Config field | Source literal replaced | File |
-|---|---|---|
-| `expectedCallerIdentity` | (host identity string) | child, parent |
-| `expectedUserSid` | (host user SID) | child, parent |
-| `expectedCapabilitySids` | 3 Codex capability SIDs | child, parent |
-| `capabilityInventoryPath` | (host inventory path) | shared parser |
-| `expectedRawInventoryHash` | (raw inventory fingerprint) | shared parser |
-| `expectedSortedInventoryHash` | (sorted inventory fingerprint) | shared parser |
-| `expectedIntegritySid` | Optional (kept as constant) | — |
-| `expectedAdminGroupSids` | Optional (kept as constant) | — |
-| `manifestCanonicalHash` | Kept as constant | parent |
+## D. Integration trace
 
-### Constants retained (not host-specific)
-- PowerShell 5.1 Desktop requirement
-- Approved manifest bands and counts
-- Excluded PID list
-- Structural counts (10, 129, 141)
-- Well-known integrity SID (S-1-16-12288)
-- Well-known admin group SIDs (S-1-5-32-544, S-1-5-114)
-- Manifest canonical hash (technical digest)
+1. `launcher.ps1`: verifies SHA-256 over decompressed package bytes before any script-block creation.
+2. `launcher.ps1`: parses `P36PKG2` v2, exact six components and order, strict UTF-8, zero trailing bytes.
+3. `launcher.ps1`: decodes `json-strict-parser.ps1` source and passes `-PackageStrictJsonParserSource` to Parent and Child.
+4. `parent-source.ps1` lines 131-137 and `child-source.ps1` lines 22-33: reject missing strict parser source; dot-source authenticated source; then load shared parser.
+5. `shared-capability-parser.ps1` `Get-PrivateConfig`: calls `Get-P36StrictJsonValidation` before `ConvertFrom-Json`; maps duplicate key to `config_duplicate_key`, malformed to `config_malformed_json`.
+6. `parent-source.ps1` JSONL loop: calls `Get-P36StrictJsonValidation` before `ConvertFrom-Json`; rejects duplicate key as `duplicate_json_key`, malformed/array/scalar/unknown type as `invalid_json`; no invalid line reaches `ConvertFrom-Json`.
 
-## 3. Code changes
+No edge reads `json-strict-parser.ps1` from a filesystem-relative path at runtime.
 
-### shared-capability-parser.ps1
-- Added `Get-PrivateConfig` function: loads, validates, and verifies signed configuration.
-- Added `Test-NoDuplicateJsonKeys` function: strict duplicate-key detection.
-- Modified `Get-CapabilitySidInventory` to accept path and hash parameters from config.
-- Removed hardcoded inventory path and hash constants.
-- Added production public key constant (unconfigured → fail closed).
+## E. Tests
 
-### child-source.ps1
-- Added config loading before any native process/token operation.
-- Replaced hardcoded `$expectedUser` and `$expectedSid` with config values.
-- Replaced hardcoded `$capSidPath` with config value.
-- Replaced hardcoded `$codexSids` with config value.
-- Replaced diagnostic reason codes: `unexpected_user_$($identity.Name)` → `unexpected_user`, `unexpected_sid_$($identity.User.Value)` → `unexpected_sid`, `integrity_$integritySid` → `integrity_mismatch`.
+### Run by Antigravity (Linux, Python 3.14.4)
+- Command: `python3 test_summary.py` in `review-artifacts/phase36-build-v1`
+- Result: PASS — package `P36PKG2` version 2, six components, embedded hash matches computed uncompressed package hash, trailing bytes 0, manifest local checks unchanged.
+- Command: Python verification script comparing decompressed launcher package to standalone files and `build.ps1` template.
+- Result: PASS — 6/6 component byte matches; exact order; `build.ps1` launcher template equals generated `launcher.ps1` after placeholder substitution.
+- `git diff --check`: PASS (exit 0).
+- PowerShell syntax/runtime parser tests: NOT RUN (no `pwsh`/Windows PowerShell 5.1 on this Linux environment).
 
-### parent-source.ps1
-- Added config loading before `Test-CallerPreflight`.
-- Replaced hardcoded identity/SID checks with config values.
-- Replaced `$CODEX_SIDS` with config value.
-- Replaced diagnostic reason codes similarly.
-- Updated `Get-CapabilitySidInventory` call to pass config path and hashes.
+### Pending OpenCode (Windows PowerShell 5.1 x64)
+- `tests/protocol-suite.ps1` (parser matrix, SID 1/2/3/4, ACL/signature suite, Parent/Child ordering, package/tamper tests)
+- `tests/validate.ps1`
+- Direct Parent JSONL integration cases (root/nested/escaped duplicates, malformed JSON, array/scalar rejection, mixed valid/invalid batch behavior)
+- Deterministic `build.ps1` run comparison and old-version rejection tests
+- Production fail-closed checks for unconfigured trust anchor
 
-### launcher.ps1
-- Rebuilt embedded payload from updated component files.
-- Updated package SHA-256 hash.
-- Verified package decodes, component count (5), and all components match standalone sources.
+## F. Package and checksums
 
-### test_summary.py
-- Replaced hardcoded local worktree path with repository-relative path.
+- Package identifier: `P36PKG2`, version 2.
+- Component count/order: 6 — `interop.cs`, `json-strict-parser.ps1`, `shared-capability-parser.ps1`, `manifest.json`, `parent-source.ps1`, `child-source.ps1`.
+- Embedded-vs-standalone comparison: PASS (6/6 byte-for-byte).
+- Rebuild determinism: uncompressed package reconstruction by Python matches embedded decompressed bytes exactly. PowerShell `build.ps1` deterministic rebuild is pending OpenCode.
+- Local package digest and host-derived checksums are intentionally not repeated in this sanitized report. Local `SHA256SUMS` was regenerated for all actual files.
 
-## 4. Package rebuild
-- Package format: P36PKG1 (unchanged)
-- Component count: 5 (unchanged)
-- Components: interop.cs, shared-capability-parser.ps1, manifest.json, parent-source.ps1, child-source.ps1
-- New package SHA-256: 492343c3f75e79987f8d0dbec792bbd6597178c5b133e399c10212b4b0e21eb0
-- Verified: payload decodes, hash matches, all 5 components present, all match standalone sources, no trailing bytes.
+## G. Security boundaries
 
-## 5. Validation rules implemented
-- Missing config → fail closed (config_missing)
-- Empty/whitespace-only → fail closed (config_empty)
-- Invalid UTF-8 → fail closed (config_invalid_encoding)
-- Malformed JSON → fail closed (config_malformed_json)
-- Duplicate JSON keys → fail closed (config_duplicate_key)
-- Unknown fields → fail closed (config_unknown_field)
-- Missing required fields → fail closed (config_missing_field)
-- Wrong types → fail closed (config_wrong_type)
-- Duplicate capability SIDs → fail closed (config_duplicate_sid)
-- Invalid SID format → fail closed (config_invalid_sid)
-- Invalid/malformed hashes → fail closed (config_invalid_hash)
-- Nonexistent inventory path → fail closed (config_path_not_found)
-- UNC/network path → fail closed (config_disallowed_path)
-- Traversal path → fail closed (config_disallowed_path)
-- Reparse point → fail closed (config_reparse_point)
-- Invalid/missing signature → fail closed (config_signature_invalid / config_invalid_signature)
-- Unsupported schema version → fail closed (config_unsupported_version)
-- Production trust anchor unconfigured → fail closed (config_trust_anchor_unconfigured)
+- `$script:P36_PRODUCTION_PUBLIC_KEY` remains `$null`; production fails closed with `config_trust_anchor_unconfigured`.
+- No test-key fallback, environment override, or CLI override was introduced.
+- No real process, token, PID, or host inventory inspection occurred.
+- Known unresolved freshness/anti-rollback issues remain as documented in the prior phase; this task did not change them.
 
-## 6. Diagnostic disclosure fixes
-- `unexpected_user_$($identity.Name)` → `unexpected_user` (no live value)
-- `unexpected_sid_$($identity.User.Value)` → `unexpected_sid` (no live value)
-- `integrity_$integritySid` → `integrity_mismatch` (no live value)
+## H. Privacy-safe handoff
 
-## 7. Compatibility
-- Windows PowerShell 5.1 x64: all verification uses built-in .NET (RSA, SHA-256, ACL APIs). No new dependency.
-- Existing Parent/Child protocol: unchanged.
-- Existing strict JSON parsing: preserved (duplicate-key detection).
-- Existing package integrity checks: preserved.
-- Fail-closed ordering: config validation added before token inspection.
+- Local handoff paths are in this worktree. Private repository upload was not performed in this step; no public fallback was used.
+- Reports avoid host-derived manifest hashes and package digest values. `manifest.json` remains private local input.
 
-## 8. Limitations
-- Production signing authority is NOT established. Runtime fails closed.
-- No production private key was generated.
-- Test keys (ephemeral, synthetic) are used only in isolated test environments and are never committed.
-- Design degrades to ACL-only (levels 1-2) if no signing key is available.
-- Does not protect against malicious administrator or modified executable.
-- Migration risk: existing deployments have no config file; first run fails closed until provisioning.
-- The restricted SID list in JSONL output remains a live process-token value (documented separately).
+## I. Next responsible party
 
-## 9. Remaining public exposure
-- Other three published branches still contain source copies with host-specific values.
-- Older commits remain publicly reachable.
-- No history rewrite authorized in this task.
-- Remaining work: remediate other public branch tips, decide on history rewriting separately.
+OpenCode owns the Windows PowerShell 5.1 x64 runtime gate. ChatGPT owns independent source/security review. This is not a merge-ready or production-ready claim.

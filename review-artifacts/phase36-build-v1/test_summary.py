@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 import json, hashlib, base64, re, os
 
-import os
 buildDir = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 
 print('=== Phase 3.6 Build Validation Summary ===')

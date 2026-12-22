@@ -9,7 +9,11 @@ param(
     [int]$BatchNumber,
     [string]$LauncherPath = '',
     [string]$PackageManifestJson = '',
-    [string]$PackageSharedParserSource = ''
+    [string]$PackageSharedParserSource = '',
+    # Test-only dependency injection at the internal script boundary. The
+    # production launcher never passes this value; it cannot be supplied by
+    # environment variable, command line, or configuration.
+    [hashtable]$TestConfigArgs = $null
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,7 +35,16 @@ if (-not $PackageSharedParserSource) {
 # Do NOT recompile or call Add-Type here.
 
 # ---- Load and validate private configuration (before any native operation) ----
-$privateConfig = Get-PrivateConfig
+$configLoadArgs = @{}
+if ($null -ne $TestConfigArgs) { $configLoadArgs = $TestConfigArgs }
+try {
+    $privateConfig = Get-PrivateConfig @configLoadArgs
+} catch {
+    $privateConfig = $null
+    if ([string]::IsNullOrEmpty($script:P36_CONFIG_REASON) -or $script:P36_CONFIG_REASON -eq 'OK') {
+        $script:P36_CONFIG_REASON = 'config_security_error'
+    }
+}
 if ($null -eq $privateConfig) {
     $preflightObj = [ordered]@{
         type = "P36_CHILD_PREFLIGHT"
@@ -69,11 +82,12 @@ if ($manifest -isnot [array]) { $manifest = @($manifest) }
 $capSidPath = $privateConfig.capabilityInventoryPath
 $capSidResult = Get-CapabilitySidInventory -Path $capSidPath -ExpectedRawHash $privateConfig.expectedRawInventoryHash -ExpectedSortedHash $privateConfig.expectedSortedInventoryHash
 if ($null -eq $capSidResult) {
+    $invReason = if ($script:P36_INVENTORY_REASON -and $script:P36_INVENTORY_REASON -ne 'OK') { $script:P36_INVENTORY_REASON } else { 'cap_sid_inventory_invalid' }
     $preflightObj = [ordered]@{
         type = "P36_CHILD_PREFLIGHT"
         batch = $BatchNumber
         status = "FAIL"
-        reason = "cap_sid_inventory_invalid"
+        reason = $invReason
     }
     Write-Output ($preflightObj | ConvertTo-Json -Compress)
     exit 1
@@ -123,7 +137,7 @@ if ($opened -and $tokHandle -ne [IntPtr]::Zero) {
 }
 if ($tokenElevType -ne 2) {
     $preflightOk = $false
-    $preflightReason = "elevation_type_$tokenElevType"
+    $preflightReason = "elevation_type_not_full"
 }
 
 # Check integrity level (S-1-16-12288 = High)
@@ -636,9 +650,9 @@ foreach ($entry in $batchManifest) {
                 }
             }
 
-            # Emit record
-            $restrictedList = $restrictedSids -join ';'
-            $groupList = $tokenGroupSids -join ';'
+            # Emit record. Live SID values are NOT emitted; only a non-sensitive
+            # presence indicator and match/count integers are reported.
+            $tokenUserIndicator = if ($null -ne $tokenUserSid -and $tokenUserSid -ne '') { 'present' } else { '' }
 
             if ($tokenDataValid -and $null -ne $tokenUserSid) {
                 $recordObj = [ordered]@{
@@ -649,12 +663,12 @@ foreach ($entry in $batchManifest) {
                     image = $imageLeaf
                     protection = $protValue
                     protectionOk = $protOk
-                    tokenUser = $tokenUserSid
+                    tokenUser = $tokenUserIndicator
                     tokenGroups = $tokenGroupSids.Count
                     tokenRestricted = $restrictedSids.Count
                     restrictedMatches = $restrictedMatchCount
                     codexMatches = $codexMatchCount
-                    restrictedList = $restrictedList
+                    restrictedList = ''
                 }
                 Write-Output ($recordObj | ConvertTo-Json -Compress)
             } else {
@@ -666,7 +680,7 @@ foreach ($entry in $batchManifest) {
                     image = $imageLeaf
                     protection = $protValue
                     protectionOk = $protOk
-                    tokenUser = $tokenUserSid
+                    tokenUser = $tokenUserIndicator
                     tokenGroups = $tokenGroupSids.Count
                     tokenRestricted = $restrictedSids.Count
                     tuOk = $tuOk

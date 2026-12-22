@@ -7,7 +7,11 @@ param(
     [string]$LauncherPath = '',
     [string]$PackageManifestJson = '',
     [string]$PackageSharedParserSource = '',
-    [string]$PackageInteropSource = ''
+    [string]$PackageInteropSource = '',
+    # Test-only dependency injection at the internal script boundary. The
+    # production launcher never passes this value; it cannot be supplied by
+    # environment variable, command line, or configuration.
+    [hashtable]$TestConfigArgs = $null
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,9 +43,6 @@ $BAND_COUNTS = @{
 
 # Canonical manifest digest
 $EXPECTED_MANIFEST_HASH = '94a67641ad0ccbc6a6e10557e0cd3aa338897ffccf399fc83c9bb5e00905fc17'
-
-# Codex capability SIDs from private configuration
-$CODEX_SIDS = @($privateConfig.expectedCapabilitySids)
 
 # ---- Embedded interop source (canonical copy of interop.cs) ----
 $interopSource = @'
@@ -176,7 +177,7 @@ function Test-CallerPreflight {
             $ok = [P36Interop]::GetTokenInformation($tokHandle, 18, $buf, 4, [ref]$ret)
             if (-not $ok -or $ret -lt 4) { $result.Ok = $false; $result.Reason = 'elevation_type_query_failed'; return $result }
             $elevType = [System.Runtime.InteropServices.Marshal]::ReadInt32($buf,0)
-            if ($elevType -ne 2) { $result.Ok = $false; $result.Reason = "elevation_type_$elevType"; return $result }
+            if ($elevType -ne 2) { $result.Ok = $false; $result.Reason = 'elevation_type_not_full'; return $result }
         } finally { [System.Runtime.InteropServices.Marshal]::FreeHGlobal($buf) }
 
         # Integrity level
@@ -255,11 +256,23 @@ return $result
 }
 
 # ---- Load and validate private configuration (before any native operation) ----
-$privateConfig = Get-PrivateConfig
+$configLoadArgs = @{}
+if ($null -ne $TestConfigArgs) { $configLoadArgs = $TestConfigArgs }
+try {
+    $privateConfig = Get-PrivateConfig @configLoadArgs
+} catch {
+    $privateConfig = $null
+    if ([string]::IsNullOrEmpty($script:P36_CONFIG_REASON) -or $script:P36_CONFIG_REASON -eq 'OK') {
+        $script:P36_CONFIG_REASON = 'config_security_error'
+    }
+}
 if ($null -eq $privateConfig) {
     Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=$script:P36_CONFIG_REASON"
     exit 1
 }
+
+# Configuration-derived capability SIDs (consumed only after validation).
+$CODEX_SIDS = @($privateConfig.expectedCapabilitySids)
 
 # ---- Main parent flow ----
 Write-Output 'P36_PARENT_PREFLIGHT|status=START'
@@ -304,11 +317,11 @@ foreach ($r in $manifest) {
         exit 1
     }
     if ($r.openErr -ne 5) {
-        Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=bad_openerr_$($r.pid)"
+        Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=bad_openerr'
         exit 1
     }
     if ($APPROVED_BANDS -notcontains $r.band) {
-        Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=bad_band_$($r.pid)"
+        Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=bad_band'
         exit 1
     }
 }
@@ -323,7 +336,7 @@ foreach ($b in $APPROVED_BANDS) {
 # Exclusions
 $excluded = @(4,1128,1312,1364,1388,4716,4900,5644,7996,8976,14752,14848)
 foreach ($e in $excluded) {
-    if ($pids -contains $e) { Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=excluded_pid_$e"; exit 1 }
+    if ($pids -contains $e) { Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=excluded_pid_present'; exit 1 }
 }
 if ($pids -contains 0) { Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=pid_0_present'; exit 1 }
 
@@ -337,7 +350,8 @@ if ($computedHash -ne $EXPECTED_MANIFEST_HASH) {
 # Capability SID inventory
 $capSids = Get-CapabilitySidInventory -Path $privateConfig.capabilityInventoryPath -ExpectedRawHash $privateConfig.expectedRawInventoryHash -ExpectedSortedHash $privateConfig.expectedSortedInventoryHash
 if ($null -eq $capSids) {
-    Write-Output 'P36_PARENT_PREFLIGHT|status=FAIL|reason=cap_sid_inventory_invalid'
+    $invReason = if ($script:P36_INVENTORY_REASON -and $script:P36_INVENTORY_REASON -ne 'OK') { $script:P36_INVENTORY_REASON } else { 'cap_sid_inventory_invalid' }
+    Write-Output "P36_PARENT_PREFLIGHT|status=FAIL|reason=$invReason"
     exit 1
 }
 $capSidJson = $capSids | ConvertTo-Json -Compress
@@ -537,7 +551,7 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
             $parsedObjects += $obj
         } catch {
             $parseOk = $false
-            $parseErrors += "invalid_json: $_"
+            $parseErrors += 'invalid_json'
         }
     }
 
@@ -595,10 +609,10 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
         $batchValid = $false; $validationReasons += 'duplicate_pid_in_batch'
     }
     foreach ($ep in $batchExpectedPids) {
-        if ($batchPidsSeen -notcontains $ep) { $batchValid = $false; $validationReasons += "missing_pid_$ep" }
+        if ($batchPidsSeen -notcontains $ep) { $batchValid = $false; $validationReasons += 'missing_pid' }
     }
     foreach ($sp in $batchPidsSeen) {
-        if ($batchExpectedPids -notcontains $sp) { $batchValid = $false; $validationReasons += "unexpected_pid_$sp" }
+        if ($batchExpectedPids -notcontains $sp) { $batchValid = $false; $validationReasons += 'unexpected_pid' }
     }
 
     # Validate each record: only COMPLETE records with all required fields are accepted.
@@ -606,25 +620,25 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
         if (-not $rec.Contains('batch') -or -not $rec.Contains('pid') -or -not $rec.Contains('status')) {
             $batchValid = $false; $validationReasons += "missing_required_field"; continue
         }
-        if ($rec['batch'] -ne $batchNum) { $batchValid = $false; $validationReasons += "wrong_batch_$($rec['pid'])" }
+        if ($rec['batch'] -ne $batchNum) { $batchValid = $false; $validationReasons += 'wrong_batch' }
         $manEntry = $manifest | Where-Object { $_.pid -eq [int]$rec['pid'] } | Select-Object -First 1
-        if ($null -eq $manEntry) { $batchValid = $false; $validationReasons += "no_manifest_entry_$($rec['pid'])"; continue }
-        if ($rec['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += "non_complete_status_$($rec['pid'])_$($rec['status'])"; continue }
+        if ($null -eq $manEntry) { $batchValid = $false; $validationReasons += 'no_manifest_entry'; continue }
+        if ($rec['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += 'non_complete_status'; continue }
         foreach ($field in @('image','protection','protectionOk','tokenUser','tokenGroups','tokenRestricted','restrictedMatches','codexMatches')) {
-            if (-not $rec.Contains($field)) { $batchValid = $false; $validationReasons += "missing_field_${field}_$($rec['pid'])" }
+            if (-not $rec.Contains($field)) { $batchValid = $false; $validationReasons += "missing_field_$field" }
         }
-        if ($rec['image'] -ne $manEntry.imageLeaf) { $batchValid = $false; $validationReasons += "image_mismatch_$($rec['pid'])" }
-        if ($rec['protectionOk'] -ne $true -and $rec['protectionOk'] -ne 'True') { $batchValid = $false; $validationReasons += "protection_query_failed_$($rec['pid'])" }
-        if ($rec['tokenUser'] -eq '' -or $null -eq $rec['tokenUser']) { $batchValid = $false; $validationReasons += "incomplete_token_$($rec['pid'])" }
+        if ($rec['image'] -ne $manEntry.imageLeaf) { $batchValid = $false; $validationReasons += 'image_mismatch' }
+        if ($rec['protectionOk'] -ne $true -and $rec['protectionOk'] -ne 'True') { $batchValid = $false; $validationReasons += 'protection_query_failed' }
+        if ($rec['tokenUser'] -eq '' -or $null -eq $rec['tokenUser']) { $batchValid = $false; $validationReasons += 'incomplete_token' }
         # Check match counts are exactly numeric zero
-        if ($rec['restrictedMatches'] -ne 0) { $batchValid = $false; $validationReasons += "nonzero_restricted_matches_$($rec['pid'])" }
-        if ($rec['codexMatches'] -ne 0) { $batchValid = $false; $validationReasons += "nonzero_codex_matches_$($rec['pid'])" }
+        if ($rec['restrictedMatches'] -ne 0) { $batchValid = $false; $validationReasons += 'nonzero_restricted_matches' }
+        if ($rec['codexMatches'] -ne 0) { $batchValid = $false; $validationReasons += 'nonzero_codex_matches' }
     }
     # Every expected PID must have exactly one COMPLETE record.
     foreach ($ep in $batchExpectedPids) {
         $matching = @($batchRecords | Where-Object { [int]$_.pid -eq $ep })
-        if ($matching.Count -ne 1) { $batchValid = $false; $validationReasons += "record_cardinality_$ep" }
-        elseif ($matching[0]['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += "non_complete_$ep" }
+        if ($matching.Count -ne 1) { $batchValid = $false; $validationReasons += 'record_cardinality' }
+        elseif ($matching[0]['status'] -ne 'COMPLETE') { $batchValid = $false; $validationReasons += 'non_complete' }
     }
 
     # Summary validation
@@ -656,7 +670,7 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
     # Accumulate records (as parsed dicts)
     $allBatchRecords += $batchRecords
 
-    Write-Output "PARENT_BATCH_COMPLETE|batch=$batchNum|records=$($recordLines.Count)|valid=True"
+    Write-Output "PARENT_BATCH_COMPLETE|batch=$batchNum|records=$($batchRecords.Count)|valid=True"
 }
 
 # ---- Final reconciliation across all six batches ----
@@ -671,13 +685,13 @@ if (($allPidsSeen | Select-Object -Unique).Count -ne $EXPECTED_RECORD_COUNT) {
 }
 foreach ($ep in $allExpectedPids) {
     if ($allPidsSeen -notcontains $ep) {
-        Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|reason=missing_pid_$ep"
+        Write-Output 'P36_PARENT_COMPLETION|status=INCOMPLETE|reason=missing_pid'
         exit 1
     }
 }
 foreach ($sp in $allPidsSeen) {
     if ($allExpectedPids -notcontains $sp) {
-        Write-Output "P36_PARENT_COMPLETION|status=INCOMPLETE|reason=unexpected_pid_$sp"
+        Write-Output 'P36_PARENT_COMPLETION|status=INCOMPLETE|reason=unexpected_pid'
         exit 1
     }
 }

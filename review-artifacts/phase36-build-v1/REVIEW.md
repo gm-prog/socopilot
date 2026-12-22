@@ -31,8 +31,8 @@ remain NOT RUN. No real target process, token, or host state was inspected.
 
 - Four-field schema: `workspace`, `readonly`, `workspace_by_cwd` (10 entries), `writable_root_by_path` (129 entries)
 - Validates exact keys, value types, cardinalities
-- Raw hash: `ba9c5413cafe5fee837d0e6d399c6bc0686c642afa57c8c36c2d026bdc905760`
-- Sorted SID-set hash: `f3025d21711eefd0a9edb3b03c2c642e40b536e2c7c9619504d518bf462dd7cb`
+- Raw hash: host-specific inventory fingerprint, provided only by the signed local configuration (value not stored in source)
+- Sorted SID-set hash: host-specific inventory fingerprint, provided only by the signed local configuration (value not stored in source)
 - Ordinal string comparison for SID sorting
 - 141 unique SIDs
 

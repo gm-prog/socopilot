@@ -183,7 +183,8 @@ $strictCases = @(
     @{ N = 'valid short escapes'; J = '{"s":"q\" b\\ s\/ \b\f\n\r\t"}'; S = 'valid'; R = 'OK' },
     @{ N = 'valid unicode and surrogate pair'; J = '{"s":"\u0041 \uD83D\uDE00"}'; S = 'valid'; R = 'OK' },
     @{ N = 'invalid escape letter'; J = '{"a":"\x41"}'; S = 'malformed_json'; R = 'invalid_escape' },
-    @{ N = 'truncated unicode escape'; J = '{"a":"\u12"}'; S = 'malformed_json'; R = 'truncated_unicode_escape' },
+    @{ N = 'truncated unicode escape at end of input'; J = '{"a":"\u12'; S = 'malformed_json'; R = 'truncated_unicode_escape' },
+    @{ N = 'short unicode escape before closing quote'; J = '{"a":"\u12"}'; S = 'malformed_json'; R = 'invalid_unicode_escape' },
     @{ N = 'invalid unicode hex digit'; J = '{"a":"\u12G4"}'; S = 'malformed_json'; R = 'invalid_unicode_escape' },
     @{ N = 'unpaired high surrogate'; J = '{"a":"\uD800"}'; S = 'malformed_json'; R = 'unpaired_high_surrogate' },
     @{ N = 'unpaired low surrogate'; J = '{"a":"\uDC00"}'; S = 'malformed_json'; R = 'unpaired_low_surrogate' },
@@ -191,7 +192,7 @@ $strictCases = @(
     @{ N = 'integer larger than Int64 max'; J = '92233720368547758070'; S = 'valid'; R = 'OK' },
     @{ N = 'very large exponent'; J = '1e400'; S = 'valid'; R = 'OK' },
     @{ N = 'negative large integer'; J = '-92233720368547758070'; S = 'valid'; R = 'OK' },
-    @{ N = 'leading plus'; J = '+1'; S = 'malformed_json'; R = 'invalid_number' },
+    @{ N = 'leading plus rejected'; J = '+1'; S = 'malformed_json'; R = 'unexpected_character' },
     @{ N = 'minus without integer'; J = '-'; S = 'malformed_json'; R = 'truncated_number' },
     @{ N = 'exponent plus without digits'; J = '1e+'; S = 'malformed_json'; R = 'invalid_exponent' },
     @{ N = 'leading zero number'; J = '{"a":01}'; S = 'malformed_json'; R = 'leading_zero' },
@@ -463,11 +464,8 @@ $out = Invoke-P36ConfigFailure -Name 'sid_bad3' -Overrides @{ expectedCapability
 Write-P36TestResult '3 capability SID entries with invalid syntax rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_sid') ("reason=" + $out.Reason)
 $out = Invoke-P36ConfigFailure -Name 'sid_type3' -Overrides @{ expectedCapabilitySids = $sidWrongType }
 Write-P36TestResult '3 capability SID entries with wrong element type rejected' ($out.Ok -and $out.Reason -eq 'config_invalid_sid') ("reason=" + $out.Reason)
-$caseSid3 = New-P36SignedCase -Name 'sid_3_ok'
 $sid3 = @(($baseSid + '6001'), ($baseSid + '6002'), ($baseSid + '6003'))
-$caseSid3['Config']['expectedCapabilitySids'] = $sid3
-Write-P36SynthConfigFile -Path $caseSid3.ConfigPath -Config $caseSid3['Config']
-Protect-P36Case $caseSid3
+$caseSid3 = New-P36SignedCase -Name 'sid_3_ok' -Overrides @{ expectedCapabilitySids = $sid3 }
 $r = Get-PrivateConfig -TestMode -TestPublicKey $caseSid3.Rsa -TestConfigPath $caseSid3.ConfigPath
 Write-P36TestResult 'Capability SID cardinality 3 accepted with exact values' ($null -ne $r -and $script:P36_CONFIG_REASON -eq 'OK' -and $r.expectedCapabilitySids.Count -eq 3 -and $r.expectedCapabilitySids[0] -eq $sid3[0] -and $r.expectedCapabilitySids[1] -eq $sid3[1] -and $r.expectedCapabilitySids[2] -eq $sid3[2]) ("reason=" + $script:P36_CONFIG_REASON)
 Close-P36Case $caseSid3

@@ -474,7 +474,49 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
         while ($i -lt $len) {
             $ch = $JsonStr.Substring($i, 1)
             if ($escaped) {
-                if ($isPendingKey) { $pendingKey += $ch }
+                # Validate escape sequences - reject malformed ones
+                if ($isPendingKey) {
+                    if ($ch -eq '"' -or $ch -eq '\\' -or $ch -eq '/' -or $ch -eq 'b' -or $ch -eq 'f' -or $ch -eq 'n' -or $ch -eq 'r' -or $ch -eq 't' -or $ch -eq 'u') {
+                        if ($ch -eq 'u') {
+                            # Validate 4 hex digits follow
+                            if ($i + 4 -ge $len) { return $false }
+                            $hex = $JsonStr.Substring($i + 1, 4)
+                            if ($hex -cnotmatch '^[0-9a-fA-F]{4}$') { return $false }
+                            $code = [Convert]::ToInt32($hex, 16)
+                            # Reject unpaired surrogates
+                            if ($code -ge 0xD800 -and $code -le 0xDBFF) {
+                                if ($i + 10 -ge $len) { return $false }
+                                if ($JsonStr.Substring($i + 5, 1) -cne '\\' -or $JsonStr.Substring($i + 6, 1) -cne 'u') { return $false }
+                                $hexLow = $JsonStr.Substring($i + 7, 4)
+                                if ($hexLow -cnotmatch '^[0-9a-fA-F]{4}$') { return $false }
+                                $codeLow = [Convert]::ToInt32($hexLow, 16)
+                                if ($codeLow -lt 0xDC00 -or $codeLow -gt 0xDFFF) { return $false }
+                                $i += 10
+                            } elseif ($code -ge 0xDC00 -and $code -le 0xDFFF) {
+                                return $false
+                            } else {
+                                $i += 4
+                            }
+                        } else {
+                            $i++
+                        }
+                    } else {
+                        return $false
+                    }
+                } else {
+                    if ($ch -eq '"' -or $ch -eq '\\' -or $ch -eq '/' -or $ch -eq 'b' -or $ch -eq 'f' -or $ch -eq 'n' -or $ch -eq 'r' -or $ch -eq 't' -or $ch -eq 'u') {
+                        if ($ch -eq 'u') {
+                            if ($i + 4 -ge $len) { return $false }
+                            $hex = $JsonStr.Substring($i + 1, 4)
+                            if ($hex -cnotmatch '^[0-9a-fA-F]{4}$') { return $false }
+                            $i += 4
+                        } else {
+                            $i++
+                        }
+                    } else {
+                        return $false
+                    }
+                }
                 $escaped = $false
                 $i++
                 continue
@@ -531,9 +573,21 @@ for ($batchNum = 1; $batchNum -le $EXPECTED_BATCH_COUNT; $batchNum++) {
             $isPendingKey = $false
             $i++
         }
-        $uniqueKeys = @($keys | Select-Object -Unique)
+        # Use ordinal case-insensitive comparison for duplicate detection
+        $uniqueKeys = @()
+        foreach ($k in $keys) {
+            $found = $false
+            foreach ($uk in $uniqueKeys) {
+                if ([string]::Equals($k, $uk, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $found = $true
+                    break
+                }
+            }
+            if (-not $found) { $uniqueKeys += $k }
+        }
         return ($keys.Count -eq $uniqueKeys.Count)
     }
+
 
     # Parse all lines as JSON
     $parsedObjects = @()

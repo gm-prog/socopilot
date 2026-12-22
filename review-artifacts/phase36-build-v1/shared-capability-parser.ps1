@@ -422,6 +422,12 @@ function Get-PrivateConfig {
         return $null
     }
 
+    # Require exactly three capability SIDs per security specification
+    if ($capSids.Count -ne 3) {
+        $script:P36_CONFIG_REASON = 'config_invalid_sid'
+        return $null
+    }
+
     $invPath = $obj.capabilityInventoryPath
     if ($invPath -isnot [string] -or $invPath.Trim() -eq '') {
         $script:P36_CONFIG_REASON = 'config_wrong_type'
@@ -507,12 +513,12 @@ function Get-PrivateConfig {
         expectedUserSid = $obj.expectedUserSid
         expectedCapabilitySids = $capSids
         capabilityInventoryPath = $invPath
-        expectedRawInventoryHash = $obj.expectedRawInventoryHash.ToLower()
-        expectedSortedInventoryHash = $obj.expectedSortedInventoryHash.ToLower()
+        expectedRawInventoryHash = $obj.expectedRawInventoryHash.ToLowerInvariant()
+        expectedSortedInventoryHash = $obj.expectedSortedInventoryHash.ToLowerInvariant()
     }
     if ($actualFields -contains 'expectedIntegritySid') { $result.expectedIntegritySid = $obj.expectedIntegritySid }
     if ($actualFields -contains 'expectedAdminGroupSids') { $result.expectedAdminGroupSids = @($obj.expectedAdminGroupSids) }
-    if ($actualFields -contains 'manifestCanonicalHash') { $result.manifestCanonicalHash = $obj.manifestCanonicalHash.ToLower() }
+    if ($actualFields -contains 'manifestCanonicalHash') { $result.manifestCanonicalHash = $obj.manifestCanonicalHash.ToLowerInvariant() }
     if ($actualFields -contains 'issuedAt') { $result.issuedAt = $obj.issuedAt }
 
     return $result
@@ -532,7 +538,7 @@ function Test-NoDuplicateJsonKeys {
     while ($i -lt $len) {
         $ch = $JsonStr.Substring($i, 1)
         if ($escaped) {
-            if ($isPendingKey) { $pendingKey += $ch }
+            if ($isPendingKey) { return $false }
             $escaped = $false
             $i++
             continue
@@ -540,7 +546,7 @@ function Test-NoDuplicateJsonKeys {
         if ($inString) {
             if ($ch -eq '\') {
                 $escaped = $true
-                if ($isPendingKey) { $pendingKey += $ch }
+                if ($isPendingKey) { return $false }
                 $i++
                 continue
             }
@@ -556,7 +562,7 @@ function Test-NoDuplicateJsonKeys {
                     $pendingKey = ''
                 }
             } else {
-                if ($isPendingKey) { $pendingKey += $ch }
+                if ($isPendingKey) { return $false }
             }
             $i++
             continue
@@ -587,7 +593,18 @@ function Test-NoDuplicateJsonKeys {
         $isPendingKey = $false
         $i++
     }
-    $uniqueKeys = @($keys | Select-Object -Unique)
+    $uniqueKeys = @()
+    foreach ($k in $keys) {
+        $found = $false
+        foreach ($uk in $uniqueKeys) {
+            if ([string]::Equals($k, $uk, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $found = $true
+                break
+            }
+        }
+        if (-not $found) { $uniqueKeys += $k }
+    }
+    return ($keys.Count -eq $uniqueKeys.Count)
     return ($keys.Count -eq $uniqueKeys.Count)
 }
 
@@ -653,8 +670,8 @@ function Get-CapabilitySidInventory {
     $rawBytes = $fileRes.Data
     if ($null -eq $rawBytes) { $rawBytes = @() }
     $sha = [System.Security.Cryptography.SHA256]::Create()
-    $rawHash = [System.BitConverter]::ToString($sha.ComputeHash([byte[]]$rawBytes)).Replace('-','').ToLower()
-    if ($ExpectedRawHash -and $rawHash -ne $ExpectedRawHash.ToLower()) {
+    $rawHash = [System.BitConverter]::ToString($sha.ComputeHash([byte[]]$rawBytes)).Replace('-','').ToLowerInvariant()
+    if ($ExpectedRawHash -and $rawHash -ne $ExpectedRawHash.ToLowerInvariant()) {
         $script:P36_INVENTORY_REASON = 'inventory_raw_hash_mismatch'
         return $null
     }
@@ -708,8 +725,8 @@ function Get-CapabilitySidInventory {
     $sorted = @($sortedList)
     $joined = ($sorted -join "`n")
     $sha2 = [System.Security.Cryptography.SHA256]::Create()
-    $sortedHash = [System.BitConverter]::ToString($sha2.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))).Replace('-','').ToLower()
-    if ($ExpectedSortedHash -and $sortedHash -ne $ExpectedSortedHash.ToLower()) {
+    $sortedHash = [System.BitConverter]::ToString($sha2.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($joined))).Replace('-','').ToLowerInvariant()
+    if ($ExpectedSortedHash -and $sortedHash -ne $ExpectedSortedHash.ToLowerInvariant()) {
         $script:P36_INVENTORY_REASON = 'inventory_sorted_hash_mismatch'
         return $null
     }

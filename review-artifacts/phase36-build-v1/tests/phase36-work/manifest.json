@@ -1,0 +1,1388 @@
+[
+    {
+        "pid":  4999,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4998,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4997,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4996,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4995,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4994,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4993,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4992,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4991,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4990,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4989,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4988,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4987,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4986,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4985,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4984,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4983,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4982,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4981,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4980,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4979,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4978,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4977,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4976,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4975,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4974,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4973,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4972,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4971,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4970,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4969,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4968,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4967,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4966,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4965,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4964,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4963,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4962,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4961,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4960,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4959,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4958,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4957,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4956,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4955,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4954,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4953,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4952,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4951,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4950,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4949,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4948,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4947,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4946,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4945,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4944,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4943,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4942,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4941,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4940,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4939,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4938,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4937,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4936,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4935,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  4934,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "0–4999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9999,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9998,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9997,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9996,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9995,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9994,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9993,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9992,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9991,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9990,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9989,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9988,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9987,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9986,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9985,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9984,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9983,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9982,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9981,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9980,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9979,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9978,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9977,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9976,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9975,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9974,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9973,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9972,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9971,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9970,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9969,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9968,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9967,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9966,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9965,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9964,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9963,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9962,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9961,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9960,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9959,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9958,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9957,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9956,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9955,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9954,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9953,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  9952,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "5000–9999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14999,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14998,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14997,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14996,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14995,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14994,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14993,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14992,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14991,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14990,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14989,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14988,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14987,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14986,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14985,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14984,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  14983,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "10000–14999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19999,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19998,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19997,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19996,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19995,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19994,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19993,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19992,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19991,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19990,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19989,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19988,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  19987,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "15000–19999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  24999,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "20000–24999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  24998,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "20000–24999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  24997,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "20000–24999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  24996,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "20000–24999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  24995,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "20000–24999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  24994,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "20000–24999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  24993,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "20000–24999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  24992,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "20000–24999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  24991,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "20000–24999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    },
+    {
+        "pid":  29999,
+        "imageLeaf":  "synth-p36-target.exe",
+        "openErr":  5,
+        "sourceComment":  "SYNTHETIC_PHASE36_TEST_ONLY",
+        "band":  "25000–29999",
+        "bandStartUtc":  "2026-12-21T00:00:00.0000000Z",
+        "bandStartFileTime":  133000000000000000
+    }
+]

@@ -105,49 +105,91 @@ public static class P36Interop
     }
 
     /// <summary>
+    /// Validates a SID pointer resides inside [bufferBase, bufferBase + bufferLen),
+    /// has revision 1, at most 15 sub-authorities, and that its complete structure
+    /// fits inside the buffer. Offset/size arithmetic is done in 64-bit.
+    /// </summary>
+    public static bool TryGetSidSizeInBuffer(IntPtr bufferBase, int bufferLen, IntPtr sidPtr, out int sidOffset, out int sidSize)
+    {
+        sidOffset = 0;
+        sidSize = 0;
+        if (bufferBase == IntPtr.Zero || sidPtr == IntPtr.Zero || bufferLen <= 0)
+            return false;
+        long baseAddress = bufferBase.ToInt64();
+        long ptrAddress = sidPtr.ToInt64();
+        if (ptrAddress < baseAddress)
+            return false;
+        long offset = ptrAddress - baseAddress;
+        if (offset < 0 || offset > int.MaxValue)
+            return false;
+        if (offset + 8L > (long)bufferLen)
+            return false;
+        byte revision;
+        byte subAuthCount;
+        try
+        {
+            revision = Marshal.ReadByte(sidPtr, 0);
+            subAuthCount = Marshal.ReadByte(sidPtr, 1);
+        }
+        catch
+        {
+            return false;
+        }
+        if (revision != 1)
+            return false;
+        if (subAuthCount > 15)
+            return false;
+        long size = 8L + ((long)subAuthCount * 4L);
+        if (size > int.MaxValue || offset + size > (long)bufferLen)
+            return false;
+        sidOffset = (int)offset;
+        sidSize = (int)size;
+        return true;
+    }
+
+    /// <summary>
     /// Validates that a SID structure lies completely inside a buffer.
-    /// Checks the revision, sub-authority count, and that all bytes of the
-    /// SID (including all sub-authorities) fit within [bufferBase, bufferBase+bufferLen).
     /// </summary>
     public static bool IsValidSidInBuffer(IntPtr bufferBase, int bufferLen, IntPtr sidPtr)
     {
-        if (sidPtr == IntPtr.Zero)
-            return false;
-
-        // Check that the SID pointer is inside the buffer
-        long offset = sidPtr.ToInt64() - bufferBase.ToInt64();
-        if (offset < 0 || offset >= bufferLen)
-            return false;
-
-        // SID structure: Revision (1 byte), SubAuthorityCount (1 byte),
-        // IdentifierAuthority (6 bytes), then SubAuthorityCount * 4 bytes.
-        // Minimum SID size = 8 bytes (revision + count + 6-byte authority, 0 sub-auths)
-        if (offset + 8 > bufferLen)
-            return false;
-
-        byte revision = Marshal.ReadByte(sidPtr, 0);
-        if (revision != 1)
-            return false;
-
-        byte subAuthCount = Marshal.ReadByte(sidPtr, 1);
-        // Sanity: max 15 sub-authorities (SID_MAX_SUB_AUTHORITIES)
-        if (subAuthCount > 15)
-            return false;
-
-        // Total SID size = 8 + subAuthCount * 4
+        int sidOffset;
         int sidSize;
-        try
-        {
-            sidSize = checked(8 + subAuthCount * 4);
-        }
-        catch (OverflowException)
-        {
-            return false;
-        }
+        return TryGetSidSizeInBuffer(bufferBase, bufferLen, sidPtr, out sidOffset, out sidSize);
+    }
 
-        if (offset + sidSize > bufferLen)
+    /// <summary>
+    /// Computes the architecture-correct TOKEN_GROUPS / TOKEN_RESTRICTED_SIDS
+    /// layout for a pointer size (4 or 8 bytes) and entry count. The header is a
+    /// 4-byte count padded to pointer alignment; each entry is pointer + 4-byte
+    /// attributes padded to pointer alignment. Returns false for unsupported
+    /// pointer sizes, out-of-range counts, misaligned/non-canonical layout, or
+    /// arithmetic overflow.
+    /// </summary>
+    public static bool TryComputeSidArrayLayout(int pointerSize, int count, out int headerOffset, out int stride, out long entriesEnd)
+    {
+        headerOffset = 0;
+        stride = 0;
+        entriesEnd = 0;
+        if (pointerSize != 4 && pointerSize != 8)
             return false;
-
+        if (count < 0 || count > 10000)
+            return false;
+        int rawHeader = 4;
+        headerOffset = ((rawHeader + pointerSize - 1) / pointerSize) * pointerSize;
+        int rawEntry = pointerSize + 4;
+        stride = ((rawEntry + pointerSize - 1) / pointerSize) * pointerSize;
+        if ((headerOffset % pointerSize) != 0)
+            return false;
+        if ((stride % pointerSize) != 0)
+            return false;
+        if (stride < pointerSize + 4)
+            return false;
+        if (headerOffset < 4)
+            return false;
+        long total = (long)headerOffset + ((long)count * (long)stride);
+        if (total < 0 || total > int.MaxValue)
+            return false;
+        entriesEnd = total;
         return true;
     }
 
@@ -157,7 +199,9 @@ public static class P36Interop
     /// </summary>
     public static IntPtr ReadPointer(IntPtr bufferBase, int bufferLen, int offset)
     {
-        if (offset < 0 || offset + IntPtr.Size > bufferLen)
+        if (bufferBase == IntPtr.Zero || offset < 0 || bufferLen <= 0)
+            return IntPtr.Zero;
+        if ((long)offset + (long)IntPtr.Size > (long)bufferLen)
             return IntPtr.Zero;
         try
         {
@@ -176,7 +220,9 @@ public static class P36Interop
     public static bool TryReadInt32(IntPtr bufferBase, int bufferLen, int offset, out int value)
     {
         value = 0;
-        if (offset < 0 || offset + 4 > bufferLen)
+        if (bufferBase == IntPtr.Zero || offset < 0 || bufferLen <= 0)
+            return false;
+        if ((long)offset + 4L > (long)bufferLen)
             return false;
         try
         {

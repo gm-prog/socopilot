@@ -1,0 +1,336 @@
+=== Phase 3.6 Safe Validation Harness ===
+Build dir: \\wsl.localhost\Ubuntu\home\samrat\socopilot-phase36-fix-worktree\review-artifacts\phase36-build-v1
+Branch: review/phase36-build-v1-fix
+Base commit: 32e55a2b34341fd59f199f0b929fd6c094e0f808
+
+Runtime: PS 5, Desktop, x64=True, .NET=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\
+PASS: Windows PowerShell major version 5
+PASS: Windows PowerShell edition Desktop
+PASS: Windows PowerShell x64 process
+PASS: Windows PowerShell .NET Framework
+
+--- Group A: Static parsing and compilation ---
+PASS: Parent source parses (PS 5.1)
+PASS: Child source parses (PS 5.1)
+PASS: Shared parser parses (PS 5.1)
+PASS: interop.cs compiles (C#)
+PASS: validate.ps1 parses (PS 5.1)
+
+--- Group B: Strict JSON parser ---
+PASS: Strict JSON parser all tests pass
+
+--- Group G: Package integrity ---
+PASS: Build succeeds
+PASS: Launcher parses (PS 5.1)
+PASS: Manifest digest matches
+PASS: Manifest has 154 records
+
+--- Group H: Packaged synthetic integration ---
+PASS: Synthetic interop has no P/Invoke
+PASS: Synthetic package Parent dispatch
+PASS: Synthetic package Child dispatch
+PASS: Corrupted synthetic package rejected
+PASS: Build reproducible (hash)
+
+--- Group C: Protocol schema validation ---
+Synthetic manifest: records=154 canonical=bb91e37d10b5d3e56fbc7f6de719a0583e3fd6c2d5f8152e319a01526c5b362d raw=e0725717a46c09148cfe04f02d28ee925dee9dd79ae7e691639e36a15166067f
+Synthetic inventory: unique=141 raw=1d16e20a94f36b072a3979cf9eb1458bb90f6910bf3ba3097b57f315a5bc1bcd sorted=fc7dbf75ff511b50951ebce959c0e60d93f5cad59daaf7caf8c8cc87f1f65b90
+PASS: C protocol accepts valid preflight/record/summary/completion
+PASS: C protocol rejects: preflight missing property type
+PASS: C protocol rejects: preflight missing property batch
+PASS: C protocol rejects: preflight missing property status
+PASS: C protocol rejects: preflight missing property reason
+PASS: C protocol rejects: preflight unknown property
+PASS: C protocol rejects: record missing property type
+PASS: C protocol rejects: record missing property batch
+PASS: C protocol rejects: record missing property pid
+PASS: C protocol rejects: record missing property status
+PASS: C protocol rejects: record missing property image
+PASS: C protocol rejects: record missing property protection
+PASS: C protocol rejects: record missing property protectionOk
+PASS: C protocol rejects: record missing property tokenUser
+PASS: C protocol rejects: record missing property tokenGroups
+PASS: C protocol rejects: record missing property tokenRestricted
+PASS: C protocol rejects: record missing property restrictedMatches
+PASS: C protocol rejects: record missing property codexMatches
+PASS: C protocol rejects: record unknown property
+PASS: C protocol rejects: summary missing property type
+PASS: C protocol rejects: summary missing property batch
+PASS: C protocol rejects: summary missing property records
+PASS: C protocol rejects: summary missing property stopped
+PASS: C protocol rejects: summary missing property stopReason
+PASS: C protocol rejects: summary unknown property
+PASS: C protocol rejects: completion missing property type
+PASS: C protocol rejects: completion missing property batch
+PASS: C protocol rejects: completion missing property status
+PASS: C protocol rejects: completion missing property records
+PASS: C protocol rejects: completion missing property stopped
+PASS: C protocol rejects: completion unknown property
+PASS: C protocol rejects: preflight batch string
+PASS: C protocol rejects: preflight batch float
+PASS: C protocol rejects: preflight status integer
+PASS: C protocol rejects: preflight reason boolean
+PASS: C protocol rejects: record batch string
+PASS: C protocol rejects: record pid string
+PASS: C protocol rejects: record pid long out of int32 range
+PASS: C protocol rejects: record pstatus integer
+PASS: C protocol rejects: record image integer
+PASS: C protocol rejects: record protection string
+PASS: C protocol rejects: record protectionOk string
+PASS: C protocol rejects: record tokenUser integer
+PASS: C protocol rejects: record tokenGroups string
+PASS: C protocol rejects: record tokenRestricted boolean
+PASS: C protocol rejects: summary batch string
+PASS: C protocol rejects: summary records string
+PASS: C protocol rejects: summary records float
+PASS: C protocol rejects: summary stopped string
+PASS: C protocol rejects: summary stopReason integer
+PASS: C protocol rejects: completion batch string
+PASS: C protocol rejects: completion status integer
+PASS: C protocol rejects: completion records string
+PASS: C protocol rejects: completion stopped integer
+PASS: C protocol rejects: preflight status FAIL
+PASS: C protocol rejects: record invalid status
+PASS: C protocol rejects: completion status FAIL
+PASS: C protocol rejects: summary stopped true
+PASS: C protocol rejects: summary unexpected stopReason with stopped=false
+PASS: C protocol rejects: completion stopped true
+PASS: C protocol rejects: preflight wrong batch
+PASS: C protocol rejects: record wrong batch
+PASS: C protocol rejects: summary wrong batch
+PASS: C protocol rejects: completion wrong batch
+PASS: C protocol rejects: duplicate preflight
+PASS: C protocol rejects: missing preflight
+PASS: C protocol rejects: duplicate summary
+PASS: C protocol rejects: missing summary
+PASS: C protocol rejects: duplicate completion
+PASS: C protocol rejects: missing completion
+PASS: C protocol rejects: duplicate PID record line
+PASS: C protocol rejects: missing PID record line
+PASS: C protocol rejects: unexpected PID record
+PASS: C protocol rejects: record count cardinality mismatch (two records)
+PASS: C protocol rejects: summary records zero
+PASS: C protocol rejects: summary records two
+PASS: C protocol rejects: summary records negative
+PASS: C protocol rejects: completion records zero
+PASS: C protocol rejects: completion records negative
+PASS: C protocol rejects: restrictedMatches string "0"
+PASS: C protocol rejects: restrictedMatches float 0.0
+PASS: C protocol rejects: restrictedMatches positive 1
+PASS: C protocol rejects: restrictedMatches negative -1
+PASS: C protocol rejects: restrictedMatches null
+PASS: C protocol rejects: restrictedMatches boolean false
+PASS: C protocol rejects: restrictedMatches boolean true
+PASS: C protocol rejects: codexMatches string "0"
+PASS: C protocol rejects: codexMatches float 0.0
+PASS: C protocol rejects: codexMatches positive 1
+PASS: C protocol rejects: codexMatches negative -1
+PASS: C protocol rejects: codexMatches null
+PASS: C protocol rejects: codexMatches boolean false
+PASS: C protocol rejects: codexMatches boolean true
+PASS: C protocol rejects: unknown message type extra stdout
+PASS: C protocol rejects: extra non-JSON stdout
+PASS: C protocol rejects: blank line between messages
+PASS: C protocol rejects: extra trailing blank line
+PASS: C protocol rejects: non-object JSON message
+PASS: C protocol rejects: malformed JSON record
+PASS: C protocol rejects: truncated JSON record
+PASS: C protocol rejects: duplicate JSON property in record
+PASS: C protocol rejects: duplicate JSON property in preflight
+PASS: C protocol rejects: nonzero child exit code
+PASS: C protocol rejects: fatal stderr
+PASS: Synthetic component substitutions exact-count recorded
+
+--- Group E: Token buffer parsing ---
+PASS: E token parser TokenUser valid
+PASS: E TokenUser malformed fails closed: unexpectedSizingError
+PASS: E TokenUser malformed fails closed: zeroSize
+PASS: E TokenUser malformed fails closed: negativeSize
+PASS: E TokenUser malformed fails closed: sizingFirstOk
+PASS: E TokenUser malformed fails closed: secondFail
+PASS: E TokenUser malformed fails closed: returnedTooLarge
+PASS: E TokenUser malformed fails closed: returnedZero
+PASS: E TokenUser malformed fails closed: truncatedHeader
+PASS: E TokenUser malformed fails closed: invalidSidPtr
+PASS: E TokenUser malformed fails closed: sidOutsideBuffer
+PASS: E TokenUser malformed fails closed: sidTruncatedInBuffer
+PASS: E TokenUser malformed fails closed: badRevision
+PASS: E TokenUser malformed fails closed: badSubAuthCount
+PASS: E TokenUser malformed fails closed: sidConversionFail
+PASS: E token parser TokenGroups valid: zero
+PASS: E token parser TokenGroups valid: one
+PASS: E token parser TokenGroups valid: multi
+PASS: E TokenGroups malformed fails closed: unexpectedSizingError
+PASS: E TokenGroups malformed fails closed: zeroSize
+PASS: E TokenGroups malformed fails closed: negativeSize
+PASS: E TokenGroups malformed fails closed: sizingFirstOk
+PASS: E TokenGroups malformed fails closed: secondFail
+PASS: E TokenGroups malformed fails closed: returnedTooLarge
+PASS: E TokenGroups malformed fails closed: returnedZero
+PASS: E TokenGroups malformed fails closed: truncatedHeader
+PASS: E TokenGroups malformed fails closed: invalidCountNegative
+PASS: E TokenGroups malformed fails closed: invalidCountTooLarge
+PASS: E TokenGroups malformed fails closed: truncatedEntries
+PASS: E TokenGroups malformed fails closed: truncatedEntry
+PASS: E TokenGroups malformed fails closed: invalidSidPointer
+PASS: E TokenGroups malformed fails closed: sidOutsideBuffer
+PASS: E TokenGroups malformed fails closed: sidTruncatedInBuffer
+PASS: E TokenGroups malformed fails closed: badRevision
+PASS: E TokenGroups malformed fails closed: badSubAuthCount
+PASS: E TokenGroups malformed fails closed: sidConversionFail
+PASS: E token parser TokenRestrictedSids valid: zero
+PASS: E token parser TokenRestrictedSids valid: one
+PASS: E token parser TokenRestrictedSids valid: multi
+PASS: E TokenRestrictedSids malformed fails closed: unexpectedSizingError
+PASS: E TokenRestrictedSids malformed fails closed: zeroSize
+PASS: E TokenRestrictedSids malformed fails closed: negativeSize
+PASS: E TokenRestrictedSids malformed fails closed: sizingFirstOk
+PASS: E TokenRestrictedSids malformed fails closed: secondFail
+PASS: E TokenRestrictedSids malformed fails closed: returnedTooLarge
+PASS: E TokenRestrictedSids malformed fails closed: returnedZero
+PASS: E TokenRestrictedSids malformed fails closed: truncatedHeader
+PASS: E TokenRestrictedSids malformed fails closed: invalidCountNegative
+PASS: E TokenRestrictedSids malformed fails closed: invalidCountTooLarge
+PASS: E TokenRestrictedSids malformed fails closed: truncatedEntries
+PASS: E TokenRestrictedSids malformed fails closed: truncatedEntry
+PASS: E TokenRestrictedSids malformed fails closed: invalidSidPointer
+PASS: E TokenRestrictedSids malformed fails closed: sidOutsideBuffer
+PASS: E TokenRestrictedSids malformed fails closed: sidTruncatedInBuffer
+PASS: E TokenRestrictedSids malformed fails closed: badRevision
+PASS: E TokenRestrictedSids malformed fails closed: badSubAuthCount
+PASS: E TokenRestrictedSids malformed fails closed: sidConversionFail
+PASS: E token parser TokenPrivileges valid empty
+PASS: E token parser TokenPrivileges valid SeDebug enabled
+PASS: E token parser TokenPrivileges valid multi
+PASS: E TokenPrivileges malformed fails closed: unexpectedSizingError
+PASS: E TokenPrivileges malformed fails closed: zeroSize
+PASS: E TokenPrivileges malformed fails closed: negativeSize
+PASS: E TokenPrivileges malformed fails closed: sizingFirstOk
+PASS: E TokenPrivileges malformed fails closed: secondFail
+PASS: E TokenPrivileges malformed fails closed: returnedTooLarge
+PASS: E TokenPrivileges malformed fails closed: returnedZero
+PASS: E TokenPrivileges malformed fails closed: truncatedHeader
+PASS: E TokenPrivileges malformed fails closed: invalidCountNegative
+PASS: E TokenPrivileges malformed fails closed: invalidCountTooLarge
+PASS: E TokenPrivileges malformed fails closed: truncatedEntry
+
+--- Group F: Synthetic preflight matrix ---
+PASS: F synthetic preflight: valid synthetic identity/token
+PASS: F synthetic preflight: wrong user
+PASS: F synthetic preflight: wrong user SID
+PASS: F synthetic preflight: token open failed
+PASS: F synthetic preflight: wrong elevation type
+PASS: F synthetic preflight: elevation query failed
+PASS: F synthetic preflight: elevation returned length invalid
+PASS: F synthetic preflight: wrong integrity SID
+PASS: F synthetic preflight: integrity invalid SID pointer
+PASS: F synthetic preflight: integrity SID outside buffer
+PASS: F synthetic preflight: integrity truncated header
+PASS: F synthetic preflight: integrity truncated SID in buffer
+PASS: F synthetic preflight: integrity SID conversion failed
+PASS: F synthetic preflight: integrity sizing unexpected error
+PASS: F synthetic preflight: integrity returned length too large
+PASS: F synthetic preflight: integrity zero sizing length
+PASS: F synthetic preflight: missing builtin Administrators group
+PASS: F synthetic preflight: disabled builtin Administrators group
+PASS: F synthetic preflight: missing local Administrators alias
+PASS: F synthetic preflight: disabled local Administrators alias
+PASS: F synthetic preflight: malformed group invalid SID pointer
+PASS: F synthetic preflight: malformed group SID outside buffer
+PASS: F synthetic preflight: malformed group SID truncated in buffer
+PASS: F synthetic preflight: malformed group bad SID revision
+PASS: F synthetic preflight: malformed group bad SID subauthority count
+PASS: F synthetic preflight: malformed group SID conversion failed
+PASS: F synthetic preflight: malformed group truncated header
+PASS: F synthetic preflight: malformed group negative count
+PASS: F synthetic preflight: malformed group huge count
+PASS: F synthetic preflight: malformed group truncated entries
+PASS: F synthetic preflight: group sizing unexpected error
+PASS: F synthetic preflight: group sizing first call succeeded
+PASS: F synthetic preflight: group second query failed
+PASS: F synthetic preflight: group returned length too large
+PASS: F synthetic preflight: group zero sizing length
+PASS: F synthetic preflight: privilege missing SeDebug
+PASS: F synthetic preflight: privilege disabled SeDebug
+PASS: F synthetic preflight: privilege lookup failed
+PASS: F synthetic preflight: privilege LUID mismatch
+PASS: F synthetic preflight: privilege truncated header
+PASS: F synthetic preflight: privilege negative count
+PASS: F synthetic preflight: privilege huge count
+PASS: F synthetic preflight: privilege truncated entry
+PASS: F synthetic preflight: privilege sizing unexpected error
+PASS: F synthetic preflight: privilege sizing first call succeeded
+PASS: F synthetic preflight: privilege second query failed
+PASS: F synthetic preflight: privilege returned length too large
+PASS: F synthetic preflight: privilege zero sizing length
+PASS: F synthetic preflight: preflight token close failure
+
+--- Groups D/H/I: Packaged synthetic integration and failure injection ---
+PASS: Synthetic package build via copied real build.ps1
+PASS: D first-error stop: process open failure
+PASS: D first-error stop: PID identity mismatch
+PASS: D first-error stop: creation time after band start
+PASS: D first-error stop: image query failure
+PASS: D first-error stop: image mismatch
+PASS: D first-error stop: protection query failure
+PASS: D first-error stop: token open failure
+PASS: D first-error stop: TokenUser query failure
+PASS: D first-error stop: TokenGroups query failure
+PASS: D first-error stop: TokenRestrictedSids query failure
+PASS: D first-error stop: token parsing TokenUser malformed
+PASS: D first-error stop: token parsing TokenGroups malformed
+PASS: D first-error stop: token parsing TokenRestricted malformed
+PASS: D first-error stop: match calculation failure
+PASS: D first-error stop: token handle close failure
+PASS: D first-error stop: process handle close failure
+PASS: H synthetic manifest: 154 records, band counts, disjoint synthetic PIDs
+PASS: H synthetic package: exact 5 components, digest, compressed bytes
+PASS: H packaged parent six-batch completion and reconciliation
+H_TRACE|batch=1|child_pid=17556|fileName=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe|exitCode=0|records=66|stdout_lines=69|stderr_len=0|arguments=-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File "\\wsl.localhost\Ubuntu\home\samrat\socopilot-phase36-fix-worktree\review-artifacts\phase36-build-v1\tests\phase36-work\components\launcher.ps1" -Mode Child -BatchNumber 1
+H_TRACE|batch=2|child_pid=27644|fileName=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe|exitCode=0|records=48|stdout_lines=51|stderr_len=0|arguments=-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File "\\wsl.localhost\Ubuntu\home\samrat\socopilot-phase36-fix-worktree\review-artifacts\phase36-build-v1\tests\phase36-work\components\launcher.ps1" -Mode Child -BatchNumber 2
+H_TRACE|batch=3|child_pid=28228|fileName=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe|exitCode=0|records=17|stdout_lines=20|stderr_len=0|arguments=-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File "\\wsl.localhost\Ubuntu\home\samrat\socopilot-phase36-fix-worktree\review-artifacts\phase36-build-v1\tests\phase36-work\components\launcher.ps1" -Mode Child -BatchNumber 3
+H_TRACE|batch=4|child_pid=27740|fileName=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe|exitCode=0|records=13|stdout_lines=16|stderr_len=0|arguments=-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File "\\wsl.localhost\Ubuntu\home\samrat\socopilot-phase36-fix-worktree\review-artifacts\phase36-build-v1\tests\phase36-work\components\launcher.ps1" -Mode Child -BatchNumber 4
+H_TRACE|batch=5|child_pid=27812|fileName=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe|exitCode=0|records=9|stdout_lines=12|stderr_len=0|arguments=-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File "\\wsl.localhost\Ubuntu\home\samrat\socopilot-phase36-fix-worktree\review-artifacts\phase36-build-v1\tests\phase36-work\components\launcher.ps1" -Mode Child -BatchNumber 5
+H_TRACE|batch=6|child_pid=26436|fileName=C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe|exitCode=0|records=1|stdout_lines=4|stderr_len=0|arguments=-NoLogo -NoProfile -NonInteractive -InputFormat Text -OutputFormat Text -File "\\wsl.localhost\Ubuntu\home\samrat\socopilot-phase36-fix-worktree\review-artifacts\phase36-build-v1\tests\phase36-work\components\launcher.ps1" -Mode Child -BatchNumber 6
+PASS: H recorded child invocations, exit codes, JSONL outputs and PID sets
+H_RECONCILIATION|batches=6|total_records=154|unique_pids=154|parent_exit=0|status=OK
+H_EVIDENCE_WRITTEN|path=\\wsl.localhost\Ubuntu\home\samrat\socopilot-phase36-fix-worktree\review-artifacts\phase36-build-v1\synthetic-integration-evidence.json
+PASS: I wrong package digest rejected before dispatch
+PASS: I parser tampering rejected before execution
+PASS: I invalid synthetic inventory: tampered bytes
+PASS: I invalid synthetic inventory: missing file
+PASS: I parent preflight failure blocks all batches
+PASS: I child preflight failure rejected by parent
+PASS: I child crash rejected by parent
+PASS: I child timeout killed and proven exited
+PASS: I protocol fault rejected: malformed JSON
+PASS: I protocol fault rejected: truncated JSON
+PASS: I protocol fault rejected: duplicate JSON properties
+PASS: I protocol fault rejected: extra stdout
+PASS: I protocol fault rejected: blank line
+PASS: I protocol fault rejected: missing PID
+PASS: I protocol fault rejected: duplicate PID
+PASS: I protocol fault rejected: unexpected PID
+PASS: I protocol fault rejected: inconsistent summary
+PASS: I protocol fault rejected: missing summary
+PASS: I protocol fault rejected: missing completion
+PASS: I target failure rejected: failed token API token open
+PASS: I target failure rejected: failed token API query
+PASS: I target failure rejected: malformed token buffer
+PASS: I target failure rejected: positive restricted match
+PASS: I target failure rejected: positive codex match
+PASS: I target failure rejected: token handle close failure
+PASS: I target failure rejected: process handle close failure
+PASS: Production files unchanged by synthetic test suite
+PASS: Manifest.json byte-exact unchanged (raw SHA-256 31c1caed...)
+
+--- Group G2: Production package integrity and reproducibility ---
+PASS: Production package has exact 5 components in canonical order
+PASS: Production package uncompressed digest matches launcher embedded hash
+PASS: Production package components byte-match source files
+Production package: uncompressed_bytes=129999 compressed_bytes=21333 compressed_sha256=3623528164178a6e2ecae20b5f0b2d894fac385f538c966e4550fa427b2878f4 digest=394728aa681b1eb80123088df7081138b938a138b39a09c5462704d4081463da
+PASS: Production launcher compressed payload round-trips byte-for-byte
+PASS: Production build byte-for-byte reproducible (full launcher bytes)
+PASS: Production launcher rejects corrupted strict parser before execution
+
+=== Summary: 299 passed, 0 failed ===
